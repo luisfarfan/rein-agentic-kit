@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shutil
+import shlex
 import subprocess
 import sys
 import hashlib
@@ -426,7 +427,7 @@ def _clone_dependencies(source: str, into: str) -> list:
         if not line.endswith("/"):
             continue
         rel = line.rstrip("/")
-        if rel in (".rein", ".git") or rel.startswith((".rein/", ".git/")):
+        if rel in (".rein", ".git", ".beads") or rel.startswith((".rein/", ".git/", ".beads/")):
             continue
         target, link = os.path.join(source, rel), os.path.join(into, rel)
         if os.path.lexists(link) or not os.path.isdir(target):
@@ -500,6 +501,61 @@ def _hook_log(said: str) -> str:
     return path
 
 
+def _tracker_replay_env(source: str, work: str, temporary: str, env=None) -> tuple:
+    """Replay plain `bd export` from the staged passive export, without opening a live tracker.
+
+    Hooks still run in full. A private PATH adapter implements only that read; every other bd
+    invocation is recorded as unchecked even if a hook swallows its exit code. Nothing is ignored
+    in the staged diff or in the worker-state comparison. This is not a sandbox for arbitrary
+    hook code or absolute executable paths.
+    """
+    out = _clean_git_env(env)
+    tracker = os.path.join(work, ".beads")
+    if not os.path.lexists(tracker):
+        if not os.path.lexists(os.path.join(source, ".beads")):
+            return out, ""
+        # Preserve only presence for hooks guarded by `test -d .beads`. Never clone a live DB,
+        # redirect or ignored export. If the hook needs an absent committed snapshot it is unchecked.
+        os.mkdir(tracker)
+    if os.path.islink(tracker) or not os.path.isdir(tracker):
+        raise GuardError("the tracker snapshot is not a regular .beads directory")
+    snapshot = None
+    entry = _git_or_raise(work, "ls-files", "--stage", "--", ".beads/issues.jsonl").strip()
+    if entry:
+        fields = entry.split("\t", 1)[0].split()
+        if len(fields) != 3 or fields[0] not in ("100644", "100755") or fields[2] != "0":
+            raise GuardError("the tracker snapshot .beads/issues.jsonl is not a regular file")
+        # The index was populated from the exact commit. Do not trust a filesystem export:
+        # ignored dependency folders or a hook may contain newer, uncommitted tracker data.
+        blob = subprocess.run(["git", "-C", work, "cat-file", "blob", fields[1]],
+                              capture_output=True, env=out)
+        if blob.returncode != 0:
+            raise GuardError("cannot read the committed tracker export blob")
+        snapshot = os.path.join(temporary, "tracker-snapshot.jsonl")
+        with open(snapshot, "wb") as target:
+            target.write(blob.stdout)
+        os.chmod(snapshot, 0o400)
+    tools = os.path.join(temporary, "hook-bin")
+    os.mkdir(tools)
+    problem = os.path.join(temporary, "tracker-replay-error")
+    adapter = os.path.join(temporary, "tracker-export.py")
+    with open(adapter, "w", encoding="utf-8") as fh:
+        fh.write("import shutil, sys\n"
+                 "snapshot = %r\nproblem = %r\n" % (snapshot, problem) +
+                 "if sys.argv[1:] != ['export'] or snapshot is None:\n"
+                 "    message = 'tracker hook replay supports only plain bd export with a committed snapshot'\n"
+                 "    with open(problem, 'w') as error: error.write(message)\n"
+                 "    print(message, file=sys.stderr)\n"
+                 "    sys.exit(126)\n"
+                 "with open(snapshot, 'rb') as source: shutil.copyfileobj(source, sys.stdout.buffer)\n")
+    command = os.path.join(tools, "bd")
+    with open(command, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexec %s %s \"$@\"\n" % (shlex.quote(sys.executable), shlex.quote(adapter)))
+    os.chmod(command, 0o700)
+    out["PATH"] = tools + os.pathsep + out.get("PATH", os.defpath)
+    return out, problem
+
+
 def _rerun_pre_commit(path: str, sha: str, env=None) -> tuple:
     """Run the repo's `pre-commit` hook as `sha` would have met it: a temporary detached checkout of its
     parent with `sha`'s tree staged on top and the worker's ignored dependency folders cloned in (the
@@ -529,11 +585,12 @@ def _rerun_pre_commit(path: str, sha: str, env=None) -> tuple:
         except Unrelocatable as exc:
             return "unchecked", ("a symlink in the cloned dependency folders points into the worktree and could "
                                  "not be moved to the re-check (%s); run the hook by hand" % exc)
+        hook_env, tracker_problem = _tracker_replay_env(path, work, tmp, env)
         timed_out = False
         try:
             proc = subprocess.run(["git", "-C", work, "hook", "run", "--ignore-missing", "pre-commit"],
                                   capture_output=True, text=True, timeout=HOOK_TIMEOUT,
-                                  env=_clean_git_env(env), stdin=subprocess.DEVNULL)
+                                  env=hook_env, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             timed_out = True
         except OSError as exc:
@@ -569,6 +626,9 @@ def _rerun_pre_commit(path: str, sha: str, env=None) -> tuple:
             return "red", ("passes its pre-commit hook only after the hook rewrites %s -- the commit as made "
                            "does not; amend it with the hook's fix: %s"
                            % (", ".join(changed[:5]), " ".join(diff.split("\n")[:20])[:700]))
+        if tracker_problem and os.path.exists(tracker_problem):
+            return "unchecked", ("the tracker hook could not be replayed: only plain bd export with a "
+                                 "committed .beads/issues.jsonl snapshot is supported; the live tracker was not opened")
         return "pass", ""
     finally:
         _git(path, "worktree", "remove", "--force", work)

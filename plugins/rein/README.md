@@ -45,6 +45,15 @@ plugins/rein/
 **No runtime dependencies.** Python 3 stdlib only. A plugin that drags a toolchain along at
 install time is a plugin nobody installs.
 
+**Tracker exports during hook verification.** Pre-commit replays stage the exact commit
+in a temporary checkout. When that tree has `.beads/`, a private PATH adapter serves plain
+`bd export` from its committed `.beads/issues.jsonl`, without invoking the live tracker CLI.
+This keeps historical commits reproducible while other sessions update the tracker. Hooks
+still execute; code autofixes, secret-scan failures and changes in the worker remain guarded.
+A missing export or another `bd` command leaves the hook unchecked, even when its shell
+ignores the failure. Symlink snapshots fail closed. The adapter handles unqualified `bd`
+calls, not arbitrary hook code or absolute executable paths; it is not a sandbox.
+
 ## Local development
 
 Add the marketplace by local path so iterating does not require a push:
