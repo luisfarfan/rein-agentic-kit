@@ -88,6 +88,20 @@ class GateExecutionTest(unittest.TestCase):
         self.assertEqual(result["executionState"], "passed")
         self.assertGreater(result["elapsedMs"], 100)
 
+    def test_evidence_receipt_reports_fingerprint_cost(self):
+        path = self.root / "receipt.json"
+        receipt = {"state": "passed", "exit_code": 0, "queue_s": 0.12, "run_s": 0,
+                   "evidence_key": "a" * 64, "reused": True,
+                   "evidence": {"result": "hit", "fingerprint_s": 0.08, "recorded": False}}
+        path.write_text(json.dumps(receipt))
+        read = gate_execution.read_report(path, 0)
+        self.assertEqual(read["fingerprintMs"], 80)
+        self.assertEqual(read["evidenceResult"], "hit")
+        receipt["evidence"]["recorded"] = True
+        path.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "invalid evidence diagnostics"):
+            gate_execution.read_report(path, 0)
+
     def test_queue_timeout_is_setup_and_payload_never_runs(self):
         code, payload = self.gate({"test": "touch payload"}, env={"STATE": "queue_timeout"})
         self.assertEqual(code, 126, payload)

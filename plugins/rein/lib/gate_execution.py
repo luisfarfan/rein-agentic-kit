@@ -159,6 +159,20 @@ def read_report(path: Path, status: int) -> dict:
         if state != "passed" or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
             raise ValueError("execution runner reported invalid evidence metadata")
         result.update(evidenceKey=key, reusedEvidence=reused)
+    evidence = report.get("evidence")
+    if evidence is not None:
+        if not isinstance(evidence, dict):
+            raise ValueError("execution runner reported invalid evidence diagnostics")
+        disposition = evidence.get("result")
+        seconds = evidence.get("fingerprint_s")
+        recorded = evidence.get("recorded")
+        if (disposition not in ("hit", "miss", "output_missing", "input_changed", "unavailable", "fresh", "waiting")
+                or type(seconds) not in (int, float) or not 0 <= seconds <= 2**53 / 1000
+                or type(recorded) is not bool or (recorded and (key is None or reused))
+                or (disposition == "hit") != reused):
+            raise ValueError("execution runner reported invalid evidence diagnostics")
+        result.update(evidenceResult=disposition, fingerprintMs=round(seconds * 1000),
+                      recordedEvidence=recorded)
     return result
 
 
