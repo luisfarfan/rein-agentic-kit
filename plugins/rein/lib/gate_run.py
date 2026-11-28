@@ -23,14 +23,19 @@ from typing import Callable
 
 import affected as _affected
 import gate_cache as _cache
+import gate_execution as _execution
 import verify as _verify
 
 # Cheap first. testIntegration (an e2e/integration suite) is the slowest by nature.
 ORDER = ("lint", "typecheck", "build", "test", "testIntegration")
 INTEGRATION = "testIntegration"
-TIERS = ("", "task", "full")
-# A task's gate: the cheap whole-repo checks, then only the tests its change reaches.
+TIERS = ("", "task", "integration", "release", "full")
+# A task's gate runs lightweight whole-repo checks and the tests its change reaches.
 TASK_SLOTS = ("lint", "typecheck")
+
+
+def includes_release(tier: str, unit_only: bool) -> bool:
+    return tier in ("release", "full") or (not tier and not unit_only)
 
 
 def call_with(fn: Callable, *args, **kw):
@@ -82,11 +87,12 @@ def plan(root: str, resolved: dict, tier: str = "", only=None, unit_only: bool =
     tier "task": lint and typecheck, then the tests affected by the change since
     `base` (or `changed`, repo-relative) instead of the `test` slot; no build, no
     integration suite. Nothing affected: no test step (`skipped` says why).
-    tier "full": every gate slot including `testIntegration`.
+    tier "integration": every gate slot except `testIntegration`.
+    tiers "release" and legacy "full": every gate slot including `testIntegration`.
     no tier: every gate slot, `testIntegration` unless `unit_only`."""
     commands = (resolved or {}).get("commands") or {}
     if tier != "task":
-        integration = tier == "full" or not unit_only
+        integration = includes_release(tier, unit_only)
         return {"steps": [(s, commands[s], commands[s]) for s in gate_slots(commands, only, integration)],
                 "affected": None, "skipped": {}}
     steps = [(s, commands[s], commands[s]) for s in gate_slots(commands, only, integration=False)
@@ -135,7 +141,8 @@ def _skipped(slot: str, command: str, why: str) -> dict:
 
 def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], env: dict = None,
               run: Callable = _verify.run_one, fail_fast: bool = True, cache: bool = False,
-              history_repo: str = "", skipped: dict = None, prepare: str = "") -> dict:
+              history_repo: str = "", skipped: dict = None, prepare: str = "",
+              resolved: dict | None = None) -> dict:
     """Run `[(slot, command, configured)]` in order; after the first slot that is not ok, skip the rest.
 
     `timeout_for(slot, configured)` is each slot's budget. A slot whose outcome is anything but
@@ -167,6 +174,25 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             hit.pop("storedAt", None)
         return k, hit
 
+    execution = _execution.settings(resolved)
+    if execution is not None:
+        # Legacy cache fingerprints the working tree and declared env, but
+        # cannot attest toolchain, ignored inputs, or external test services.
+        cache = False
+
+    def invoke(slot, command, configured, budget):
+        extra = {}
+        if execution is not None:
+            try:
+                execution_slot = (_execution.affected_slot(execution, (resolved or {}).get("commands") or {},
+                                                            configured) if slot == "test" else slot)
+            except ValueError as exc:
+                return _verify.CommandResult(slot, configured, False, _verify.OUTCOME_NOT_INVOCABLE,
+                                             None, [], 0, error=str(exc), executed_command=command)
+            extra.update(execution=execution, execution_slot=execution_slot)
+        return call_with(run, slot, command, root, budget,
+                         configured=configured, env=env or None, **extra)
+
     pending = list(steps)
     if prepare:
         hits = {s: lookup(s, c)[1] for s, c, _k in steps} if cache else {}
@@ -175,8 +201,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
                 results[slot] = {**hit, "cached": True}
             pending = []  # every slot is answered for this tree: nothing to prepare
         elif steps:
-            pres = call_with(run, "prepare", prepare, root, timeout_for("prepare", prepare), configured=prepare,
-                             env=env or None)
+            pres = invoke("prepare", prepare, prepare, timeout_for("prepare", prepare))
             results["prepare"] = pres.to_dict()
             if pres.outcome != _verify.OUTCOME_OK:
                 results["prepare"]["errorLines"] = _verify.failure_lines(pres.output)
@@ -197,7 +222,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
                                                   [], 0, error=unprepared).to_dict()
             continue
         budget = timeout_for(slot, configured)
-        res = call_with(run, slot, command, root, budget, configured=configured, env=env or None)
+        res = invoke(slot, command, configured, budget)
         entry = res.to_dict()
         entry["budgetSeconds"] = budget
         if res.outcome != _verify.OUTCOME_OK:
@@ -208,7 +233,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             if k:
                 _cache.put(root, k, entry)
             if history_repo:
-                _cache.record_pass(history_repo, slot, configured, res.elapsed_ms / 1000.0)
+                _cache.record_pass(history_repo, slot, configured, entry.get("runMs", res.elapsed_ms) / 1000.0)
         results[slot] = entry
     for slot, why in (skipped or {}).items():
         results[slot] = _skipped(slot, "", why)

@@ -235,6 +235,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
 | `ship.riskyPaths` | `["**/auth/**", "**/payments/**", "**/migrations/**"]` | Globs that route the audit to Opus; in `rein quick done` they are what makes it run the full suite and an audit |
 | `gate.env` | `{}` | Per-worktree environment (below) |
+| `gate.execution` | unset | Optional host admission runner for selected commands (below) |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate that is not answered from the cache (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
 | `gate.cleanup` | unset | Command run once per worktree after `rein done` / `rein quick close` removed it, from the repo's main checkout, with the worktree's `gate.env`: drop what the gates created outside the tree (a test database). Same placeholders. A failure is reported, never undoes the close |
@@ -247,7 +248,7 @@ autodetection. A project that already declares how it is built is never second-g
 block, a repo being judged also takes from the plan root: `gate.env` (the repo's own value wins),
 `gate.cleanup` (the repo's own, else the root's), `gate.regenerable`, `gate.outsideIgnore`,
 `gate.outsideWatch` and `gate.protected` (the root's globs are *added* to the repo's own, since
-protection is policy). It does **not** take `gate.prepare`, `gate.affected` or `gate.affectedMax`: those
+protection is policy). It does **not** take `gate.prepare`, `gate.affected`, `gate.affectedMax` or `gate.execution`: those
 are commands and settings of one repo's tree, so declare them in each repo's own `flow.config.json`.
 (`commands.*` are always the repo's.)
 
@@ -314,6 +315,58 @@ is classified before any worker is spent on it, without running the suite again:
   auditor is told the gate was inconclusive and asked whether the change can cause it. `rein gate --tier task --base <ref>` and `--tier full` are the
 same two levels by hand. A slot that passed on the same tree state, command and `gate.env` is
 reused (`cached`); a failure, a timeout or a setup problem is never cached.
+
+**Verification levels.** Run a directed project command for iteration. Use
+`rein gate --tier task --base <ref>` for the affected tests and lightweight checks.
+`rein gate --tier integration` runs the configured lint, typecheck, build and full
+test commands. `rein gate --tier release` also runs `testIntegration` when configured.
+Legacy `--tier full` retains the same coverage as release. Ship still uses its existing
+per-task and pre-audit gates. CI, render, and independent review requirements come
+from the project policy and still apply.
+
+**`gate.execution`** opts a repo into a host admission runner:
+
+```json
+{
+  "gate": {
+    "execution": {
+      "runner": ["python3", "../proxima-engineering/scripts/execution_engine.py", "run"],
+      "queueTimeoutSeconds": 90,
+      "slots": {
+        "build": "heavy",
+        "test": "report",
+        "testOne": "report",
+        "affected": "iteration",
+        "verification": "iteration"
+      }
+    }
+  }
+}
+```
+
+The runner is an argument list, executed from the repo root. A profile is passed
+to the runner as `--profile <name>`, with `--queue-timeout`, `--run-timeout`,
+`--report` and then `-- sh -c <command>`. Use `report` only when the configured
+command already invokes one managed job and propagates its outcome. REIN then sets
+`PROXIMA_EXEC_REPORT`, `PROXIMA_EXEC_QUEUE_TIMEOUT` and
+`PROXIMA_EXEC_RUN_TIMEOUT` for that command instead. Choose a profile for
+`verification` only when the plan's Verification commands are suitable for
+direct admission. Use `report` for this slot if those commands already each run
+one managed job. Keep any project-local runner scripts in `gate.protected`.
+
+The runner writes a JSON report with `state`, `exit_code`, `queue_s` and `run_s`.
+A queue timeout returns `queue_timeout` with exit 75 and zero execution time. A
+run timeout returns `run_timeout` and exit 124. Admission failures return
+`admission_error` and exit 125. Normal completion reports `passed` or `failed`.
+REIN records separate `queueMs` and `runMs` values, includes only execution time
+in passing duration history, and treats missing reports and admission failures
+as setup failures. A generated affected-test command uses the `affected` slot.
+A mapped test using `commands.testOne` uses that slot unless `affected` is declared.
+
+Gate cache reuse is disabled for repos that configure an admission runner. The
+legacy cache covers working-tree state, command and declared gate environment.
+It cannot attest installed dependencies, ignored inputs, or external services.
+Any safe reuse for admitted work belongs to the runner.
 
 **`gate.affected`** maps a change to tests:
 

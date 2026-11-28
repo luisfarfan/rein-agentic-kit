@@ -54,6 +54,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -61,6 +62,9 @@ import signal
 import subprocess
 import tempfile
 import time
+from pathlib import Path
+
+import gate_execution as _execution
 
 DEFAULT_TIMEOUT = 120.0
 
@@ -177,6 +181,7 @@ class CommandResult:
         error: str = "",
         executed_command: str | None = None,
         output: str = "",
+        execution: dict | None = None,
     ):
         self.slot = slot
         self.command = command
@@ -190,6 +195,7 @@ class CommandResult:
         # The whole decoded capture; `output_head` is its first lines. Kept off
         # `to_dict` so persisted reports do not grow. For callers that read errors.
         self.output = output
+        self.execution = execution or {}
 
     def to_dict(self) -> dict:
         return {
@@ -202,6 +208,7 @@ class CommandResult:
             "outputHead": self.output_head,
             "elapsedMs": self.elapsed_ms,
             "error": self.error,
+            **self.execution,
         }
 
 
@@ -301,7 +308,7 @@ def _first_lines(text: str, n: int = OUTPUT_HEAD_LINES) -> list[str]:
 
 def _kill_group(proc: subprocess.Popen) -> None:
     with contextlib.suppress(ProcessLookupError):
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        os.killpg(proc.pid, signal.SIGKILL)
 
 
 # Commands `run_one` is running right now. Each runs in its own session, so killing the
@@ -315,9 +322,29 @@ def kill_running() -> None:
         _kill_group(proc)
 
 
+class _Cancelled(Exception):
+    pass
+
+
+def _communicate(proc, timeout, cancel):
+    if cancel is None:
+        return proc.communicate(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        if cancel.is_set():
+            raise _Cancelled()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        try:
+            return proc.communicate(timeout=min(0.25, remaining))
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_one(
     slot: str, command: str, cwd: str, timeout: float = DEFAULT_TIMEOUT, configured: str | None = None,
-    env: dict | None = None,
+    env: dict | None = None, execution: object = None, execution_slot: str = "", cancel=None,
 ) -> CommandResult:
     """Actually invoke `command` in `cwd` via the shell, once, with a hard timeout.
 
@@ -337,56 +364,89 @@ def run_one(
     """
     configured_cmd = command if configured is None else configured
     started = time.monotonic()
-    try:
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            env=None if env is None else {**os.environ, **env},
-        )
-    except OSError as exc:
-        # The shell itself could not be spawned -- as clear a SETUP problem as
-        # exit 127, just caught one layer up instead of by exit code.
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        return CommandResult(
-            slot, configured_cmd, False, OUTCOME_NOT_INVOCABLE, None, [], elapsed_ms,
-            error=str(exc), executed_command=command,
-        )
 
-    _LIVE.add(proc)
+    def setup_error(message, *, output="", code=None, timing=None):
+        return CommandResult(slot, configured_cmd, False, OUTCOME_NOT_INVOCABLE, code,
+                             _first_lines(output), int((time.monotonic() - started) * 1000),
+                             error=str(message), executed_command=command, output=output,
+                             execution=timing)
+
     try:
-        raw_stdout, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_group(proc)
-        partial = b""
-        with contextlib.suppress(Exception):
-            partial, _ = proc.communicate(timeout=5)
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        return CommandResult(
-            slot, configured_cmd, True, OUTCOME_TIMEOUT, None, [], elapsed_ms,
-            error=f"timed out after {timeout}s -- the whole process group was killed",
-            executed_command=command, output=(partial or b"").decode("utf-8", errors="replace"),
-        )
-    finally:
-        _LIVE.discard(proc)
+        admitted = _execution.admission(execution, execution_slot or slot)
+        if admitted and (not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("execution timeout must be a positive number")
+        with contextlib.ExitStack() as resources:
+            invocation = command
+            report = None
+            watchdog = timeout
+            if admitted:
+                folder = resources.enter_context(tempfile.TemporaryDirectory(prefix="rein-execution-"))
+                report = Path(folder) / "result.json"
+                invocation, budget_env = admitted.invocation(command, timeout, report)
+                env = {**(env or {}), **budget_env}
+                watchdog += admitted.queue_seconds + _execution.WATCHDOG_GRACE
+
+            if cancel is not None and cancel.is_set():
+                return setup_error("verification cancelled before launch")
+            proc = subprocess.Popen(
+                invocation, shell=isinstance(invocation, str), cwd=cwd,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                env=None if env is None else {**os.environ, **env},
+            )
+            _LIVE.add(proc)
+            try:
+                raw_stdout, _ = _communicate(proc, watchdog, cancel)
+            except (subprocess.TimeoutExpired, _Cancelled) as exc:
+                _kill_group(proc)
+                partial = b""
+                with contextlib.suppress(Exception):
+                    partial, _ = proc.communicate(timeout=5)
+                output = (partial or b"").decode("utf-8", errors="replace")
+                if isinstance(exc, _Cancelled):
+                    return setup_error("verification cancelled", output=output)
+                if admitted:
+                    return setup_error(f"execution runner exceeded its {watchdog:g}s outer watchdog", output=output)
+                return CommandResult(
+                    slot, configured_cmd, True, OUTCOME_TIMEOUT, None, [],
+                    int((time.monotonic() - started) * 1000),
+                    error=f"timed out after {timeout}s -- the whole process group was killed",
+                    executed_command=command, output=output,
+                )
+            finally:
+                _LIVE.discard(proc)
+
+            text = (raw_stdout or b"").decode("utf-8", errors="replace")
+            code = proc.returncode
+            timing = {}
+            if report is not None:
+                try:
+                    timing = _execution.read_report(report, code)
+                except ValueError as exc:
+                    return setup_error(exc, output=text, code=code)
+                state = timing["executionState"]
+                if state in ("queue_timeout", "admission_error", "cancelled"):
+                    return setup_error("execution runner: " + state, output=text, code=code, timing=timing)
+    except (OSError, ValueError) as exc:
+        return setup_error(exc)
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
-    text = (raw_stdout or b"").decode("utf-8", errors="replace")
     lines = _first_lines(text)
-    code = proc.returncode
+    if timing.get("executionState") == "run_timeout":
+        return CommandResult(
+            slot, configured_cmd, True, OUTCOME_TIMEOUT, code, lines, elapsed_ms,
+            error=f"execution timed out after {timeout:g}s", executed_command=command,
+            output=text, execution=timing,
+        )
 
     if code in NOT_INVOCABLE_EXIT_CODES:
         return CommandResult(
             slot, configured_cmd, False, OUTCOME_NOT_INVOCABLE, code, lines, elapsed_ms,
             error=f"shell exit {code}: command not found or not executable",
-            executed_command=command, output=text,
+            executed_command=command, output=text, execution=timing,
         )
     if code == 0:
         return CommandResult(
-            slot, configured_cmd, True, OUTCOME_OK, code, lines, elapsed_ms, executed_command=command, output=text
+            slot, configured_cmd, True, OUTCOME_OK, code, lines, elapsed_ms, executed_command=command, output=text, execution=timing
         )
 
     # Matched against `lines`, NOT the whole capture: a wrapper runner that
@@ -404,11 +464,11 @@ def run_one(
         return CommandResult(
             slot, configured_cmd, False, OUTCOME_NOT_INVOCABLE, code, lines, elapsed_ms,
             error=f"exit {code}, output matched a known wrapper-runner {setup_signal!r} message",
-            executed_command=command, output=text,
+            executed_command=command, output=text, execution=timing,
         )
     return CommandResult(
         slot, configured_cmd, True, OUTCOME_FAILED, code, lines, elapsed_ms, executed_command=command,
-        output=text,
+        output=text, execution=timing,
     )
 
 
@@ -450,6 +510,7 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
     """
     root = resolved["root"]
     commands = resolved.get("commands") or {}
+    execution = _execution.settings(resolved)
     results: dict[str, dict] = {}
     tmp_target: str | None = None
     try:
@@ -471,7 +532,7 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
                 if tmp_target is None:
                     tmp_target = _cheap_target()
                 actual_cmd = cmd.replace("{target}", shlex.quote(tmp_target))
-            result = run_one(slot, actual_cmd, root, timeout, configured=cmd, env=env)
+            result = run_one(slot, actual_cmd, root, timeout, configured=cmd, env=env, execution=execution)
             if (
                 used_synthetic_target
                 and result.outcome == OUTCOME_FAILED
@@ -486,7 +547,7 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
                     error="testOne ran against the synthetic {target} placeholder, which no real test "
                           "suite owns -- the runner reported nothing to run for it, which says nothing "
                           "about whether the CONFIGURED testOne command works on a real target",
-                    executed_command=result.executed_command, output=result.output,
+                    executed_command=result.executed_command, output=result.output, execution=result.execution,
                 )
             entry = result.to_dict()
             if result.outcome != OUTCOME_OK:
@@ -574,7 +635,8 @@ def unbacked_verifications(root: str, tasks: list) -> list:
     return out
 
 
-def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: dict | None = None) -> dict:
+def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: dict | None = None,
+                execution: object = None) -> dict:
     """Run each task's own Verification command and report what it can prove.
 
     The outcome that matters is not pass/fail -- a plan's verification is
@@ -604,7 +666,8 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
                            else "not run: %s" % why),
             }
             continue
-        res = run_one(tid, cmd, root, timeout=timeout, env=env or None)
+        res = run_one(tid, cmd, root, timeout=timeout, env=env or None, execution=execution,
+                      execution_slot="verification")
         text = "\n".join(res.output_head)
         # Ran, but selected nothing: the one state that makes a green
         # verification meaningless.
@@ -629,6 +692,7 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
             "provesNothing": proves_nothing,
             "exitCode": res.exit_code,
             "outputHead": res.output_head,
+            **res.execution,
             "reason": (
                 "ran but selected no tests -- it cannot confirm a single criterion"
                 if proves_nothing else (res.error or "")

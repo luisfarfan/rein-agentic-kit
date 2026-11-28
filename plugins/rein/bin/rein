@@ -179,6 +179,7 @@ import detect as _detect  # noqa: E402
 import gate as _gate  # noqa: E402
 import gate_cache as _gate_cache  # noqa: E402
 import gate_env as _gate_env  # noqa: E402
+import gate_execution as _execution  # noqa: E402
 import gate_log as _gate_log  # noqa: E402
 import gate_run as _gate_run  # noqa: E402
 import guard as _guard  # noqa: E402
@@ -227,6 +228,16 @@ def cmd_detect(argv: list[str]) -> int:
     return 0
 
 
+def _install_command_stop_handlers():
+    """Synchronous CLI checks own process groups that do not receive the CLI's signals."""
+    def stop(signum, _frame):
+        _verify.kill_running()
+        os._exit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, stop)
+
+
 def cmd_verify(argv: list[str]) -> int:
     """Run every resolved command for real -- an inference is not a fact (D2).
 
@@ -248,6 +259,7 @@ def cmd_verify(argv: list[str]) -> int:
     running `build` (or the whole `test` suite a second time) in the
     operator's main checkout before Isolate.
     """
+    _install_command_stop_handlers()
     root = _positional(argv) or "."
     timeout_raw = _opt(argv, "timeout", str(_verify.DEFAULT_TIMEOUT))
 
@@ -279,7 +291,8 @@ def cmd_verify(argv: list[str]) -> int:
                 print(f"rein verify --plan: {err}")
             return 2
         report = _verify.verify_plan(resolved_root, plan_doc.get("tasks") or [], timeout=timeout,
-                                     env=_gate_env.for_worktree(resolved_root, repo=_opt(argv, "repo")))
+                                     env=_gate_env.for_worktree(resolved_root, repo=_opt(argv, "repo"), resolved=cfg),
+                                     execution=_execution.settings(cfg))
         if "--json" in argv:
             print(json.dumps(report, indent=2))
         else:
@@ -352,13 +365,7 @@ def cmd_gate(argv: list[str]) -> int:
     # `--root` instead would have failed silently: `_positional` skips
     # anything starting with `-`, so `rein gate --root=/elsewhere` would have
     # resolved `.` and reported a confident verdict about the wrong repo.
-    # Stopped by the driver (a gate nobody needs, or one past its bound): take the running check
-    # down with it -- it runs in its own process group, which killing this process does not reach.
-    def _stop(signum, _frame):
-        _verify.kill_running()
-        os._exit(128 + signum)
-    for _sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(_sig, _stop)
+    _install_command_stop_handlers()
 
     root = _positional(argv) or "."
     resolved = _detect.resolve(root)
@@ -378,7 +385,7 @@ def cmd_gate(argv: list[str]) -> int:
     require_review = "--require-review" in argv
     tier = _opt(argv, "tier")
     if tier not in _gate_run.TIERS:
-        print(f"gate: --tier must be task or full, got {tier!r}")
+        print(f"gate: --tier must be task, integration, release or full, got {tier!r}")
         return 2
 
     env = _gate_env.for_worktree(resolved["root"], repo=_opt(argv, "repo"),
@@ -397,7 +404,7 @@ def cmd_gate(argv: list[str]) -> int:
     prepare = _gate_env.prepare_command(resolved, resolved["root"], history_repo or _opt(argv, "repo"))
     report = _gate_run.run_steps(resolved["root"], planned["steps"], budget, env=env,
                                  cache="--no-cache" not in argv, history_repo=history_repo,
-                                 skipped=planned["skipped"], prepare=prepare)
+                                 skipped=planned["skipped"], prepare=prepare, resolved=resolved)
     report["env"] = sorted(env)  # names only: the values are the repo's business
     report["tier"] = tier or "default"
     if planned["affected"] is not None:
@@ -459,7 +466,11 @@ def cmd_gate(argv: list[str]) -> int:
     for slot, res in report["results"].items():  # run order
         code = res["exitCode"] if res["exitCode"] is not None else "-"
         cached = " cached" if res.get("cached") else ""
-        print(f"  {slot:<10} [{res['outcome']:<13}] exit={code}  {res['elapsedMs']}ms{cached}  $ {res['command']}")
+        timing = (f"  queue={res['queueMs']}ms run={res['runMs']}ms"
+                  if "queueMs" in res else f"  {res['elapsedMs']}ms")
+        print(f"  {slot:<10} [{res['outcome']:<13}] exit={code}{timing}{cached}  $ {res['command']}")
+        if res.get("executionState") and res.get("error"):
+            print(f"    {res['error']}")
         for line in res["outputHead"][:5]:
             print(f"    | {line}")
     if "affected" in report:
@@ -1397,6 +1408,7 @@ def cmd_quick(argv: list[str]) -> int:
         print(usage)
         return 2
     if sentence == "done":
+        _install_command_stop_handlers()
         return _quick.done_quick(cwd=".", client=_quick.OrcaClient(), accept_outside="--accept-outside" in argv,
                                  accept_paths=accept_paths, accept_commits=accept_commits,
                                  accept_hooks=accept_hooks)

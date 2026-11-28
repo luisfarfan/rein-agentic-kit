@@ -29,6 +29,7 @@ import detect as _detect
 import failure_triage as _triage
 import gate as _gate
 import gate_env as _gate_env
+import gate_execution as _execution
 import gate_log as _gate_log
 import gate_run as _gate_run
 import guard as _guard
@@ -433,17 +434,27 @@ def fix_verification(task, plan: dict, state, path: str, resolved: dict, default
 def gate_outer_bound(path: str, unit_only: bool, timeout: float, repo: str = "", tier: str = "") -> float:
     """What one `rein gate` may take at most: the sum of the budgets of the slots it will run
     (gate_run.slot_budget), never less than one `timeout`."""
-    commands = _detect.resolve(path).get("commands") or {}
+    resolved = _detect.resolve(path)
+    commands = resolved.get("commands") or {}
+    execution = _execution.settings(resolved)
     repo = repo or _gate_env.repo_name_of(path)
-    slots = _gate_run.gate_slots(commands, integration=tier == "full" or (not tier and not unit_only))
+    slots = _gate_run.gate_slots(commands, integration=_gate_run.includes_release(tier, unit_only))
     if tier == "task":
         slots = [s for s in slots if s in _gate_run.TASK_SLOTS or s == "test"]
+        if "test" not in slots and commands.get("testOne"):
+            slots.append("test")
     total = 0.0
     for slot in slots:
-        configured = commands[slot]
-        if tier == "task" and slot == "test" and commands.get("testOne"):
-            configured = commands["testOne"]  # the affected run (step_budget: at least the suite's)
-        total += _gate_run.step_budget(repo, slot, configured, commands, timeout)
+        choices = [(slot, commands.get(slot) or "")]
+        if tier == "task" and slot == "test":
+            choices.extend((name, commands.get(name) or commands.get("testOne") or "")
+                           for name in ("testOne", "affected"))
+        total += max(_gate_run.step_budget(repo, slot, configured, commands, timeout)
+                     + _execution.overhead(execution, (name,)) for name, configured in choices)
+    prepare = _gate_env.prepare_command(resolved, path, repo)
+    if prepare:
+        total += _gate_run.step_budget(repo, "prepare", prepare, commands, timeout)
+        total += _execution.overhead(execution, ("prepare",))
     return max(total, timeout)
 
 
@@ -651,10 +662,12 @@ def task_verification_command(field: str) -> tuple:
 call_with = _gate_run.call_with  # older gate runners take three arguments
 
 
-def run_task_verification(command: str, path: str, timeout: float, env: dict = None) -> tuple:
+def run_task_verification(command: str, path: str, timeout: float, env: dict = None, *,
+                          execution: object = None, execution_slot: str = "verification", cancel=None) -> tuple:
     """Run a task's own Verification command in its worktree: `(0, "")` when it passed,
     `(1, decisive lines)` when it failed or timed out, `(126, why)` when it could not run."""
-    res = _verify.run_one("verification", command, path, timeout=timeout, env=env or None)
+    res = _verify.run_one("verification", command, path, timeout=timeout, env=env or None,
+                          execution=execution, execution_slot=execution_slot, cancel=cancel)
     if res.outcome == _verify.OUTCOME_OK:
         return 0, ""
     if res.outcome == _verify.OUTCOME_NOT_INVOCABLE:
@@ -667,15 +680,18 @@ def run_task_verification(command: str, path: str, timeout: float, env: dict = N
     return 1, "\n".join(lines)
 
 
-def recheck_alone(tests, path: str, timeout: float, env: dict = None) -> tuple:
+def recheck_alone(tests, path: str, timeout: float, env: dict = None, cancel=None) -> tuple:
     """Run each failing test alone with the project's `testOne`: `(0, "")` when every one passes,
     `(1, the ones that still fail)`, `(126, why)` when there is no testOne to run them with."""
-    template = str(((_detect.resolve(path) or {}).get("commands") or {}).get("testOne") or "")
+    resolved = _detect.resolve(path)
+    template = str(((resolved or {}).get("commands") or {}).get("testOne") or "")
+    execution = _execution.settings(resolved)
     if "{target}" not in template:
         return 126, "no testOne command with {target} is configured"
     failed = []
     for test in tests:
-        code, text = run_task_verification(template.replace("{target}", shlex.quote(test)), path, timeout, env)
+        code, text = call_with(run_task_verification, template.replace("{target}", shlex.quote(test)),
+                               path, timeout, env, execution=execution, execution_slot="testOne", cancel=cancel)
         if code == 126:
             return 126, text
         if code:
@@ -1657,7 +1673,7 @@ class _Driver:
             if not path:
                 return sd.RepoGateVerdict(repo, 126, "no worktree is recorded for %s" % repo, recheck)
             if recheck:
-                code, text = recheck_alone(recheck, path, timeout, env)
+                code, text = call_with(recheck_alone, recheck, path, timeout, env, cancel=cancel)
                 say("%s failing tests run alone: %s" % (repo, {0: "all pass", 1: "some still fail"}.get(
                     code, "could not run")))
                 return sd.RepoGateVerdict(repo, code, text, recheck)
@@ -1733,14 +1749,27 @@ class _Driver:
                 say("%s verification not run (%s): the gate alone decides" % (task_id, why_not))
             elif runnable:
                 # The task's own check, not only the project's: done needs both.
+                execution = _execution.settings(_detect.resolve(path))
                 try:
-                    vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env)
+                    governed = bool(_execution.mode_for(execution, "verification"))
+                    vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
+                                             execution=execution, cancel=cancel)
+                except ValueError as exc:
+                    governed = True
+                    vcode, vtext = 126, "could not run: %s" % exc
                 except OSError as exc:
                     vcode, vtext = 126, "could not run: %s" % exc
                 say("%s verification exit %s" % (task_id, vcode))
                 entry["verification"] = "exit %s $ %s" % (vcode, command)
-                if vcode == 126:
-                    # A missing tool is setup, not the worker's code: no retry is burned on it.
+                if vcode == 126 and (governed or (cancel is not None and cancel.is_set())):
+                    block = _verification_block(command, vcode, vtext)
+                    if code == 0 or (cancel is not None and cancel.is_set()):
+                        code, detail = 126, block[:_FAILURE_CAP]
+                    else:
+                        detail = _fit_blocks([("gate", detail.split("\n")),
+                                              (block.split("\n", 1)[0], block.split("\n")[1:])], _FAILURE_CAP)
+                elif vcode == 126:
+                    # Keep the legacy behavior for verification outside admission policy.
                     say("%s verification could not run ($ %s): %s; the gate alone decides"
                         % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                 elif vcode != 0:
