@@ -1,0 +1,147 @@
+"""Angular source impact fixtures run with a locally installed TypeScript compiler."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "rein" / "lib"))
+
+import affected
+
+TYPESCRIPT = os.environ.get("REIN_TYPESCRIPT_FIXTURE", "")
+CONFIG = {
+    "commands": {"test": "mise run test", "testOne": "mise run test:one -- --include={target}"},
+    "gate": {"affected": "angular"},
+}
+WORKSPACE = {
+    "projects": {
+        "app": {
+            "root": "",
+            "sourceRoot": "src",
+            "architect": {
+                "build": {"builder": "@angular/build:application", "configurations": {"development": {}}},
+                "test": {"builder": "@angular/build:unit-test"},
+            },
+        }
+    }
+}
+
+
+@unittest.skipUnless(shutil.which("node") and TYPESCRIPT and Path(TYPESCRIPT, "package.json").is_file(),
+                     "set REIN_TYPESCRIPT_FIXTURE to an installed TypeScript package")
+class AngularSourceImpact(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.git("init", "-q")
+        self.write(".gitignore", "node_modules/\n")
+        self.write("angular.json", json.dumps(WORKSPACE))
+        self.write("tsconfig.spec.json", json.dumps({
+            "compilerOptions": {
+                "module": "preserve", "paths": {"@app/*": ["./src/app/*"]},
+                "experimentalDecorators": True,
+            },
+            "include": ["src/**/*.spec.ts"],
+        }))
+        angular = self.root / "node_modules" / "@angular" / "core"
+        angular.mkdir(parents=True)
+        os.symlink(Path(TYPESCRIPT).resolve(), self.root / "node_modules" / "typescript")
+        (angular / "package.json").write_text('{"name":"@angular/core","types":"index.d.ts"}')
+        (angular / "index.d.ts").write_text("export declare function Component(x: any): any;")
+        self.write("src/app/leaf.ts", "export const message = 'leaf';")
+        self.write("src/app/helpers.ts", "export {message} from '@app/leaf';")
+        self.write("src/app/display.ts", """
+import {Component as CustomComponent} from '@angular/core';
+import {message} from './helpers';
+@CustomComponent({templateUrl: './display.html', styleUrls: ['./display.css']})
+export class Display { value = message; }
+""")
+        self.write("src/app/display.html", "<span>{{value}}</span>")
+        self.write("src/app/display.css", "span {color: blue}")
+        self.write("src/app/display.spec.ts", "import {Display} from './display'; export const display = Display;")
+        self.write("src/app/other.ts", "export const other = true;")
+        self.write("src/app/other.spec.ts", "import {other} from './other'; export const fixture = other;")
+        self.write("src/app/no-test.ts", "export const noTest = true;")
+        self.commit()
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True).stdout
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false",
+                 "commit", "-qm", "fixture")
+
+    def write(self, path, content):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+
+    def plan(self, *paths, base="HEAD"):
+        return affected.compute(str(self.root), CONFIG, list(paths), base_ref=base)
+
+    def test_alias_and_transitive_source_select_the_consumer(self):
+        self.write("src/app/leaf.ts", "export const message = 'changed';")
+        result = self.plan("src/app/leaf.ts")
+        self.assertEqual(result["mode"], "run", result)
+        self.assertEqual(result["targets"], ["src/app/display.spec.ts"])
+        self.assertEqual(result["command"], "mise run test:one -- --include=src/app/display.spec.ts")
+
+    def test_component_template_and_style_select_the_owner(self):
+        result = self.plan("src/app/display.html", "src/app/display.css")
+        self.assertEqual(result["mode"], "run", result)
+        self.assertEqual(result["targets"], ["src/app/display.spec.ts"])
+
+    def test_opaque_test_is_added_without_clearing_the_real_consumer(self):
+        self.write("src/app/source-policy.spec.ts",
+                   "import {readFileSync} from 'node:fs'; readFileSync(process.argv[0]);")
+        result = self.plan("src/app/leaf.ts")
+        self.assertEqual(result["mode"], "run", result)
+        self.assertEqual(result["targets"], ["src/app/display.spec.ts", "src/app/source-policy.spec.ts"])
+
+    def test_missing_unmapped_and_unknown_base_require_full(self):
+        for name in ("src/app/no-test.ts", "src/app/removed.ts", "src/app/routes.ts"):
+            with self.subTest(name=name):
+                self.assertEqual(self.plan(name)["mode"], "full")
+        self.assertEqual(self.plan("src/app/leaf.ts", base="missing-ref")["mode"], "full")
+
+    def test_current_or_removed_provider_requires_full(self):
+        name = "src/app/leaf.ts"
+        self.write(name, "export const message = { provide: 'token', useValue: 1 };")
+        self.assertIn("scope", self.plan(name)["reason"])
+        self.commit()
+        self.write(name, "export const message = 'leaf';")
+        self.assertIn("previous Angular provider", self.plan(name)["reason"])
+
+    def test_dynamic_module_loader_requires_full(self):
+        self.write("src/app/helpers.ts", "export const read = (file: string) => import(file);")
+        self.assertIn("dynamic dependency", self.plan("src/app/leaf.ts")["reason"])
+
+    def test_shared_setup_and_custom_runner_require_full(self):
+        self.write("src/setup.ts", "import './app/helpers';")
+        workspace = json.loads(json.dumps(WORKSPACE))
+        test = workspace["projects"]["app"]["architect"]["test"]
+        test["options"] = {"setupFiles": ["src/setup.ts"]}
+        self.write("angular.json", json.dumps(workspace))
+        self.assertIn("shared Angular", self.plan("src/app/leaf.ts")["reason"])
+        test["options"] = {"runnerConfig": "vitest.setup.ts"}
+        self.write("angular.json", json.dumps(workspace))
+        self.assertIn("custom Angular", self.plan("src/app/leaf.ts")["reason"])
+
+    def test_computed_template_and_style_import_require_full(self):
+        self.write("src/app/display.css", "@import './shared.css';")
+        self.assertIn("stylesheet topology", self.plan("src/app/display.css")["reason"])
+        self.write("src/app/display.ts", """
+import {Component} from '@angular/core';
+const template = './display.html';
+@Component({templateUrl: template})
+export class Display {}
+""")
+        self.assertIn("template", self.plan("src/app/display.html")["reason"])

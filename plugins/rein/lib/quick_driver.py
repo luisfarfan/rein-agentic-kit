@@ -842,7 +842,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     risky = quick.needs_audit(changed, cfg)
     approved = risky and _approval_stands(workspace, change, changed, cfg)
     pending = risky and not approved and rounds < AUDIT_MAX_ROUNDS
-    planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed)
+    planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
     steps, skipped = list(planned["steps"]), dict(planned["skipped"])
     full_suite = pending and bool(commands.get("test"))
     if full_suite:

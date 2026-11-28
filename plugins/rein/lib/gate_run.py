@@ -111,7 +111,7 @@ def plan(root: str, resolved: dict, tier: str = "", only=None, unit_only: bool =
                     info = {"strategy": "", "mode": "full", "targets": [],
                             "reason": "the changes since %s are not known (%s)" % (base, exc)}
         if info is None:
-            info = _affected.compute(root, resolved, changed)
+            info = _affected.compute(root, resolved, changed, base_ref=base)
         if info["mode"] == "run":
             steps.append(("test", info["command"], info["configured"]))
         elif info["mode"] == "full" and has_test:

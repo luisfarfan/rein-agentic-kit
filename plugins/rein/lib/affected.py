@@ -18,9 +18,9 @@ from flow.config.json, per language, or is detected:
   `*.spec.ts`) or `{files}` (changed source files).
 - `testOne` (detected when only `commands.testOne` is known): mapped test files
   (sibling `*.spec.*`/`*.test.*`, and the python mapping) through `testOne`.
-- `angular` (opt in): isolated changed Angular specs through the native builder.
-  Source, template, test setup, removed paths and unknown dependency contexts
-  require the full suite.
+- `angular` (opt in): isolated changed specs, or a bounded TypeScript and
+  Angular component resource graph, through the native Angular builder.
+  Unknown inputs, shared setup and provider scope require the full suite.
 - `full` (the default for anything else): the `test` slot.
 
 Nothing selected runs nothing at task level (lint and typecheck still run).
@@ -36,6 +36,8 @@ import posixpath
 import re
 import shlex
 import subprocess
+
+import angular_impact
 
 DEFAULT_MAX = 40
 
@@ -546,7 +548,7 @@ def _angular_specs(base: str, changed: list[str]) -> tuple[list[str], str]:
     return targets, ""
 
 
-def compute(root: str, resolved: dict, changed: list) -> dict:
+def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> dict:
     """What the task-level test step runs for `changed` (paths relative to the repo root).
 
     `mode`: "none" (nothing selected: run no tests), "run" (`command` selects the
@@ -581,9 +583,15 @@ def compute(root: str, resolved: dict, changed: list) -> dict:
         one = commands.get("testOne") or ""
         if "{target}" not in one or len(rel) != len(changed):
             return full("Angular test target or paths outside the configured project are uncertain")
-        if len(rel) > cap:
-            return full("Angular spec change exceeds gate.affectedMax (%d)" % cap)
-        targets, why = _angular_specs(base, rel)
+        if len(rel) > min(DEFAULT_MAX, cap):
+            return full("Angular change exceeds the input limit (%d paths)" % min(DEFAULT_MAX, cap))
+        if all(_ANGULAR_SPEC.fullmatch(path) for path in rel):
+            targets, why = _angular_specs(base, rel)
+        else:
+            if sub:
+                return full("Angular source impact currently requires a workspace-root project")
+            targets, why, evidence = angular_impact.source_targets(base, rel, base_ref)
+            out["reason"] = evidence
         return full(why) if why else run(targets, expand_target(one, targets), one)
     if how in ("pytest", "testOne"):
         one = commands.get("testOne") or ""

@@ -382,6 +382,14 @@ Any safe reuse for admitted work belongs to the runner.
   `jest --findRelatedTests <files>`.
 - a command with `{tests}` (mapped test files, e.g. sibling `*.spec.ts`) or `{files}` (the changed
   files), e.g. `"npx ng test --watch=false --include {tests}"`.
+- `angular` opts a single-project Angular workspace into analyzed source impact. REIN uses the
+  installed TypeScript compiler to resolve imports, re-exports, configured aliases and test mocks.
+  It traces local component templates and styles to the specs that exercise their owners.
+  It also includes specs that read arbitrary files or launch processes. Run the result through
+  `commands.testOne` with the Angular builder's `--include={target}`.
+  A missing comparison base, shared setup, provider change, unsupported Angular build options,
+  dynamic application dependencies, unresolved inputs or an unmapped source trigger the full suite.
+  `gate.affectedMax` limits the selected specs. The existing task diff limit applies before analysis.
 - `testOne` (mapped test files through `commands.testOne`) or `full` (the `test` slot).
 
 **Fallback when it is not configured:** detected from the `test` command (pytest, vitest, jest; a
