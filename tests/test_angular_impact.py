@@ -46,7 +46,7 @@ class AngularSourceImpact(unittest.TestCase):
         self.write("tsconfig.spec.json", json.dumps({
             "compilerOptions": {
                 "module": "preserve", "paths": {"@app/*": ["./src/app/*"]},
-                "experimentalDecorators": True,
+                "experimentalDecorators": True, "resolveJsonModule": True,
             },
             "include": ["src/**/*.spec.ts"],
         }))
@@ -113,6 +113,39 @@ export class Display { value = message; }
         result = self.plan("src/app/leaf.ts")
         self.assertEqual(result["mode"], "run", result)
         self.assertIn("src/app/compiler-policy.spec.ts", result["targets"])
+
+    def test_literal_translation_module_from_helper_is_a_data_dependency(self):
+        self.write("public/i18n/feature/en.json", '{"message":"Hello"}')
+        self.write("src/app/dictionary.ts", "export {default as dict} from '../../public/i18n/feature/en.json';")
+        self.write("src/app/dictionary.spec.ts", "import {dict} from './dictionary'; export const message = dict.message;")
+        result = self.plan("src/app/leaf.ts")
+        self.assertEqual(result["mode"], "run", result)
+        self.assertEqual(result["targets"], ["src/app/display.spec.ts"])
+        self.assertEqual(self.plan("public/i18n/feature/en.json")["mode"], "full")
+        self.assertEqual(self.plan("src/app/dictionary.ts")["targets"], ["src/app/dictionary.spec.ts"])
+
+    def test_other_external_inputs_never_become_transparent(self):
+        for asset, expression in (
+            ("public/fixtures/en.json", "export {default as dict} from PATH;"),
+            ("public/i18n/en.json", "export const dict = () => import(PATH);"),
+            ("public/i18n/en.json", "export const dict = require(PATH);"),
+        ):
+            with self.subTest(asset=asset, expression=expression):
+                self.write(asset, '{"message":"Hello"}')
+                self.write("src/app/dictionary.ts", expression.replace("PATH", json.dumps("../../" + asset)))
+                self.write("src/app/dictionary.spec.ts", "import {dict} from './dictionary'; export const fixture = dict;")
+                self.assertEqual(self.plan("src/app/leaf.ts")["mode"], "full")
+
+    def test_symlink_or_invalid_translation_falls_back_to_full(self):
+        target = self.root / "public/i18n/linked.json"
+        self.write("public/i18n/source.json", "{}")
+        target.symlink_to("source.json")
+        self.write("src/app/dictionary.ts", "export {default as dict} from '../../public/i18n/linked.json';")
+        self.write("src/app/dictionary.spec.ts", "import {dict} from './dictionary'; export const fixture = dict;")
+        self.assertEqual(self.plan("src/app/leaf.ts")["mode"], "full")
+        target.unlink()
+        self.write("public/i18n/linked.json", "not json")
+        self.assertEqual(self.plan("src/app/leaf.ts")["mode"], "full")
 
     def test_unisolated_default_fails_safe_even_for_a_spec_only_edit(self):
         workspace = json.loads(json.dumps(WORKSPACE))

@@ -20,6 +20,7 @@ const { isBuiltin } = require('node:module');
 const root = fs.realpathSync(process.cwd());
 const ts = require(path.join(root, 'node_modules', 'typescript'));
 const src = path.join(root, 'src');
+const translations = path.join(root, 'public', 'i18n');
 const request = JSON.parse(fs.readFileSync(0, 'utf8'));
 const changed = new Set(request.changed.map(name => path.join(root, name)));
 const graph = new Map();
@@ -165,12 +166,16 @@ function componentResources(source, angularSymbols, angularNamespaces, entry) {
 function analyze(file, resolveModule, resourceChange, previous = undefined) {
   if (previous === undefined && graph.has(file)) return graph.get(file);
   requireKnown(graph.size < 9000, 'source graph exceeds file budget');
+  if (file.startsWith(translations + path.sep)) {
+    requireKnown(fs.statSync(file).isFile(), 'translation import must resolve to a regular JSON file');
+  }
   const text = previous === undefined ? read(file) : previous;
   const entry = {dependencies: new Set(), opaque: false, dynamic: false, scope: false,
                  unknownTemplate: false, unknownStyle: false};
   if (previous === undefined) graph.set(file, entry);
 
   if (!/\.[cm]?[jt]sx?$/.test(file)) {
+    if (file.startsWith(translations + path.sep)) JSON.parse(text);
     if (/\.(css|scss|sass|less)$/.test(file)) {
       // Stylesheet preprocessors can resolve partials, aliases and load paths.
       if (resourceChange.style) entry.unknownStyle = /@(?:import|use|forward)\b/.test(text);
@@ -184,12 +189,12 @@ function analyze(file, resolveModule, resourceChange, previous = undefined) {
   const angularSymbols = new Map();
   const angularNamespaces = new Set();
   const vitestNames = new Set(['vi']);
-  const references = new Set();
+  const references = new Map();
 
-  function add(node) {
+  function add(node, staticModule = false) {
     const value = literal(node);
     if (value === null) entry.dynamic = true;
-    else references.add(value);
+    else references.set(value, references.get(value) !== false && staticModule && ts.isStringLiteral(node));
   }
 
   function inspect(node) {
@@ -197,7 +202,7 @@ function analyze(file, resolveModule, resourceChange, previous = undefined) {
         node.flags & ts.NodeFlags.GlobalAugmentation)) entry.scope = true;
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
       const specifier = literal(node.moduleSpecifier);
-      add(node.moduleSpecifier);
+      add(node.moduleSpecifier, true);
       const binding = node.importClause?.namedBindings;
       if (specifier === '@angular/core' && binding) {
         if (ts.isNamespaceImport(binding)) angularNamespaces.add(binding.name.text);
@@ -248,7 +253,7 @@ function analyze(file, resolveModule, resourceChange, previous = undefined) {
   requireKnown(!source.referencedFiles.length && !source.typeReferenceDirectives.length,
                'local triple-slash references require the full suite');
 
-  for (const name of references) {
+  for (const [name, staticModule] of references) {
     if (/^(?:node:)?(?:fs(?:\/promises)?|child_process|module|worker_threads|vm)$/.test(name) ||
         /^(?:glob|fast-glob|globby|execa|tinyglobby|chokidar|typescript|vite|webpack|rollup|esbuild|@babel\/core|@angular\/compiler-cli|vitest\/node)(?:\/|$)/.test(name)) {
       entry.opaque = true;
@@ -257,7 +262,12 @@ function analyze(file, resolveModule, resourceChange, previous = undefined) {
     const resolved = resolveModule(name, file);
     requireKnown(resolved, 'unresolved TypeScript import: ' + name);
     if (resolved.startsWith(src + path.sep)) entry.dependencies.add(path.normalize(resolved));
-    else if (!resolved.includes(path.sep + 'node_modules' + path.sep)) {
+    else if (staticModule && /^\.\.?\//.test(name) && name.endsWith('.json') &&
+             resolved.startsWith(translations + path.sep) &&
+             path.posix.normalize(name) === name.replace(/^\.\//, '') &&
+             resolved === path.resolve(path.dirname(file), name)) {
+      entry.dependencies.add(resolved);
+    } else if (!resolved.includes(path.sep + 'node_modules' + path.sep)) {
       // Local test scripts outside src are open-ended inputs. Retain their owner
       // as an opaque test but avoid assuming production code can import them safely.
       entry.opaque = true;

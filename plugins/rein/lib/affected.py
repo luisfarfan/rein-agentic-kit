@@ -21,6 +21,7 @@ from flow.config.json, per language, or is detected:
 - `angular` (opt in): isolated changed specs, or a bounded TypeScript and
   Angular component resource graph, through the native Angular builder.
   Unknown inputs, shared setup and provider scope require the full suite.
+  Repos can route larger selections through `commands.testAffected`.
 - `full` (the default for anything else): the `test` slot.
 
 Nothing selected runs nothing at task level (lint and typecheck still run).
@@ -40,6 +41,8 @@ import subprocess
 import angular_impact
 
 DEFAULT_MAX = 40
+ANGULAR_ITERATION_MAX = 40
+_TARGET_WORD = re.compile(r"(?:--[a-z][a-z0-9-]*=)?\{target\}")
 
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "env", "__pycache__", ".rein", "dist", "build",
               ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages", ".next",
@@ -453,6 +456,14 @@ def expand_target(template: str, targets: list) -> str:
     return "".join(out)
 
 
+def split_target_template(template: str) -> tuple[str, str] | None:
+    """Command prefix and optional flag prefix for an unquoted final target word."""
+    before, sep, word = template.rpartition(" ")
+    if before and _TARGET_WORD.fullmatch(word):
+        return before + sep, word[:-len("{target}")]
+    return None
+
+
 def _relative(changed: list, sub: str) -> list:
     if not sub:
         return [posixpath.normpath(p) for p in changed]
@@ -502,8 +513,25 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
         if sub:
             return full("Angular source impact currently requires a workspace-root project")
         targets, why, evidence = angular_impact.source_targets(base, rel, base_ref)
+        if why:
+            return full(why)
         out["reason"] = evidence
-        return full(why) if why else run(targets, expand_target(one, targets), one)
+        gate = resolved.get("gate")
+        gate = gate if isinstance(gate, dict) else {}
+        broad = commands.get("testAffected")
+        if broad or "angularIterationMax" in gate:
+            limit = gate.get("angularIterationMax", ANGULAR_ITERATION_MAX)
+            if type(limit) is not int or limit < 1:
+                return full("gate.angularIterationMax must be a positive integer")
+            if limit < len(targets) <= cap:
+                if (not isinstance(broad, str) or _has_shell_syntax(broad)
+                        or broad.count("{target}") != 1
+                        or not split_target_template(broad.strip())
+                        or broad.strip() in (one.strip(), (commands.get("test") or "").strip())):
+                    return full("large Angular selection needs a separate commands.testAffected ending in {target}")
+                one = broad
+                out["reason"] += "; using the larger affected-test command (over %d specs)" % limit
+        return run(targets, expand_target(one, targets), one)
     if how in ("pytest", "testOne"):
         one = commands.get("testOne") or ""
         if "{target}" not in one:

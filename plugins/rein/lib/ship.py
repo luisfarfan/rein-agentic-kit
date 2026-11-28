@@ -447,8 +447,8 @@ def gate_outer_bound(path: str, unit_only: bool, timeout: float, repo: str = "",
     for slot in slots:
         choices = [(slot, commands.get(slot) or "")]
         if tier == "task" and slot == "test":
-            choices.extend((name, commands.get(name) or commands.get("testOne") or "")
-                           for name in ("testOne", "affected"))
+            one = commands.get("testOne") or ""
+            choices.extend((("testOne", one), ("affected", commands.get("testAffected") or one)))
         total += max(_gate_run.step_budget(repo, slot, configured, commands, timeout)
                      + _execution.overhead(execution, (name,)) for name, configured in choices)
     prepare = _gate_env.prepare_command(resolved, path, repo)

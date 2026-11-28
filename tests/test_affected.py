@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
@@ -312,6 +313,38 @@ class TestConservativeAngular(Repo):
         out = self.compute(["src/a.ts", "src/deleted.ts"], cfg)
         self.assertEqual(out["mode"], "full", out)
         self.assertIn("missing", out["reason"])
+
+    def test_cost_classification_preserves_all_selected_specs(self):
+        broad = "mise run test:affected:heavy -- --include={target}"
+        cfg = {**self.cfg, "commands": {**self.cfg["commands"], "testAffected": broad},
+               "gate": {"affected": "angular", "affectedMax": 320, "angularIterationMax": 16}}
+        targets = ["src/case%03d.spec.ts" % index for index in range(321)]
+        for count in (16, 17, 293, 321):
+            with self.subTest(count=count), patch.object(affected.angular_impact, "source_targets",
+                                                         return_value=(targets[:count], "", "graph")):
+                out = self.compute(["src/a.ts"], cfg)
+                self.assertEqual(out["targets"], targets[:count])
+                if count == 321:
+                    self.assertEqual(out["mode"], "full")
+                    self.assertIn("affectedMax", out["reason"])
+                else:
+                    expected = cfg["commands"]["testOne"] if count == 16 else broad
+                    self.assertEqual(out["mode"], "run")
+                    self.assertEqual(out["configured"], expected)
+                    self.assertEqual(out["command"], affected.expand_target(expected, targets[:count]))
+                    if count > 16:
+                        self.assertIn("over 16 specs", out["reason"])
+
+    def test_large_selection_with_missing_or_duplicated_command_uses_full(self):
+        targets = ["src/a.spec.ts", "src/b.spec.ts"]
+        gate = {**self.cfg["gate"], "angularIterationMax": 1}
+        for broad in ("", "mise run test:affected:heavy", self.cfg["commands"]["testOne"]):
+            cfg = {**self.cfg, "commands": {**self.cfg["commands"], "testAffected": broad}, "gate": gate}
+            with self.subTest(broad=broad), patch.object(affected.angular_impact, "source_targets",
+                                                        return_value=(targets, "", "graph")):
+                out = self.compute(["src/a.ts"], cfg)
+                self.assertEqual(out["mode"], "full")
+                self.assertIn("commands.testAffected", out["reason"])
 
 
 class TestJs(Repo):

@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from affected import expand_target
+from affected import expand_target, split_target_template
 
 QUEUE_TIMEOUT = 90.0
 WATCHDOG_GRACE = 15.0
@@ -85,6 +85,13 @@ def admission(settings_: object, slot: str) -> Admission | None:
 def affected_slot(settings_: object, commands: dict, configured: str) -> str:
     if configured == commands.get("test"):
         return "test"
+    if configured == commands.get("testAffected"):
+        profile = mode_for(settings_, "affected")
+        if not profile or profile == "iteration":
+            raise ValueError("declare a non-iteration gate.execution.slots.affected for commands.testAffected")
+        return "affected"
+    if commands.get("testAffected") and configured == commands.get("testOne"):
+        return "testOne"
     if mode_for(settings_, "affected"):
         return "affected"
     if configured == commands.get("testOne"):
@@ -96,28 +103,36 @@ def affected_slot(settings_: object, commands: dict, configured: str) -> str:
     return "affected"
 
 
+def _matches_targets(template: str, command: str) -> bool:
+    parts = split_target_template(template)
+    if parts is None:
+        return False
+    prefix, argument_prefix = parts
+    if not command.startswith(prefix):
+        return False
+    try:
+        args = shlex.split(command[len(prefix):])
+    except ValueError:
+        return False
+    if not args or not all(arg.startswith(argument_prefix) for arg in args):
+        return False
+    targets = [arg[len(argument_prefix):] for arg in args]
+    return all(targets) and expand_target(template, targets) == command
+
+
 def verification_slot(settings_: object, commands: dict, command: str) -> str:
     """Forward an exact Verification command through its existing slot contract."""
     if settings_ is None:
         return "verification"
-    names = [name for name in ("lint", "typecheck", "build", "test", "testIntegration", "testOne")
+    targets = ("testOne", "testAffected")
+    names = [name for name in ("lint", "typecheck", "build", "test", "testIntegration", *targets)
              if (commands.get(name) or "").strip() == command]
-    template = (commands.get("testOne") or "").strip()
-    before, _, word = template.rpartition(" ")
-    if not names and before and re.fullmatch(r"(?:--[a-z][a-z0-9-]*=)?\{target\}", word):
-        argument_prefix = word[:-len("{target}")]
-        prefix = before + " "
-        if command.startswith(prefix):
-            try:
-                args = shlex.split(command[len(prefix):])
-            except ValueError:
-                args = []
-            if args and all(arg.startswith(argument_prefix) for arg in args):
-                targets = [arg[len(argument_prefix):] for arg in args]
-                if all(targets) and expand_target(template, targets) == command:
-                    names = ["testOne"]
+    if not names:
+        names = [name for name in targets if _matches_targets((commands.get(name) or "").strip(), command)]
     if not names:
         return "verification"
+    names = [affected_slot(settings_, commands, commands[name]) if name == "testAffected" else name
+             for name in names]
     contracts = [admission(settings_, name) for name in names]
     if any(contract != contracts[0] for contract in contracts[1:]):
         raise ValueError("Verification matches commands with different admission contracts: " + ", ".join(names))

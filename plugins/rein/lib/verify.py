@@ -526,6 +526,12 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
             cmd = (commands.get(slot) or "").strip()
             if not cmd:
                 continue
+            if slot == "testAffected":
+                results[slot] = CommandResult(
+                    slot, cmd, True, OUTCOME_SKIPPED, None, [], 0,
+                    error="a large Angular test selection needs real targets from a task gate",
+                ).to_dict()
+                continue
             if slot in _NOT_RUN_TO_COMPLETION:
                 results[slot] = CommandResult(
                     slot, cmd, True, OUTCOME_SKIPPED, None, [], 0,
