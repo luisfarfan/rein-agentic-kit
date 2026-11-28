@@ -7,7 +7,8 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # setup-python provides Python 3.9 on 24.04. The 26.04 image lacks it.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         # 3.9 is the floor the README claims; 3.12 is what people actually run.
