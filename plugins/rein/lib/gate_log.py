@@ -25,7 +25,7 @@ import verify as _verify
 
 _LOCK = threading.Lock()
 SLOT_FIELDS = ("outcome", "exitCode", "elapsedMs", "budgetSeconds", "command",
-               "executionState", "queueMs", "runMs")
+               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence")
 
 
 def ship_log_path(state_file: str) -> str:
@@ -120,6 +120,13 @@ def render(entries: list) -> str:
                 "  budget %gs" % s["budgetSeconds"] if isinstance(s.get("budgetSeconds"), (int, float)) else ""))
             if "queueMs" in s:
                 lines[-1] += "  queue=%sms run=%sms" % (s["queueMs"], s["runMs"])
+            if s.get("reusedEvidence"):
+                lines[-1] += "  evidence reused"
+        if e.get("verificationExecution"):
+            report = e["verificationExecution"]
+            lines.append("    verification admission: %s queue=%sms run=%sms%s" % (
+                report.get("executionState"), report.get("queueMs"), report.get("runMs"),
+                " evidence reused" if report.get("reusedEvidence") else ""))
         for extra in ("verification", "guard", "error"):
             if e.get(extra):
                 lines.append("    %s: %s" % (extra, e[extra]))

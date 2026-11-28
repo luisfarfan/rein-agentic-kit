@@ -345,6 +345,7 @@ def _communicate(proc, timeout, cancel):
 def run_one(
     slot: str, command: str, cwd: str, timeout: float = DEFAULT_TIMEOUT, configured: str | None = None,
     env: dict | None = None, execution: object = None, execution_slot: str = "", cancel=None,
+    fresh: bool = False,
 ) -> CommandResult:
     """Actually invoke `command` in `cwd` via the shell, once, with a hard timeout.
 
@@ -376,6 +377,8 @@ def run_one(
         if admitted and (not math.isfinite(timeout) or timeout <= 0):
             raise ValueError("execution timeout must be a positive number")
         with contextlib.ExitStack() as resources:
+            if fresh:
+                env = {**(env or {}), _execution.FRESH_ENV: "1"}
             invocation = command
             report = None
             watchdog = timeout
@@ -423,6 +426,9 @@ def run_one(
                     timing = _execution.read_report(report, code)
                 except ValueError as exc:
                     return setup_error(exc, output=text, code=code)
+                if fresh and timing.get("reusedEvidence"):
+                    return setup_error("fresh runner output is required for this verification",
+                                       output=text, code=code, timing=timing)
                 state = timing["executionState"]
                 if state in ("queue_timeout", "admission_error", "cancelled"):
                     return setup_error("execution runner: " + state, output=text, code=code, timing=timing)
@@ -532,7 +538,8 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
                 if tmp_target is None:
                     tmp_target = _cheap_target()
                 actual_cmd = cmd.replace("{target}", shlex.quote(tmp_target))
-            result = run_one(slot, actual_cmd, root, timeout, configured=cmd, env=env, execution=execution)
+            result = run_one(slot, actual_cmd, root, timeout, configured=cmd, env=env, execution=execution,
+                             fresh=used_synthetic_target)
             if (
                 used_synthetic_target
                 and result.outcome == OUTCOME_FAILED
@@ -636,7 +643,7 @@ def unbacked_verifications(root: str, tasks: list) -> list:
 
 
 def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: dict | None = None,
-                execution: object = None) -> dict:
+                execution: object = None, commands: dict | None = None, target=None) -> dict:
     """Run each task's own Verification command and report what it can prove.
 
     The outcome that matters is not pass/fail -- a plan's verification is
@@ -666,8 +673,16 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
                            else "not run: %s" % why),
             }
             continue
-        res = run_one(tid, cmd, root, timeout=timeout, env=env or None, execution=execution,
-                      execution_slot="verification")
+        where = ""
+        try:
+            where, task_env, task_execution, task_commands = (target(task) if target else
+                                                               (root, env, execution, commands or {}))
+            slot = _execution.verification_slot(task_execution, task_commands, cmd)
+        except (OSError, ValueError) as exc:
+            res = CommandResult(tid, cmd, False, OUTCOME_NOT_INVOCABLE, None, [], 0, error=str(exc))
+        else:
+            res = run_one(tid, cmd, where, timeout=timeout, env=task_env or None,
+                          execution=task_execution, execution_slot=slot, fresh=True)
         text = "\n".join(res.output_head)
         # Ran, but selected nothing: the one state that makes a green
         # verification meaningless.
@@ -688,6 +703,7 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
         outcome = OUTCOME_PROVES_NOTHING if proves_nothing else res.outcome
         results[tid] = {
             "command": cmd,
+            "root": where,
             "outcome": outcome,
             "provesNothing": proves_nothing,
             "exitCode": res.exit_code,
@@ -698,15 +714,17 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
                 if proves_nothing else (res.error or "")
             ),
         }
+    waiting = [t for t, r in results.items() if r.get("executionState") == "queue_timeout"]
     unusable = [t for t, r in results.items()
-                if r["outcome"] in (OUTCOME_PROVES_NOTHING, OUTCOME_NOT_INVOCABLE)]
+                if r["outcome"] in (OUTCOME_PROVES_NOTHING, OUTCOME_NOT_INVOCABLE) and t not in waiting]
     return {
         "root": root,
         "results": results,
         "unusable": unusable,
+        "waiting": waiting,
         # `failed` is deliberately NOT here: a plan's verification failing
         # before the work exists is the normal state of a plan.
-        "allUsable": not unusable,
+        "allUsable": not (unusable or waiting),
     }
 
 

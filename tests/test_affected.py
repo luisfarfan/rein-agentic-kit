@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import shlex
 import shutil
 import sys
@@ -263,6 +264,55 @@ class TestAngular(Repo):
     def test_a_package_script_running_vitest_still_picks_related(self):
         self.write("package.json", '{"scripts": {"test": "vitest run"}}')
         self.assertEqual(affected.strategy(self.DETECTED, self.root), "vitest")
+
+
+class TestConservativeAngular(Repo):
+    cfg = {
+        "stack": "node",
+        "commands": {"test": "mise run test", "testOne": "mise run test:one -- --include={target}"},
+        "gate": {"affected": "angular"},
+    }
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.write("src/a.spec.ts", "it('a', () => {});")
+        self.write("src/b.spec.ts", "it('b', () => {});")
+        self.write("src/a.ts", "export const a = 1;")
+
+    def test_isolated_specs_use_the_native_builder_with_every_target(self):
+        out = self.compute(["src/a.spec.ts", "src/b.spec.ts"], self.cfg)
+        self.assertEqual(out["mode"], "run", out)
+        self.assertEqual(out["command"], "mise run test:one -- --include=src/a.spec.ts --include=src/b.spec.ts")
+
+    def test_source_template_config_and_missing_spec_use_the_full_suite(self):
+        for path in ("src/a.ts", "src/a.html", "angular.json", "src/deleted.spec.ts"):
+            with self.subTest(path=path):
+                out = self.compute(["src/a.spec.ts", path], self.cfg)
+                self.assertEqual(out["mode"], "full", out)
+
+    def test_runtime_reference_and_dynamic_setup_use_the_full_suite(self):
+        for use in ("import './a.spec';", "require(selectedSpec);", "import('./' + selectedSpec);"):
+            with self.subTest(use=use):
+                self.write("src/setup.ts", use)
+                out = self.compute(["src/a.spec.ts"], self.cfg)
+                self.assertEqual(out["mode"], "full", out)
+
+    def test_renamed_spec_keeps_the_old_path_and_runs_full(self):
+        subprocess.run(["git", "-C", self.root, "add", "."], check=True)
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], check=True)
+        subprocess.run(["git", "-C", self.root, "mv", "src/a.spec.ts", "src/renamed.spec.ts"], check=True)
+        files = affected.changed_files(self.root, "HEAD")
+        self.assertIn("src/a.spec.ts", files)
+        self.assertIn("src/renamed.spec.ts", files)
+        self.assertEqual(self.compute(files, self.cfg)["mode"], "full")
+
+    def test_file_template_never_silently_drops_a_missing_target(self):
+        cfg = {**self.cfg, "gate": {"affected": "mise run test:related -- {files}"}}
+        out = self.compute(["src/a.ts", "src/deleted.ts"], cfg)
+        self.assertEqual(out["mode"], "full", out)
+        self.assertIn("missing", out["reason"])
 
 
 class TestJs(Repo):

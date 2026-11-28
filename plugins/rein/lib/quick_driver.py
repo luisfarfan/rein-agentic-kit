@@ -34,6 +34,7 @@ import detect as _detect
 import gate as _gate
 import gate_cache as _gate_cache
 import gate_env as _gate_env
+import gate_execution as _execution
 import gate_log as _gate_log
 import gate_run as _gate_run
 import guard as _guard
@@ -855,6 +856,12 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
                                  history_repo=history, skipped=skipped,
                                  prepare=_gate_env.prepare_command(resolved, workspace, repo),
                                  resolved=resolved)
+    if _execution.admission_waiting(report["results"].values()):
+        _gate_log.append(_gate_log.root_log_path(workspace), dict(
+            _gate_log.summarize(report), kind="quick", repo=repo, base=record["base_sha"],
+            exit=_execution.QUEUE_EXIT))
+        say("Waiting for execution capacity. Run `rein quick done` again when capacity is available.")
+        return _execution.QUEUE_EXIT
     results = [_Slot(e) for e in report["results"].values()]
     outputs = {e["slot"]: "\n".join(e.get("errorLines") or []) for e in report["results"].values()}
     outcome = quick.verdict(results)

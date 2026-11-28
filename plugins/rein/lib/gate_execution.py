@@ -3,16 +3,21 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from affected import expand_target
+
 QUEUE_TIMEOUT = 90.0
 WATCHDOG_GRACE = 15.0
+QUEUE_EXIT = 75
 REPORT_ENV = "PROXIMA_EXEC_REPORT"
+FRESH_ENV = "PROXIMA_EXEC_FRESH"
 QUEUE_ENV = "PROXIMA_EXEC_QUEUE_TIMEOUT"
 RUN_ENV = "PROXIMA_EXEC_RUN_TIMEOUT"
-STATE_CODES = {"passed": 0, "queue_timeout": 75, "run_timeout": 124, "admission_error": 125}
+STATE_CODES = {"passed": 0, "queue_timeout": QUEUE_EXIT, "run_timeout": 124, "admission_error": 125}
 STATES = {"failed", "cancelled", *STATE_CODES}
 SLOTS = {"lint", "typecheck", "build", "test", "testIntegration", "testOne",
          "affected", "prepare", "verification"}
@@ -91,6 +96,34 @@ def affected_slot(settings_: object, commands: dict, configured: str) -> str:
     return "affected"
 
 
+def verification_slot(settings_: object, commands: dict, command: str) -> str:
+    """Forward an exact Verification command through its existing slot contract."""
+    if settings_ is None:
+        return "verification"
+    names = [name for name in ("lint", "typecheck", "build", "test", "testIntegration", "testOne")
+             if (commands.get(name) or "").strip() == command]
+    template = (commands.get("testOne") or "").strip()
+    before, _, word = template.rpartition(" ")
+    if not names and before and re.fullmatch(r"(?:--[a-z][a-z0-9-]*=)?\{target\}", word):
+        argument_prefix = word[:-len("{target}")]
+        prefix = before + " "
+        if command.startswith(prefix):
+            try:
+                args = shlex.split(command[len(prefix):])
+            except ValueError:
+                args = []
+            if args and all(arg.startswith(argument_prefix) for arg in args):
+                targets = [arg[len(argument_prefix):] for arg in args]
+                if all(targets) and expand_target(template, targets) == command:
+                    names = ["testOne"]
+    if not names:
+        return "verification"
+    contracts = [admission(settings_, name) for name in names]
+    if any(contract != contracts[0] for contract in contracts[1:]):
+        raise ValueError("Verification matches commands with different admission contracts: " + ", ".join(names))
+    return names[0] if contracts[0] is not None else "verification"
+
+
 def overhead(settings_: object, slots: tuple[str, ...]) -> float:
     try:
         return queue_timeout(settings_) + WATCHDOG_GRACE if any(mode_for(settings_, s) for s in slots) else 0
@@ -118,4 +151,16 @@ def read_report(path: Path, status: int) -> dict:
         raise ValueError("execution runner reported invalid timing")
     if state == "queue_timeout" and run != 0:
         raise ValueError("execution runner reported work after a queue timeout")
-    return {"executionState": state, "queueMs": round(queue * 1000), "runMs": round(run * 1000)}
+    result = {"executionState": state, "queueMs": round(queue * 1000), "runMs": round(run * 1000)}
+    key, reused = report.get("evidence_key"), report.get("reused", False)
+    if type(reused) is not bool or (reused and (key is None or run != 0)):
+        raise ValueError("execution runner reported invalid evidence metadata")
+    if key is not None:
+        if state != "passed" or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise ValueError("execution runner reported invalid evidence metadata")
+        result.update(evidenceKey=key, reusedEvidence=reused)
+    return result
+
+
+def admission_waiting(slots) -> bool:
+    return any(slot.get("executionState") == "queue_timeout" for slot in slots)

@@ -141,6 +141,7 @@ class GateVerdict:
     # The guard rejected a write outside the worktree, or left one unresolved: the task keeps the
     # snapshot it was judged against (TaskState.outside_held) through its retries.
     outside_flagged: bool = False
+    admission_waiting: bool = False
 
 
 @dataclass
@@ -164,6 +165,7 @@ class RepoGateVerdict:
     exit_code: int
     reason: str
     recheck: tuple = ()
+    admission_waiting: bool = False
 
 
 @dataclass
@@ -588,6 +590,13 @@ def _on_repo_gate_verdict(state: ShipState, event: RepoGateVerdict, cfg: ShipCon
     if state.repo_gates.get(repo) != "running":
         return  # nobody is waiting for this one
     original = state.repo_gate_reds.get(repo, "")
+    if event.admission_waiting:
+        state.repo_gates[repo] = "admission"
+        _open(state, actions, None,
+              "The gate for %s is waiting for execution capacity. Retry this check when capacity is available. %s"
+              % (repo, event.reason[:QUESTION_DETAIL]), ["retry"], "admission")
+        state.pending_gates[-1].update(repo=repo, recheck=list(event.recheck))
+        return
     if event.recheck:
         if event.exit_code == 0:
             _inconclusive(state, actions, repo, "its failing tests pass when run alone: intermittent, "
@@ -889,6 +898,12 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         task.outside_held = copy.deepcopy(task.outside_before)
     elif event.exit_code in (0, 1):  # judged, and nothing outside is left from this or an earlier attempt
         task.outside_held = {}
+    if event.admission_waiting:
+        task.status, task.started_at = "gated", 0.0
+        _open(state, actions, task.id,
+              "The check for task %s is waiting for execution capacity. Retry the check in the same worktree. %s"
+              % (task.id, event.reason[:QUESTION_DETAIL]), ["retry"], "admission")
+        return
     if event.exit_code == 0 and event.unresolved:
         # Green, but something outside the worktree may be this worker's and cannot be told from
         # other sessions' activity: never closed on its own, the owner answers.
@@ -947,6 +962,7 @@ _RESOLUTIONS = {
     "human_review": ("approve", "reject"),
     "retry_exhausted": ("retry", "skip"),
     "setup": ("retry", "skip"),
+    "admission": ("retry",),
     "outside": ("accept", "retry", "skip"),
     "timeout": ("retry", "skip"),
     "brake": ("retry", "pause", "switch-to-codex"),  # switch-to-codex: gates opened by an older Rein
@@ -1033,6 +1049,14 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             else:
                 task.status = "failed"
         _settle(state, actions)
+    elif kind == "admission":
+        if task is not None and task.status == "gated":
+            task.status, task.started_at = "gating", 0.0
+            actions.append(RunGate(task.id, task.type != "verification"))
+        elif gate.get("repo") and state.repo_gates.get(gate["repo"]) == "admission":
+            repo = gate["repo"]
+            state.repo_gates[repo] = "running"
+            actions.append(RunRepoGate(repo, tuple(gate.get("recheck") or ())))
     elif kind in ("retry_exhausted", "setup"):
         if task is not None:
             _release_held(task, actions)

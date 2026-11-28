@@ -232,7 +232,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         else:
             if k:
                 _cache.put(root, k, entry)
-            if history_repo:
+            if history_repo and not entry.get("reusedEvidence"):
                 _cache.record_pass(history_repo, slot, configured, entry.get("runMs", res.elapsed_ms) / 1000.0)
         results[slot] = entry
     for slot, why in (skipped or {}).items():

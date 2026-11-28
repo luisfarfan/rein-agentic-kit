@@ -663,12 +663,21 @@ call_with = _gate_run.call_with  # older gate runners take three arguments
 
 
 def run_task_verification(command: str, path: str, timeout: float, env: dict = None, *,
-                          execution: object = None, execution_slot: str = "verification", cancel=None) -> tuple:
-    """Run a task's own Verification command in its worktree: `(0, "")` when it passed,
-    `(1, decisive lines)` when it failed or timed out, `(126, why)` when it could not run."""
+                          execution: object = None, execution_slot: str = "verification", cancel=None,
+                          execution_report: dict | None = None) -> tuple:
+    """Run Verification in its worktree using the gate's result and exit contract.
+
+    Exit 75 means admission expired before the command started.
+    """
     res = _verify.run_one("verification", command, path, timeout=timeout, env=env or None,
-                          execution=execution, execution_slot=execution_slot, cancel=cancel)
+                          execution=execution, execution_slot=execution_slot, cancel=cancel, fresh=True)
+    if execution_report is not None:
+        execution_report.update(res.execution)
+    if res.execution.get("executionState") == "queue_timeout":
+        return _execution.QUEUE_EXIT, res.error
     if res.outcome == _verify.OUTCOME_OK:
+        if _verify._looks_like_synthetic_target_noise("\n".join(res.output_head)):
+            return 1, "the verification selected no tests"
         return 0, ""
     if res.outcome == _verify.OUTCOME_NOT_INVOCABLE:
         return 126, res.error or "the command could not be invoked"
@@ -692,8 +701,8 @@ def recheck_alone(tests, path: str, timeout: float, env: dict = None, cancel=Non
     for test in tests:
         code, text = call_with(run_task_verification, template.replace("{target}", shlex.quote(test)),
                                path, timeout, env, execution=execution, execution_slot="testOne", cancel=cancel)
-        if code == 126:
-            return 126, text
+        if code in (126, _execution.QUEUE_EXIT):
+            return code, text
         if code:
             failed.append("FAILED %s (run alone)\n%s" % (test, text[:1500]))
     return (1, "\n".join(failed)) if failed else (0, "")
@@ -1587,7 +1596,7 @@ class _Driver:
                                          "holder_task": entry["holder_task"],
                                          # kept for the auditor once the owner answers (owner_decisions)
                                          "question": str(entry.get("question") or "")[:DECISION_QUESTION_CAP]}
-            for extra in ("repo", "reason", "dispatch"):  # a repo gate's repo, a red one's failure, a stall's worker
+            for extra in ("repo", "reason", "dispatch", "recheck"):  # a repo gate's repo, a red one's failure, a stall's worker
                 if entry.get(extra):
                     self.state.gates[gate_id][extra] = entry[extra]
             if entry.get("dialog"):  # an aborted start: probe it again after the (growing) interval
@@ -1676,21 +1685,23 @@ class _Driver:
                 code, text = call_with(recheck_alone, recheck, path, timeout, env, cancel=cancel)
                 say("%s failing tests run alone: %s" % (repo, {0: "all pass", 1: "some still fail"}.get(
                     code, "could not run")))
-                return sd.RepoGateVerdict(repo, code, text, recheck)
+                waiting = code == _execution.QUEUE_EXIT
+                return sd.RepoGateVerdict(repo, 126 if waiting else code, text, recheck, waiting)
             try:
                 code, out = call_with(runner, path, True, timeout, repo=repo, env_root=root, tier="full",
                                       cancel=cancel)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             say("%s full gate exit %s" % (repo, code))
+            summary = _gate_log.summarize(out)
             if log:
-                entry = dict(_gate_log.summarize(out), kind="repo", change=change, repo=repo, worktree=path,
-                             exit=code)
+                entry = dict(summary, kind="repo", change=change, repo=repo, worktree=path, exit=code)
                 entry.setdefault("tier", "full")
                 if not entry["slots"] and code:
                     entry["error"] = (out or "")[-300:]
                 _gate_log.append(log, entry)
-            return sd.RepoGateVerdict(repo, code, failure_detail(out) if code else "")
+            return sd.RepoGateVerdict(repo, code, failure_detail(out) if code else "",
+                                      admission_waiting=code == 126 and _execution.admission_waiting(summary["slots"]))
         return job
 
     def run_repo_gate(self, a):
@@ -1737,6 +1748,7 @@ class _Driver:
             entry = dict(_gate_log.summarize(out), kind="task", change=change, task=task_id, repo=repo,
                          dispatch=dispatch_id, worktree=path, gateExit=code)
             entry.setdefault("tier", tier.get("tier") or "default")
+            waiting = code == 126 and _execution.admission_waiting(entry["slots"])
             if not entry["slots"] and code:
                 entry["error"] = (out or "")[-300:]
             if cancel is not None and cancel.is_set():
@@ -1749,11 +1761,16 @@ class _Driver:
                 say("%s verification not run (%s): the gate alone decides" % (task_id, why_not))
             elif runnable:
                 # The task's own check, not only the project's: done needs both.
-                execution = _execution.settings(_detect.resolve(path))
+                resolved = _detect.resolve(path)
+                execution = _execution.settings(resolved)
+                governed = execution is not None
+                verification_execution = {}
                 try:
-                    governed = bool(_execution.mode_for(execution, "verification"))
+                    slot = _execution.verification_slot(execution, resolved.get("commands") or {}, command)
+                    governed = bool(_execution.mode_for(execution, slot))
                     vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
-                                             execution=execution, cancel=cancel)
+                                             execution=execution, execution_slot=slot, cancel=cancel,
+                                             execution_report=verification_execution)
                 except ValueError as exc:
                     governed = True
                     vcode, vtext = 126, "could not run: %s" % exc
@@ -1761,9 +1778,13 @@ class _Driver:
                     vcode, vtext = 126, "could not run: %s" % exc
                 say("%s verification exit %s" % (task_id, vcode))
                 entry["verification"] = "exit %s $ %s" % (vcode, command)
-                if vcode == 126 and (governed or (cancel is not None and cancel.is_set())):
+                if verification_execution:
+                    entry["verificationExecution"] = verification_execution
+                if vcode == _execution.QUEUE_EXIT or (
+                        vcode == 126 and (governed or (cancel is not None and cancel.is_set()))):
                     block = _verification_block(command, vcode, vtext)
-                    if code == 0 or (cancel is not None and cancel.is_set()):
+                    if code == 0:
+                        waiting = vcode == _execution.QUEUE_EXIT
                         code, detail = 126, block[:_FAILURE_CAP]
                     else:
                         detail = _fit_blocks([("gate", detail.split("\n")),
@@ -1828,7 +1849,8 @@ class _Driver:
             if log:
                 _gate_log.append(log, dict(entry, exit=code))
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
-                                  unresolved=held if code == 0 else [], outside_flagged=flagged)
+                                  unresolved=held if code == 0 else [], outside_flagged=flagged,
+                                  admission_waiting=waiting)
         return job
 
     def run_gate(self, a):
@@ -2252,7 +2274,9 @@ class _Driver:
                 self.feed(e)
         for repo, status in list(self.state.repo_gates.items()):
             if self.state.phase in ("verifying", "running", "fixing") and status == "running":
-                follow = self.execute(sd.RunRepoGate(repo))  # interrupted mid-gate: run it again
+                red = self.state.repo_gate_reds.get(repo, "")
+                recheck = tuple(_triage.failing_tests(red)[:sd.RECHECK_CAP]) if red else ()
+                follow = self.execute(sd.RunRepoGate(repo, recheck))
                 if follow is not None:
                     self.feed(follow)
         if self.state.phase == "auditing" and self.state.audit_starting and not self.state.audit_dispatch:

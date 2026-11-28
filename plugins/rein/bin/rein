@@ -166,6 +166,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import time
 
@@ -290,9 +291,33 @@ def cmd_verify(argv: list[str]) -> int:
             else:
                 print(f"rein verify --plan: {err}")
             return 2
+        default_repo = _opt(argv, "repo") or _gate_env.repo_name_of(resolved_root)
+        declared_roots = (cfg.get("plan") or {}).get("repos") or {}
+        targets = {}
+
+        def verification_target(task):
+            repo = task.get("repo") or default_repo
+            if repo not in targets:
+                where = resolved_root
+                if repo != default_repo:
+                    configured = declared_roots.get(repo) if isinstance(declared_roots, dict) else None
+                    if not isinstance(configured, str) or not configured.strip():
+                        raise ValueError("plan.repos must explicitly select a linked worktree for %s" % repo)
+                    where = os.path.realpath(os.path.join(resolved_root, os.path.expanduser(configured)))
+                    command = ["git", "-C", where, "rev-parse", "--path-format=absolute",
+                               "--show-toplevel", "--git-dir", "--git-common-dir"]
+                    found = subprocess.run(command, capture_output=True, text=True, check=False)
+                    paths = found.stdout.splitlines()
+                    if (found.returncode or len(paths) != 3 or os.path.realpath(paths[0]) != where
+                            or os.path.realpath(paths[1]) == os.path.realpath(paths[2])):
+                        raise ValueError("plan.repos[%s] must point to the root of a linked Git worktree" % repo)
+                current = cfg if where == resolved_root else _detect.resolve(where)
+                env = _gate_env.for_worktree(where, repo=repo, env_root=resolved_root, resolved=current)
+                targets[repo] = where, env, _execution.settings(current), current.get("commands") or {}
+            return targets[repo]
+
         report = _verify.verify_plan(resolved_root, plan_doc.get("tasks") or [], timeout=timeout,
-                                     env=_gate_env.for_worktree(resolved_root, repo=_opt(argv, "repo"), resolved=cfg),
-                                     execution=_execution.settings(cfg))
+                                     target=verification_target)
         if "--json" in argv:
             print(json.dumps(report, indent=2))
         else:
@@ -308,11 +333,13 @@ def cmd_verify(argv: list[str]) -> int:
             if report["unusable"]:
                 print(f"\n  UNUSABLE: {', '.join(report['unusable'])} — these cannot confirm their "
                       f"own criteria, so an implementer would 'pass' without proving anything")
-            else:
+            elif not report["waiting"]:
                 print("\n  every verification can prove something (failing is fine; proving nothing is not)")
-        # Non-zero ONLY for unusable. A verification that fails before the work
-        # exists is the normal state of a plan and must not stop anything.
-        return 0 if report["allUsable"] else 1
+            if report["waiting"]:
+                print(f"\n  WAITING FOR CAPACITY: {', '.join(report['waiting'])} — rerun when the scheduler has capacity")
+        # A normal failing assertion is expected before implementation. Capacity
+        # waits have a separate exit and can be retried without editing the plan.
+        return 1 if report["unusable"] else (_execution.QUEUE_EXIT if report["waiting"] else 0)
     try:
         timeout = float(timeout_raw)
     except ValueError:
@@ -465,7 +492,7 @@ def cmd_gate(argv: list[str]) -> int:
     print(f"gate: {resolved['root']}")
     for slot, res in report["results"].items():  # run order
         code = res["exitCode"] if res["exitCode"] is not None else "-"
-        cached = " cached" if res.get("cached") else ""
+        cached = (" evidence reused" if res.get("reusedEvidence") else " cached" if res.get("cached") else "")
         timing = (f"  queue={res['queueMs']}ms run={res['runMs']}ms"
                   if "queueMs" in res else f"  {res['elapsedMs']}ms")
         print(f"  {slot:<10} [{res['outcome']:<13}] exit={code}{timing}{cached}  $ {res['command']}")

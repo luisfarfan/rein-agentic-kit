@@ -176,5 +176,99 @@ class GateExecutionTest(unittest.TestCase):
         self.assertFalse((self.root / "payload").exists())
 
 
+    def test_plan_uses_the_tasks_own_exact_report_slot(self):
+        clone = self.root / "product-clone"
+        product = self.root / "product"
+        subprocess.run(["git", "init", "-q", str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture", "--allow-empty"], check=True)
+        subprocess.run(["git", "-C", str(clone), "worktree", "add", "--quiet", "--detach", str(product)], check=True)
+        command = shlex.join([sys.executable, str(self.runner)])
+        (self.root / "flow.config.json").write_text(json.dumps({
+            "gate": {"execution": {"slots": {"verification": "heavy"}}},
+            "plan": {"source": "tasks-md", "path": "tasks.md", "repos": {"product": "product"}},
+        }))
+        (product / "flow.config.json").write_text(json.dumps({
+            "commands": {"test": command},
+            "gate": {"execution": {"queueTimeoutSeconds": 0.2, "slots": {"test": "report"}}},
+        }))
+        (self.root / "tasks.md").write_text(
+            f"- [ ] T001 Probe\n  - Repo: product\n  - Verification: `{command}`\n")
+        args = [sys.executable, str(REIN), "verify", str(self.root), "--plan", "--json"]
+        run = subprocess.run(args, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        result = json.loads(run.stdout)["results"]["T001"]
+        self.assertEqual(result["executionState"], "passed")
+        self.assertEqual(Path(result["root"]), product.resolve())
+        self.assertTrue((product / "payload").exists())
+        self.assertFalse((self.root / "payload").exists())
+
+        (product / "payload").unlink()
+        run = subprocess.run(args, env={**os.environ, "STATE": "queue_timeout"}, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 75, run.stdout + run.stderr)
+        payload = json.loads(run.stdout)
+        self.assertEqual((payload["waiting"], payload["unusable"]), (["T001"], []))
+        self.assertFalse((product / "payload").exists())
+
+        plan = self.root / "flow.config.json"
+        config = json.loads(plan.read_text())
+        config["plan"]["repos"] = {"product": "product-clone"}
+        plan.write_text(json.dumps(config))
+        run = subprocess.run(args, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        result = json.loads(run.stdout)["results"]["T001"]
+        self.assertIn("linked Git worktree", result["reason"])
+        self.assertFalse((clone / "payload").exists())
+
+    def test_targeted_verification_forwards_only_canonical_arguments(self):
+        config = {"slots": {"testOne": "report", "verification": "iteration"}}
+        commands = {"testOne": "mise run test:one -- {target}"}
+        mode = gate_execution.verification_slot(config, commands, "mise run test:one -- tests/test_a.py")
+        self.assertEqual(mode, "testOne")
+        compound = "mise run test:one -- tests/test_a.py && true"
+        self.assertEqual(gate_execution.verification_slot(config, commands, compound), "verification")
+        commands = {"testOne": "mise run test:one -- --include={target}"}
+        command = "mise run test:one -- --include=src/a.spec.ts --include=src/b.spec.ts"
+        self.assertEqual(gate_execution.verification_slot(config, commands, command), "testOne")
+
+    def test_receipt_metadata_never_substitutes_for_a_pass(self):
+        receipt = self.root / "report.json"
+        values = {"state": "passed", "exit_code": 0, "queue_s": 0, "run_s": 0,
+                  "evidence_key": "a" * 64, "reused": True}
+        receipt.write_text(json.dumps(values))
+        self.assertTrue(gate_execution.read_report(receipt, 0)["reusedEvidence"])
+        receipt.write_text(json.dumps({**values, "run_s": 0.5}))
+        with self.assertRaises(ValueError):
+            gate_execution.read_report(receipt, 0)
+        receipt.write_text(json.dumps({**values, "state": "failed", "exit_code": 1}))
+        with self.assertRaises(ValueError):
+            gate_execution.read_report(receipt, 1)
+
+
+    def test_plan_requires_fresh_output_and_refuses_a_reused_report(self):
+        fixture = """
+import json, os
+from pathlib import Path
+expect_fresh = os.environ["PROXIMA_EXEC_FRESH"]
+if not os.getenv("IGNORE_FRESH"):
+    print("no tests ran")
+Path(os.environ["PROXIMA_EXEC_REPORT"]).write_text(json.dumps({
+    "state": "passed", "exit_code": 0, "queue_s": 0, "run_s": 0,
+    "evidence_key": "a" * 64, "reused": bool(os.getenv("IGNORE_FRESH")),
+}))
+"""
+        self.runner.write_text(fixture)
+        command = shlex.join([sys.executable, str(self.runner)])
+        execution = {"slots": {"test": "report"}}
+        task = {"id": "T001", "verification": f"`{command}`"}
+        with patch.dict(os.environ, {"IGNORE_FRESH": ""}):
+            result = verify.verify_plan(str(self.root), [task], execution=execution, commands={"test": command})
+        self.assertEqual(result["results"]["T001"]["outcome"], "proves_nothing")
+        with patch.dict(os.environ, {"IGNORE_FRESH": "1"}):
+            result = verify.verify_plan(str(self.root), [task], execution=execution, commands={"test": command})
+        self.assertEqual(result["results"]["T001"]["outcome"], "not_invocable")
+        self.assertFalse(result["allUsable"])
+
+
 if __name__ == "__main__":
     unittest.main()

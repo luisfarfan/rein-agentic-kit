@@ -1307,5 +1307,38 @@ class Purity(unittest.TestCase):
         self.assertEqual(repr(state), before)
 
 
+class AdmissionWaiting(unittest.TestCase):
+    def test_task_retries_only_the_same_gate_without_spending_attempts(self):
+        state = ship(task("1", status="gating", dispatch_id="d1", started_at=NOW - 10, attempts=1))
+        state, actions = sd.decide(state, sd.GateVerdict("1", 126, "queue expired", "d1",
+                                                         admission_waiting=True), CFG)
+        self.assertEqual(len(actions), 1)
+        self.assertEqual((actions[0].kind, actions[0].options), ("admission", ["retry"]))
+        self.assertEqual((state.tasks["1"].status, state.tasks["1"].attempts), ("gated", 1))
+        state.gates["g"] = state.pending_gates.pop()
+        refused, actions = sd.decide(state, sd.GateResolved("g", "skip"), CFG)
+        self.assertEqual(actions, [])
+        self.assertIn("g", refused.gates)
+        resumed, actions = sd.decide(state, sd.GateResolved("g", "retry"), CFG)
+        self.assertEqual(actions, [sd.RunGate("1", True)])
+        item = resumed.tasks["1"]
+        self.assertEqual((item.status, item.attempts, item.dispatch_id, item.started_at), ("gating", 1, "d1", 0.0))
+
+    def test_repo_retries_only_the_targeted_recheck_without_creating_a_fix(self):
+        state = ship(phase="verifying", repo_gates={"a": "running"},
+                     repo_gate_reds={"a": "original test failure"})
+        recheck = ("tests/test_v.py::test_x",)
+        event = sd.RepoGateVerdict("a", 126, "queue expired", recheck, admission_waiting=True)
+        state, actions = sd.decide(state, event, CFG)
+        self.assertEqual(len(actions), 1)
+        self.assertEqual((actions[0].kind, actions[0].options), ("admission", ["retry"]))
+        self.assertEqual(state.repo_gates, {"a": "admission"})
+        self.assertEqual(state.repo_gate_fails, {})
+        state.gates["g"] = state.pending_gates.pop()
+        resumed, actions = sd.decide(state, sd.GateResolved("g", "retry"), CFG)
+        self.assertEqual(actions, [sd.RunRepoGate("a", recheck)])
+        self.assertEqual(resumed.repo_gate_reds, {"a": "original test failure"})
+
+
 if __name__ == "__main__":
     unittest.main()
