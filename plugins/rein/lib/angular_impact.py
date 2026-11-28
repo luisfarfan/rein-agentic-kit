@@ -44,6 +44,25 @@ function config(file) {
   return parsed.config;
 }
 
+function requireIsolatedTests(options) {
+  const builder = path.join(root, 'node_modules', '@angular', 'build');
+  const version = JSON.parse(fs.readFileSync(path.join(builder, 'package.json'), 'utf8')).version;
+  const major = String(version).split('.')[0];
+  requireKnown(['21', '22'].includes(major), 'unverified Angular unit-test builder version');
+  if (major === '22') {
+    requireKnown(options.isolate === true && !options.runnerConfig, 'Angular tests must explicitly enable file isolation');
+    return;
+  }
+  requireKnown(typeof options.runnerConfig === 'string' && options.isolate === undefined,
+               'Angular tests must explicitly enable file isolation');
+  const file = path.resolve(root, options.runnerConfig);
+  // Angular 21's native Vitest plugin merges test runner config after its
+  // non-isolated defaults. Accept only a static isolation declaration.
+  requireKnown(file.endsWith('.mjs') &&
+               /^\s*export\s+default\s*\{\s*test\s*:\s*\{\s*isolate\s*:\s*true\s*,?\s*\}\s*,?\s*\}\s*;?\s*$/.test(read(file)),
+               'unsupported Vitest runner configuration');
+}
+
 function topology() {
   const projects = Object.entries(config(path.join(root, 'angular.json')).projects || {});
   requireKnown(projects.length === 1, 'multiple Angular projects');
@@ -52,7 +71,7 @@ function topology() {
   const test = targets.test || {};
   const build = targets.build || {};
   const options = test.options || {};
-  const supported = new Set(['runner', 'tsConfig', 'setupFiles', 'providersFile', 'isolate', 'watch', 'buildTarget']);
+  const supported = new Set(['runner', 'runnerConfig', 'tsConfig', 'setupFiles', 'providersFile', 'isolate', 'watch', 'buildTarget']);
   requireKnown(project.sourceRoot === 'src' && !project.root &&
                test.builder === '@angular/build:unit-test' &&
                ['@angular/build:application', '@angular-devkit/build-angular:application'].includes(build.builder) &&
@@ -61,6 +80,7 @@ function topology() {
                (!options.runner || options.runner === 'vitest') && options.isolate !== false &&
                (!options.buildTarget || ['::development', name + ':build:development'].includes(options.buildTarget)),
                'custom Angular unit-test discovery or builder topology');
+  requireIsolatedTests(options);
   const development = (build.configurations || {}).development;
   const dev = {...build.options, ...development};
   requireKnown(development && !(dev.fileReplacements || []).length && !dev.preserveSymlinks &&
@@ -111,12 +131,14 @@ function componentResources(source, angularSymbols, angularNamespaces, entry) {
       if (name !== 'Component' && name !== 'Directive') continue;
       const metadata = expression.arguments[0];
       if (!metadata || !ts.isObjectLiteralExpression(metadata)) {
-        entry.uncertainResources = true;
+        entry.scope = true;
+        if (name === 'Component') entry.unknownTemplate = entry.unknownStyle = true;
         continue;
       }
       for (const property of metadata.properties) {
         if (!property.name || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) {
-          entry.uncertainResources = true;
+          entry.scope = true;
+          if (name === 'Component') entry.unknownTemplate = entry.unknownStyle = true;
           continue;
         }
         const key = property.name.text;
@@ -126,7 +148,8 @@ function componentResources(source, angularSymbols, angularNamespaces, entry) {
         const values = key === 'styleUrls' && value && ts.isArrayLiteralExpression(value) ?
           value.elements.map(literal) : [literal(value)];
         if (values.includes(null) || key === 'styleUrls' && !ts.isArrayLiteralExpression(value)) {
-          entry.uncertainResources = true;
+          if (key === 'templateUrl') entry.unknownTemplate = true;
+          else entry.unknownStyle = true;
           continue;
         }
         for (const relative of values) {
@@ -143,13 +166,15 @@ function analyze(file, resolveModule, resourceChange, previous = undefined) {
   if (previous === undefined && graph.has(file)) return graph.get(file);
   requireKnown(graph.size < 9000, 'source graph exceeds file budget');
   const text = previous === undefined ? read(file) : previous;
-  const entry = {dependencies: new Set(), opaque: false, dynamic: false, scope: false, uncertainResources: false};
+  const entry = {dependencies: new Set(), opaque: false, dynamic: false, scope: false,
+                 unknownTemplate: false, unknownStyle: false};
   if (previous === undefined) graph.set(file, entry);
 
   if (!/\.[cm]?[jt]sx?$/.test(file)) {
-    if (resourceChange && /\.(css|scss|sass|less)$/.test(file)) {
+    if (/\.(css|scss|sass|less)$/.test(file)) {
       // Stylesheet preprocessors can resolve partials, aliases and load paths.
-      entry.uncertainResources = /@(?:import|use|forward)\b/.test(text);
+      if (resourceChange.style) entry.unknownStyle = /@(?:import|use|forward)\b/.test(text);
+      if (resourceChange.template) entry.unknownTemplate = /@(?:import|use|forward)\b[^;\n]*\.html\b/.test(text);
     }
     return entry;
   }
@@ -208,6 +233,7 @@ function analyze(file, resolveModule, resourceChange, previous = undefined) {
             ['context', 'resolve'].includes(name) && ts.isIdentifier(owner) && owner.text === 'require') {
           entry.dynamic = true;
         }
+        if (name === 'getBuiltinModule' && ts.isIdentifier(owner) && owner.text === 'process') entry.opaque = true;
         if (['mock', 'doMock', 'unmock', 'doUnmock', 'importActual', 'importMock'].includes(name) &&
             ts.isIdentifier(owner) && vitestNames.has(owner.text)) {
           const first = node.arguments[0];
@@ -224,7 +250,9 @@ function analyze(file, resolveModule, resourceChange, previous = undefined) {
 
   for (const name of references) {
     if (/^(?:node:)?(?:fs(?:\/promises)?|child_process|module|worker_threads|vm)$/.test(name) ||
-        /^(?:glob|fast-glob|globby|execa|tinyglobby|chokidar)(?:\/|$)/.test(name)) entry.opaque = true;
+        /^(?:glob|fast-glob|globby|execa|tinyglobby|chokidar|typescript|vite|webpack|rollup|esbuild|@babel\/core|@angular\/compiler-cli|vitest\/node)(?:\/|$)/.test(name)) {
+      entry.opaque = true;
+    }
     if (isBuiltin(name)) continue;
     const resolved = resolveModule(name, file);
     requireKnown(resolved, 'unresolved TypeScript import: ' + name);
@@ -248,6 +276,22 @@ function closure(file, resolveModule, resourceChange, visited = new Set()) {
   return visited;
 }
 
+function unknownResource(entry, changedResource) {
+  return changedResource.template && entry.unknownTemplate || changedResource.style && entry.unknownStyle;
+}
+
+function reverseClosure(sources, reverse) {
+  const pending = [...sources];
+  const reached = new Set();
+  while (pending.length) {
+    const file = pending.pop();
+    if (reached.has(file)) continue;
+    reached.add(file);
+    for (const consumer of reverse.get(file) || []) pending.push(consumer);
+  }
+  return reached;
+}
+
 try {
   const {parsed, setup} = topology();
   const specs = ts.sys.readDirectory(src, ['.ts'], [], ['**/*.spec.ts', '**/*.test.ts']).sort();
@@ -264,45 +308,50 @@ try {
     }
     return ts.resolveModuleName(name, file, parsed.options, ts.sys, cache).resolvedModule?.resolvedFileName;
   }
-  const resourceChange = [...changed].some(file => !file.endsWith('.ts'));
+  const resourceChange = {
+    template: [...changed].some(file => file.endsWith('.html')),
+    style: [...changed].some(file => /\.(css|scss|sass|less)$/.test(file)),
+  };
   for (const [name, content] of Object.entries(request.previous)) {
     const file = path.join(root, name);
     const prior = analyze(file, resolveModule, resourceChange, content);
-    requireKnown(!prior.scope && !prior.dynamic && !prior.uncertainResources,
+    requireKnown(!prior.scope && !prior.dynamic && !prior.unknownTemplate && !prior.unknownStyle,
                  'previous Angular provider, loader or resource scope may widen impact');
   }
   for (const setupFile of setup) {
     requireKnown(setupFile.startsWith(src + path.sep), 'non-local Angular test setup');
     const shared = closure(setupFile, resolveModule, resourceChange);
     requireKnown(![...shared].some(file => changed.has(file) || graph.get(file).dynamic || graph.get(file).opaque ||
-                 resourceChange && graph.get(file).uncertainResources), 'shared Angular test setup dependencies');
+                 unknownResource(graph.get(file), resourceChange)), 'shared Angular test setup dependencies');
   }
 
-  const found = new Set();
-  const targets = [];
-  let opaque = 0;
-  for (const spec of specs) {
-    const dependencies = closure(spec, resolveModule, resourceChange);
-    let impacted = false;
-    let readsOutsideGraph = false;
-    for (const file of dependencies) {
-      const entry = graph.get(file);
-      requireKnown(!entry.dynamic || testFiles.has(file), 'dynamic dependency in Angular source or test helpers');
-      requireKnown(!resourceChange || !entry.uncertainResources, 'unresolved Angular template or stylesheet topology');
-      if (changed.has(file)) {
-        requireKnown(testFiles.has(file) || !entry.scope && !entry.uncertainResources,
-                     'Angular provider or component scope can widen impact');
-        found.add(file);
-        impacted = true;
-      }
-      if (entry.opaque || entry.dynamic) readsOutsideGraph = true;
+  const sourceGraph = new Set();
+  for (const spec of specs) closure(spec, resolveModule, resourceChange, sourceGraph);
+
+  const reverse = new Map();
+  const opaqueSources = [];
+  for (const file of sourceGraph) {
+    const entry = graph.get(file);
+    requireKnown(!entry.dynamic || testFiles.has(file), 'dynamic dependency in Angular source or test helpers');
+    requireKnown(!unknownResource(entry, resourceChange),
+                 'unresolved Angular template or stylesheet topology at ' + path.relative(root, file));
+    if (changed.has(file)) {
+      requireKnown(testFiles.has(file) || !entry.scope && !entry.unknownTemplate && !entry.unknownStyle,
+                   'Angular provider or component scope can widen impact');
     }
-    if (impacted || readsOutsideGraph) {
-      if (readsOutsideGraph && !impacted) opaque++;
-      targets.push(path.relative(root, spec));
+    if (entry.opaque || entry.dynamic) opaqueSources.push(file);
+    for (const dependency of entry.dependencies) {
+      if (!reverse.has(dependency)) reverse.set(dependency, []);
+      reverse.get(dependency).push(file);
     }
   }
-  requireKnown(found.size === changed.size, 'changed inputs have no proven Angular test dependency');
+
+  requireKnown([...changed].every(file => sourceGraph.has(file)), 'changed inputs have no proven Angular test dependency');
+  const impacted = reverseClosure(changed, reverse);
+  const opaqueConsumers = reverseClosure(opaqueSources, reverse);
+  const targets = specs.filter(spec => impacted.has(spec) || opaqueConsumers.has(spec))
+    .map(spec => path.relative(root, spec));
+  const opaque = specs.filter(spec => !impacted.has(spec) && opaqueConsumers.has(spec)).length;
   process.stdout.write(JSON.stringify({targets, opaque}));
 } catch (error) {
   process.stdout.write(JSON.stringify({reason: String(error.message || error)}));
@@ -325,11 +374,12 @@ def _previous_sources(root: str, base: str, changed: list[str]) -> dict:
     for name in sources:
         if name not in known:
             continue
-        content = git("show", ancestor + ":" + name)
-        total_size += len(content)
-        if len(content) > 4 * 1024 * 1024 or total_size > 16 * 1024 * 1024:
+        reference = ancestor + ":" + name
+        size = int(git("cat-file", "-s", reference))
+        total_size += size
+        if size > 4 * 1024 * 1024 or total_size > 16 * 1024 * 1024:
             raise ValueError("prior source exceeds its size budget")
-        previous[name] = content.decode()
+        previous[name] = git("show", reference).decode()
     return previous
 
 
@@ -342,10 +392,11 @@ def source_targets(root: str, changed: list[str], base: str) -> tuple[list[str],
                 or not os.path.isfile(path) or os.path.realpath(path) != path):
             return [], "Angular routes, shared configuration, missing or unsupported paths require the full suite", ""
 
-    if not base:
+    specs_only = all(SPEC.fullmatch(name) for name in changed)
+    if not base and not specs_only:
         return [], "Angular source impact needs a known comparison base", ""
     try:
-        request = {"changed": changed, "previous": _previous_sources(root, base, changed)}
+        request = {"changed": changed, "previous": {} if specs_only else _previous_sources(root, base, changed)}
         proc = subprocess.run(
             ["node", "--max-old-space-size=320", "-e", _ANALYZE],
             cwd=root, env={k: v for k, v in os.environ.items() if k not in ("NODE_OPTIONS", "NODE_PATH")},

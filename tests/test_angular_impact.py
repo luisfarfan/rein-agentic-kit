@@ -26,7 +26,7 @@ WORKSPACE = {
             "sourceRoot": "src",
             "architect": {
                 "build": {"builder": "@angular/build:application", "configurations": {"development": {}}},
-                "test": {"builder": "@angular/build:unit-test"},
+                "test": {"builder": "@angular/build:unit-test", "options": {"isolate": True}},
             },
         }
     }
@@ -55,6 +55,7 @@ class AngularSourceImpact(unittest.TestCase):
         os.symlink(Path(TYPESCRIPT).resolve(), self.root / "node_modules" / "typescript")
         (angular / "package.json").write_text('{"name":"@angular/core","types":"index.d.ts"}')
         (angular / "index.d.ts").write_text("export declare function Component(x: any): any;")
+        self.write("node_modules/@angular/build/package.json", '{"name":"@angular/build","version":"22.2.4"}')
         self.write("src/app/leaf.ts", "export const message = 'leaf';")
         self.write("src/app/helpers.ts", "export {message} from '@app/leaf';")
         self.write("src/app/display.ts", """
@@ -106,6 +107,32 @@ export class Display { value = message; }
         self.assertEqual(result["mode"], "run", result)
         self.assertEqual(result["targets"], ["src/app/display.spec.ts", "src/app/source-policy.spec.ts"])
 
+    def test_typescript_filesystem_reader_is_opaque(self):
+        self.write("src/app/compiler-policy.spec.ts",
+                   "import ts from 'typescript'; ts.sys.readFile('src/app/leaf.ts');")
+        result = self.plan("src/app/leaf.ts")
+        self.assertEqual(result["mode"], "run", result)
+        self.assertIn("src/app/compiler-policy.spec.ts", result["targets"])
+
+    def test_unisolated_default_fails_safe_even_for_a_spec_only_edit(self):
+        workspace = json.loads(json.dumps(WORKSPACE))
+        workspace["projects"]["app"]["architect"]["test"].pop("options")
+        self.write("angular.json", json.dumps(workspace))
+        result = self.plan("src/app/display.spec.ts")
+        self.assertEqual(result["mode"], "full", result)
+        self.assertIn("file isolation", result["reason"])
+
+    def test_angular_21_accepts_only_static_vitest_file_isolation(self):
+        workspace = json.loads(json.dumps(WORKSPACE))
+        workspace["projects"]["app"]["architect"]["test"]["options"] = {"runnerConfig": "vitest-isolation.config.mjs"}
+        self.write("angular.json", json.dumps(workspace))
+        self.write("node_modules/@angular/build/package.json", '{"name":"@angular/build","version":"21.2.22"}')
+        self.write("vitest-isolation.config.mjs", "export default { test: { isolate: true } };")
+        result = self.plan("src/app/leaf.ts")
+        self.assertEqual(result["mode"], "run", result)
+        self.write("vitest-isolation.config.mjs", "export default { test: { isolate: process.env.ISOLATION } };")
+        self.assertEqual(self.plan("src/app/leaf.ts")["mode"], "full")
+
     def test_missing_unmapped_and_unknown_base_require_full(self):
         for name in ("src/app/no-test.ts", "src/app/removed.ts", "src/app/routes.ts"):
             with self.subTest(name=name):
@@ -128,12 +155,18 @@ export class Display { value = message; }
         self.write("src/setup.ts", "import './app/helpers';")
         workspace = json.loads(json.dumps(WORKSPACE))
         test = workspace["projects"]["app"]["architect"]["test"]
-        test["options"] = {"setupFiles": ["src/setup.ts"]}
+        test["options"] = {"setupFiles": ["src/setup.ts"], "isolate": True}
         self.write("angular.json", json.dumps(workspace))
         self.assertIn("shared Angular", self.plan("src/app/leaf.ts")["reason"])
         test["options"] = {"runnerConfig": "vitest.setup.ts"}
         self.write("angular.json", json.dumps(workspace))
-        self.assertIn("custom Angular", self.plan("src/app/leaf.ts")["reason"])
+        self.assertIn("file isolation", self.plan("src/app/leaf.ts")["reason"])
+
+    def test_stylesheet_import_does_not_hide_an_independent_template_consumer(self):
+        self.write("src/app/display.css", "@import './shared.css';")
+        result = self.plan("src/app/display.html")
+        self.assertEqual(result["mode"], "run", result)
+        self.assertEqual(result["targets"], ["src/app/display.spec.ts"])
 
     def test_computed_template_and_style_import_require_full(self):
         self.write("src/app/display.css", "@import './shared.css';")

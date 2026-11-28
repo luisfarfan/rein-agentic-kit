@@ -460,94 +460,6 @@ def _relative(changed: list, sub: str) -> list:
     return [posixpath.normpath(p[len(prefix):]) for p in changed if p.startswith(prefix)]
 
 
-_ANGULAR_SPEC = re.compile(r"src/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.spec\.ts")
-_ANGULAR_IMPORT = re.compile(r"\b(?:import|require)\s*\(\s*")
-_ANGULAR_STATIC_ARGUMENT = re.compile(r"""(['"])(?:\\.|(?!\1).)*?\1\s*[),]""", re.S)
-_ANGULAR_CONFIG_MATCHERS = (
-    r'"runnerConfig"[[:space:]]*:[[:space:]]*(true|"[^"]+")',
-    r'"?isolate"?[[:space:]]*:[[:space:]]*false',
-)
-
-
-_ANGULAR_LOADER_CHECK = """
-const ts = require('typescript');
-const fs = require('node:fs');
-
-function dynamicLoader(node) {
-  if (ts.isCallExpression(node)) {
-    const call = node.expression;
-    const bareImport = call.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(call) && call.text === 'require');
-    if (bareImport) {
-      const target = node.arguments[0];
-      if (!target || !(ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target))) return true;
-    }
-    if (ts.isPropertyAccessExpression(call) &&
-        (call.name.text === 'glob' && ts.isMetaProperty(call.expression) ||
-         call.name.text === 'context' && ts.isIdentifier(call.expression) && call.expression.text === 'require')) return true;
-  }
-  return !!ts.forEachChild(node, child => dynamicLoader(child) || undefined);
-}
-
-for (const path of process.argv.slice(1)) {
-  const source = ts.createSourceFile(path, fs.readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
-  if (source.parseDiagnostics.length || dynamicLoader(source)) process.exit(1);
-}
-"""
-
-
-def _angular_grep(base: str, matchers: list[str], paths: list[str]) -> set[str]:
-    patterns = [arg for matcher in matchers for arg in ("-e", matcher)]
-    found = subprocess.run(["git", "-C", base, "grep", "-I", "-l", "-z", "--untracked",
-                            "--exclude-standard", "-E", *patterns, "--", *paths],
-                           capture_output=True, check=False, timeout=5)
-    if found.returncode not in (0, 1):
-        raise OSError("could not inspect Angular test references")
-    return {os.fsdecode(path) for path in found.stdout.split(b"\0") if path}
-
-
-def _may_have_dynamic_angular_loader(path: str) -> bool:
-    with open(path, encoding="utf-8") as source:
-        content = source.read()
-    if "import.meta.glob" in content or "require.context" in content:
-        return True
-    # Literal imports remain safe when Angular code wraps the argument onto
-    # another line. Calls without arguments include prose such as "import()".
-    return any(content[call.end():call.end() + 1] != ")"
-               and not _ANGULAR_STATIC_ARGUMENT.match(content, call.end())
-               for call in _ANGULAR_IMPORT.finditer(content))
-
-
-def _angular_specs(base: str, changed: list[str]) -> tuple[list[str], str]:
-    """Narrow Angular's native test discovery only for isolated test entry-point edits."""
-    physical = os.path.realpath(base)
-    if any(not _ANGULAR_SPEC.fullmatch(path) or not os.path.isfile(os.path.join(base, path))
-           or os.path.realpath(os.path.join(base, path)) != os.path.join(physical, path)
-           for path in changed):
-        return [], "Angular source, template, configuration or missing paths require the full suite"
-    if not changed:
-        return [], ""
-    targets = sorted(set(changed))
-    names = sorted({posixpath.basename(path)[:-len(".ts")] for path in targets})
-    try:
-        matches = [*(re.escape(name) for name in names), *_ANGULAR_CONFIG_MATCHERS]
-        references = _angular_grep(base, matches, ["*.ts", "*.tsx", "*.js", "*.mjs", "*.cjs", "*.json"])
-        if references.difference(targets):
-            return [], "an Angular spec may be shared or selected through custom test setup"
-        candidates = _angular_grep(base, [r"(import|require)[[:space:]]*(\(|$)",
-                                          r"import\.meta\.glob|require\.context"],
-                                   ["src/*.ts", "src/*.tsx", "src/*.js", "src/*.mjs", "src/*.cjs"])
-        suspects = sorted(path for path in candidates.difference(targets)
-                          if _may_have_dynamic_angular_loader(os.path.join(base, path)))
-        if suspects:
-            parsed = subprocess.run(["node", "-e", _ANGULAR_LOADER_CHECK, "--", *suspects], cwd=base,
-                                    capture_output=True, check=False, timeout=5)
-            if parsed.returncode:
-                return [], "Angular dynamic test dependencies require the full suite"
-    except (OSError, subprocess.TimeoutExpired, UnicodeError):
-        return [], "Angular spec references could not be checked"
-    return targets, ""
-
-
 def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> dict:
     """What the task-level test step runs for `changed` (paths relative to the repo root).
 
@@ -585,13 +497,12 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
             return full("Angular test target or paths outside the configured project are uncertain")
         if len(rel) > min(DEFAULT_MAX, cap):
             return full("Angular change exceeds the input limit (%d paths)" % min(DEFAULT_MAX, cap))
-        if all(_ANGULAR_SPEC.fullmatch(path) for path in rel):
-            targets, why = _angular_specs(base, rel)
-        else:
-            if sub:
-                return full("Angular source impact currently requires a workspace-root project")
-            targets, why, evidence = angular_impact.source_targets(base, rel, base_ref)
-            out["reason"] = evidence
+        if not rel:
+            return run([], "", one)
+        if sub:
+            return full("Angular source impact currently requires a workspace-root project")
+        targets, why, evidence = angular_impact.source_targets(base, rel, base_ref)
+        out["reason"] = evidence
         return full(why) if why else run(targets, expand_target(one, targets), one)
     if how in ("pytest", "testOne"):
         one = commands.get("testOne") or ""

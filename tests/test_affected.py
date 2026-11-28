@@ -280,10 +280,9 @@ class TestConservativeAngular(Repo):
         self.write("src/b.spec.ts", "it('b', () => {});")
         self.write("src/a.ts", "export const a = 1;")
 
-    def test_isolated_specs_use_the_native_builder_with_every_target(self):
+    def test_unverified_angular_installation_keeps_full_coverage(self):
         out = self.compute(["src/a.spec.ts", "src/b.spec.ts"], self.cfg)
-        self.assertEqual(out["mode"], "run", out)
-        self.assertEqual(out["command"], "mise run test:one -- --include=src/a.spec.ts --include=src/b.spec.ts")
+        self.assertEqual(out["mode"], "full", out)
 
     def test_source_template_config_and_missing_spec_use_the_full_suite(self):
         for path in ("src/a.ts", "src/a.html", "angular.json", "src/deleted.spec.ts"):
