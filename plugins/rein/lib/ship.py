@@ -1907,7 +1907,8 @@ class _Driver:
         flat, by_wt, errors = set(), {}, []
         for repo, wt in self.state.worktrees.items():
             path = self.state.worktree_paths.get(repo) or oc.worktree_path_of(wt)
-            base = (self.ctx["repos"].get(repo) or {}).get("worktreeBaseRef")
+            bindings = getattr(self.state, "integration_bases", {})
+            base = bindings.get(repo) or (self.ctx["repos"].get(repo) or {}).get("worktreeBaseRef")
             if not base:
                 base = DEFAULT_BASE_REF
                 self.say("warning: Orca has no worktreeBaseRef for %s; diffing %s against %s" % (repo, path, base))

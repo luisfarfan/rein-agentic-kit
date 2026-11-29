@@ -482,8 +482,8 @@ def _blocking(findings: list) -> list:
     return ["%s: %s" % (f["severity"], f["text"]) for f in findings if f["severity"] == "BLOCKING"]
 
 
-def _approval_stands(workspace: str, change: str, changed: list, cfg) -> bool:
-    """An APPROVED review that still matches its files AND covered every risky changed file.
+def _approval_stands(workspace: str, change: str, changed: list, cfg, *, require_all=False) -> bool:
+    """Require a current approval that covered the paths this gate depends on.
 
     `check_review` only re-hashes the files the review listed, so a risky file added after
     the approval would pass it unseen."""
@@ -492,7 +492,7 @@ def _approval_stands(workspace: str, change: str, changed: list, cfg) -> bool:
     episode = _gate.latest_episode(workspace, change) or {}
     reviewed = {os.path.normpath(rel) for rel in (episode.get("reviewed_files") or {})}
     return all(os.path.normpath(path) in reviewed
-               for path in changed if ship_decide.touches_risky([path], cfg.risky_paths))
+               for path in changed if require_all or ship_decide.touches_risky([path], cfg.risky_paths))
 
 
 def _last_blocking(workspace: str, record: dict, change: str) -> list:
@@ -847,11 +847,11 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         say("integration handoff pending: the approved handoff is unavailable")
         return 126
     needs_review = risky or bool(handoff)
-    approved = needs_review and _approval_stands(workspace, change, changed, cfg)
-    pending = risky and not approved and rounds < AUDIT_MAX_ROUNDS
+    approved = needs_review and _approval_stands(workspace, change, changed, cfg, require_all=bool(handoff))
+    pending = needs_review and not approved and rounds < AUDIT_MAX_ROUNDS
     planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
     steps, skipped = list(planned["steps"]), dict(planned["skipped"])
-    full_suite = pending and bool(commands.get("test"))
+    full_suite = risky and pending and bool(commands.get("test"))
     if full_suite:
         steps = [st for st in steps if st[0] != "test"] + [("test", commands["test"], commands["test"])]
         skipped.pop("test", None)
