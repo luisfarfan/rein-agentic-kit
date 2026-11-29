@@ -28,10 +28,11 @@ class Registry(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.alive = {101, 202}
 
     def registry(self, pid):
-        return wl.Registry(self.tmp.name, pid=pid, alive=lambda p: p in self.alive, clock=lambda: 5.0)
+        reg = wl.Registry(self.tmp.name, pid=pid, clock=lambda: 5.0)
+        self.addCleanup(reg.close)
+        return reg
 
     def test_two_plans_share_the_cap(self):
         a, b = self.registry(101), self.registry(202)
@@ -46,14 +47,34 @@ class Registry(unittest.TestCase):
         self.assertEqual(sorted(x["key"] for x in a.live()), ["plan-a/T1", "plan-b/T1"])
 
     def test_a_dead_driver_lease_is_reclaimed(self):
-        dead = self.registry(303)
-        self.alive.add(303)
+        dead = wl.Registry(self.tmp.name, pid=303)
         dead.acquire("old/T1", 1)
-        self.alive.discard(303)  # that driver is gone
+        dead.close()  # that driver is gone: the kernel releases its owner lock
         ok, holders = self.registry(101).acquire("new/T1", 1)
         self.assertTrue(ok)
         self.assertEqual([h["key"] for h in holders], ["new/T1"])
         self.assertEqual(len([n for n in os.listdir(self.tmp.name) if n.endswith(".json")]), 1)
+
+    def test_a_reused_pid_does_not_keep_a_dead_lease(self):
+        # The pid of the dead driver is alive again (here: this very process), yet its lock is free.
+        dead = wl.Registry(self.tmp.name, pid=os.getpid())
+        dead.acquire("old/T1", 1)
+        dead.close()
+        self.assertTrue(wl.pid_alive(os.getpid()))
+        ok, holders = self.registry(os.getpid()).acquire("new/T1", 1)
+        self.assertTrue(ok, "a live pid alone is not a live driver")
+        self.assertEqual([h["key"] for h in holders], ["new/T1"])
+
+    def test_a_live_driver_keeps_its_lease_whatever_its_pid(self):
+        holder = self.registry(424242)  # no process has this pid; its lock is held
+        holder.acquire("plan-a/T1", 1)
+        self.assertFalse(self.registry(101).acquire("plan-b/T1", 1)[0])
+
+    def test_leases_record_the_process_start(self):
+        a = self.registry(101)
+        a.acquire("plan-a/T1", 1)
+        [lease] = a.live()
+        self.assertEqual((lease["pid"], lease["process_started"], lease["owner"]), (101, 5.0, a.owner))
 
     def test_zero_is_unlimited_and_register_never_refuses(self):
         a = self.registry(101)
@@ -61,7 +82,6 @@ class Registry(unittest.TestCase):
             self.assertTrue(a.acquire("p/T%d" % n, 0)[0])
         self.registry(202).register("q/T1")
         self.assertEqual(len(a.live()), 7)
-
     def test_the_environment_overrides_the_config(self):
         self.assertEqual(wl.host_cap(4, {}), 4)
         self.assertEqual(wl.host_cap(4, {"REIN_HOST_MAX_WORKERS": "1"}), 1)
@@ -97,6 +117,21 @@ class DecideHoldsBack(unittest.TestCase):
         _, actions = sd.decide(self.ship(), sd.Tick(1.0, OK), sd.ShipConfig())
         self.assertEqual(len([a for a in actions if isinstance(a, sd.Dispatch)]), 2)
 
+    def test_the_owner_answers_an_unusable_host_registry(self):
+        st = self.ship()
+        st.tasks["T1"].status, st.tasks["T1"].dispatch_id = "running", "d1"
+        st.gates["g"] = {"task_id": None, "kind": "host_registry"}
+        cont, _ = sd.decide(st, sd.GateResolved("g", "continue"), sd.ShipConfig())
+        self.assertTrue(cont.host_cap_off)
+        stopped, actions = sd.decide(st, sd.GateResolved("g", "stop"), sd.ShipConfig())
+        self.assertTrue(stopped.paused)
+        self.assertNotIn(sd.Finish(), actions, "running workers are still supervised until they settle")
+
+    def test_a_held_audit_is_a_status_line(self):
+        import ship_answer
+        lines = ship_answer.wait_lines({"audit_host_wait": "the audit is waiting for a host worker slot (4/4)"}, 0)
+        self.assertEqual(lines, ["status: the audit is waiting for a host worker slot (4/4)"])
+
     def test_live_agents(self):
         st = self.ship()
         st.tasks["T1"].status = "running"
@@ -120,7 +155,8 @@ class DriverAcrossPlans(unittest.TestCase):
                                              type="implementation", status="running", started_at=9.0)
         drv.change, drv.cfg, drv.dry_run, drv.noted = change, sd.ShipConfig(), True, set()
         drv.host_max = cap
-        drv.leases = wl.Registry(self.tmp.name, pid=pid, alive=lambda p: p in (11, 22))
+        drv.leases = wl.Registry(self.tmp.name, pid=pid)
+        self.addCleanup(drv.leases.close)
         drv.client = None  # a dispatch held back never reaches Orca
         drv.said = []
         drv.say = drv.said.append
@@ -140,14 +176,25 @@ class DriverAcrossPlans(unittest.TestCase):
         first.sync_leases()
         self.assertEqual(second.take_host_slot("plan-b/T1", "api", "T1"), "")
 
-    def test_an_unusable_registry_vouches_for_no_slot(self):
+    def test_an_unusable_registry_asks_the_owner_once(self):
         drv = self.driver("plan-a", 11)
         blocker = os.path.join(self.tmp.name, "file")
         open(blocker, "w").close()
         drv.leases = wl.Registry(os.path.join(blocker, "workers"), pid=11)
         free, note = drv.host_slots()
-        self.assertEqual(free, 0)
-        self.assertIn("REIN_HOST_MAX_WORKERS=0", note)
+        self.assertEqual(free, 0, "no slot is vouched for while the owner decides")
+        self.assertIn("unusable at", note)
+        self.assertEqual(drv.take_host_slot("plan-a/T1", "api", "T1")[:40], note[:40])
+        [gate] = drv.state.pending_gates
+        self.assertEqual((gate["kind"], gate["options"]), ("host_registry", ["continue", "stop"]))
+        self.assertIn("continue without the host cap", gate["question"])
+        self.assertIn(os.path.join(blocker, "workers"), gate["question"])
+        # "continue": the run goes on without the cap, instead of ticking forever.
+        gate_id = "g1"
+        drv.state.gates[gate_id] = drv.state.pending_gates.pop()
+        drv.state, _ = sd.decide(drv.state, sd.GateResolved(gate_id, "continue"), sd.ShipConfig())
+        self.assertEqual(drv.host_slots(), (None, ""))
+        self.assertEqual(drv.take_host_slot("plan-a/T1", "api", "T1"), "")
 
 
 if __name__ == "__main__":

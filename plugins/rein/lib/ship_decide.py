@@ -1168,6 +1168,7 @@ _RESOLUTIONS = {
     "repo_gate_red": ("retry", "skip"),
     "repo_gate_inconclusive": ("retry", "fix", "skip"),
     "stalled": tuple(STALL_OPTIONS),
+    "host_registry": ("continue", "stop"),
 }
 
 
@@ -1273,6 +1274,14 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             else:
                 task.status = "failed"
         _settle(state, actions)
+    elif kind == "host_registry":
+        if resolution == "continue":
+            state.host_cap_off = True  # the owner's choice: this run goes on without the host cap
+        else:
+            state.paused = True  # nothing new starts; the run ends once running workers settle
+            if not _live_workers(state):
+                state.paused = False
+                actions.append(Finish())
     elif kind == "brake":
         state.forced_implementer = []  # route by quota again; a legacy forced Codex could loop on the brake
         state.phase = "running"

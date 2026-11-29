@@ -1110,34 +1110,58 @@ class _Driver:
     def lease_key(self, task_id: str) -> str:
         return "%s/%s" % (self.change, task_id)
 
+    def active_leases(self):
+        """The registry, unless there is no cap or the owner chose to go on without it."""
+        leases = getattr(self, "leases", None)
+        if leases is None or getattr(self.state, "host_cap_off", False):
+            return None
+        return leases
+
+    def registry_unusable(self, exc) -> str:
+        """Ask the owner once whether the run goes on without the host cap; the status line meanwhile."""
+        leases = getattr(self, "leases", None)
+        where = getattr(leases, "directory", "?")
+        why = "the host worker registry is unusable at %s (%s)" % (where, exc)
+        if not any(g.get("kind") == "host_registry" for g in list(self.state.gates.values()) + self.state.pending_gates):
+            self.state.pending_gates.append({
+                "task_id": None, "kind": "host_registry", "message_id": "", "options": ["continue", "stop"],
+                "question": "The worker registry is unusable at %s (%s): continue without the host cap "
+                            "(ship.hostMaxWorkers is not enforced for this run), or stop (nothing new starts; "
+                            "the run ends once running workers settle)?" % (where, exc)})
+            self.save()
+            if hasattr(self, "open_pending") and getattr(self, "client", None) is not None:
+                self.open_pending()
+        return why
+
     def host_slots(self) -> tuple:
         """`(free, note)` for the next Tick: host worker slots this run may still fill, and who holds
-        them; `(None, "")` without a cap. A registry Rein cannot read vouches for no slot."""
-        leases = getattr(self, "leases", None)
+        them; `(None, "")` without a cap. A registry Rein cannot read vouches for no slot: the owner
+        is asked whether to go on without the cap."""
+        leases = self.active_leases()
         if leases is None:
             return None, ""
         try:
             live = leases.live()
         except _leases.LeaseError as exc:
-            return 0, "the host worker registry is unusable: %s (REIN_HOST_MAX_WORKERS=0 turns the cap off)" % exc
+            return 0, self.registry_unusable(exc)
         return max(self.host_max - len(live), 0), _leases.describe(live, self.host_max)
 
     def take_host_slot(self, key: str, repo: str, task: str) -> str:
         """"" when this run now holds a host worker slot for `key`, else why not (a status line)."""
-        leases = getattr(self, "leases", None)
+        leases = self.active_leases()
         if leases is None:
             return ""
         try:
             ok, holders = leases.acquire(key, self.host_max, change=self.change, repo=repo, task=task,
                                          plan=getattr(self.state, "plan_path", ""))
         except _leases.LeaseError as exc:
-            return "the host worker registry is unusable: %s" % exc
+            return self.registry_unusable(exc)
         return "" if ok else _leases.describe(holders, self.host_max)
 
     def sync_leases(self) -> None:
         """Hold a lease for exactly the live agents of this run: release the others' (finished,
         stopped, gating), and record any live one without a lease (adopted after a restart)."""
-        leases = getattr(self, "leases", None)
+        leases = self.active_leases()
         if leases is None:
             return
         want = {self.lease_key(t.id): t for t in self.state.tasks.values() if sd.holds_live_agent(self.state, t)}
@@ -1161,7 +1185,8 @@ class _Driver:
             for key in leases.mine():
                 leases.release(key)
         except _leases.LeaseError:
-            pass  # the driver is ending: its pid going away frees them anyway
+            pass  # the driver is ending: its owner lock going away frees them anyway
+        leases.close()
 
     def feed(self, event):
         if isinstance(event, sd.GateResolved):
@@ -2225,8 +2250,13 @@ class _Driver:
             if not self.audit_host_wait:
                 self.say("the audit is waiting for a host worker slot (%s)" % busy)
             self.audit_host_wait = True
+            self.state.audit_host_wait = "the audit is waiting for a host worker slot (%s)" % busy
+            self.save()
             return
         self.audit_host_wait = False
+        if self.state.audit_host_wait:
+            self.state.audit_host_wait = ""
+            self.save()
         self.restore_launch_profiles()  # the auditor runs on the default profile
         repo, first = next(iter(self.state.worktrees.items()))
         audit_root = self.state.worktree_paths.get(repo) or oc.worktree_path_of(first)

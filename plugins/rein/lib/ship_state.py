@@ -164,6 +164,10 @@ class ShipState:
     repo_waits: dict = field(default_factory=dict)
     # Why ready tasks are held back: "<ids> waiting for a host worker slot (n/N in use by: ...)"; "" none.
     host_wait: str = ""
+    # The audit held for a host worker slot (status, not a question); "" none.
+    audit_host_wait: str = ""
+    # The owner answered "continue" to an unusable host worker registry: no host cap for this run.
+    host_cap_off: bool = False
     # Where the change is (delivery.py): implemented -> reviewed -> queued -> verifying -> integrated
     # -> published; "" before every task is done. `delivery_repos` = {repo: {"state", "detail"}};
     # `delivery_heads` = {repo: the worktree HEAD at the end}, the commits an ancestry proof checks.
