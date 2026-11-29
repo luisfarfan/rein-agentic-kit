@@ -265,6 +265,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
 | `gate.integrationReady` · `gate.integrationBranch` | unset · `develop` | Hand an independently approved change to the project's integration queue (see "Integration handoff") |
+| `gate.execution.cache` · `gate.cacheInputs` | `false` · unset | Opt in to the gate cache in a repo with an admission runner, and declare the ignored inputs and version commands its key hashes (see `gate.execution`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a `Type: verification` task whose Verification is one of them gets the full gate (see "Task gate scope") |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
@@ -397,14 +398,25 @@ When `commands.testAffected` is configured, `testOne` and `affected` have separa
 admission contracts. Declare a broad-work profile such as `heavy` for `affected`, or
 `report` when the broad command launches its own managed job.
 
-In a repo with an admission runner the gate cache also binds what the working tree
-cannot attest: the engine each slot runs under (runner argv, its executable by path
-and mtime, the scripts it names by content, profile, queue budget) and the tools each
-command starts (path, size and mtime on the gate env's PATH). A governed pass is
-stored only when the runner's report says `passed` with exit 0 and it is not a reuse
-of unknown provenance; queue timeouts, failures and admission errors never are (the
-log keeps `cacheRefused`). Installed dependencies and external services are still
-outside what the key covers; a lockfile change is in the tree state. Reuse of
+In a repo with an admission runner the gate cache is **off** unless the repo opts in with
+`gate.execution.cache: true`. Then its key also binds what the working tree cannot attest: the
+engine each slot runs under (runner argv, its executable by path and mtime, the scripts it names by
+content, profile, queue budget), the tools each command starts (path, size and mtime on the gate
+env's PATH) and the repo's declared `gate.cacheInputs`:
+
+```json
+{ "gate": { "cacheInputs": { "files": [".env.test", "node_modules/.modules.yaml"],
+                             "versions": ["node --version", "mise ls --current"] } } }
+```
+
+`files` are repo-relative globs of git-ignored inputs (hashed: path, size, mtime, content up to
+1 MiB); `versions` are commands whose output is hashed (a failing one disables reuse). A governed
+pass is stored only when the runner's report says `passed` with exit 0 and it is not a reuse of
+unknown provenance; queue timeouts, failures and admission errors never are (the log keeps
+`cacheRefused`). **What it still cannot attest:** ignored inputs nobody declared (other `.env*`,
+`node_modules`, `.venv`, generated code), the toolchain behind a wrapper such as `mise run` or
+`pnpm` unless a `versions` command shows it, the modules the runner script imports, and the state
+of external services (databases, APIs). Opt in only when those are fixed or declared. Reuse of
 admitted work by the runner itself (its evidence) is unchanged.
 
 **Integration handoff.** `gate.integrationReady` is a command prefix the project owns, e.g.

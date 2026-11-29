@@ -163,9 +163,15 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
     unprepared = ""  # why gate.prepare failed, once it did
 
     execution = _execution.settings(resolved)
+    if execution is not None and not (isinstance(execution, dict) and execution.get("cache") is True):
+        # Off unless the repo opts in (`gate.execution.cache: true`): the tree state, command and env
+        # cannot attest ignored inputs, wrapped toolchains or external services by themselves.
+        cache = False
+    versions = {}  # the `gate.cacheInputs.versions` output, once per gate
 
     def identity(slot, command, configured):
-        """Beyond the tree, command and env: the engine and tools of a repo with gate.execution."""
+        """Beyond the tree, command and env, in a repo that opted in: the engine, the tools the command
+        starts, and its declared `gate.cacheInputs` (ignored files, version commands' output)."""
         if execution is None:
             return ""
         try:
@@ -174,7 +180,13 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             admitted = _execution.admission(execution, name)
         except ValueError:
             return None  # an invalid declaration is never answered from the cache
-        return "%s\n%s" % (_cache.engine_identity(admitted, root, env), _cache.tool_fingerprint(command, env, root))
+        if "fingerprint" not in versions:
+            versions["fingerprint"] = _cache.version_fingerprint(resolved, root, env)
+        inputs = _cache.declared_inputs_fingerprint(resolved, root)
+        if versions["fingerprint"] is None or inputs is None:
+            return None  # a declared input Rein could not read: never answered from the cache
+        return "%s\n%s\n%s\n%s" % (_cache.engine_identity(admitted, root, env),
+                                     _cache.tool_fingerprint(command, env, root), inputs, versions["fingerprint"])
 
     def cache_key(slot, command, configured=None):
         state = _cache.tree_state(root)  # per slot: an earlier slot may have written files

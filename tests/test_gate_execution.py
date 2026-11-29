@@ -168,6 +168,7 @@ class GateExecutionTest(unittest.TestCase):
         engine = Path(folder.name) / "engine.py"
         engine.write_text(RUNNER)
         self.config["runner"] = [sys.executable, str(engine)]
+        self.config["cache"] = True  # the repo opts in to the governed cache
         # The cache and the gate log live under this test's root: not part of the tree being judged.
         (self.root / ".gitignore").write_text("cache/\nlogs/\n")
         return Path(folder.name), engine
@@ -181,6 +182,58 @@ class GateExecutionTest(unittest.TestCase):
             self.assertEqual(code, 0, result)
         self.assertEqual((outside / "counts").read_text(), "ran", "the second gate was answered from the cache")
         self.assertTrue(result["report"]["results"]["test"].get("cached"))
+
+    def test_without_the_opt_in_a_governed_pass_is_never_cached(self):
+        outside, _engine = self.outside_runner()
+        del self.config["cache"]
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
+        for _ in range(2):
+            code, result = self.gate({"test": command})
+            self.assertEqual(code, 0, result)
+        self.assertEqual((outside / "counts").read_text(), "ranran")
+        self.assertFalse(result["report"]["results"]["test"].get("cached"))
+
+    def gate_with_inputs(self, commands, inputs, env=None):
+        cfg = {"commands": commands, "gate": {"execution": self.config, "cacheInputs": inputs}}
+        (self.root / "flow.config.json").write_text(json.dumps(cfg))
+        result = subprocess.run([sys.executable, str(REIN), "gate", str(self.root), "--json"],
+                                env={**os.environ, **(env or {})}, capture_output=True, text=True, check=False)
+        return result.returncode, json.loads(result.stdout)
+
+    def test_a_declared_ignored_input_that_changes_is_a_miss(self):
+        outside, _engine = self.outside_runner()
+        (self.root / ".gitignore").write_text("cache/\nlogs/\n.env.test\n")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
+        inputs = {"files": [".env.test"]}
+        (self.root / ".env.test").write_text("DB=a\n")
+        for _ in range(2):
+            self.assertEqual(self.gate_with_inputs({"test": command}, inputs)[0], 0)
+        self.assertEqual((outside / "counts").read_text(), "ran", "unchanged inputs: a hit")
+        (self.root / ".env.test").write_text("DB=b\n")
+        code, result = self.gate_with_inputs({"test": command}, inputs)
+        self.assertEqual(code, 0, result)
+        self.assertEqual((outside / "counts").read_text(), "ranran", "a changed ignored input reruns")
+
+    def test_a_declared_version_that_changes_is_a_miss(self):
+        outside, _engine = self.outside_runner()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
+        version = outside / "version"
+        version.write_text("node 22.1\n")
+        inputs = {"versions": ["cat %s" % shlex.quote(str(version))]}
+        for _ in range(2):
+            self.assertEqual(self.gate_with_inputs({"test": command}, inputs)[0], 0)
+        self.assertEqual((outside / "counts").read_text(), "ran")
+        version.write_text("node 22.2\n")
+        self.assertEqual(self.gate_with_inputs({"test": command}, inputs)[0], 0)
+        self.assertEqual((outside / "counts").read_text(), "ranran")
+        # A version command that fails is never answered from the cache.
+        inputs = {"versions": ["false"]}
+        for _ in range(2):
+            self.assertEqual(self.gate_with_inputs({"test": command}, inputs)[0], 0)
+        self.assertEqual((outside / "counts").read_text(), "ranranranran")
 
     def test_another_engine_version_is_not_answered_from_the_cache(self):
         outside, engine = self.outside_runner()
