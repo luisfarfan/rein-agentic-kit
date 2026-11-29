@@ -57,6 +57,10 @@ class TaskState:
     launched_at: float = 0.0
     active: bool = False
     launch_head: str = ""
+    # The worktree HEAD when this task's FIRST worker was launched (kept across retries): the base its
+    # task gate selects affected tests from, so earlier tasks' files in the shared worktree are not
+    # re-selected. The guard and the repo gate keep the change's base.
+    gate_base: str = ""
     # The dispatch whose "stalled" gate the owner answered: Orca's "parked on a prompt" evidence no
     # longer re-asks at once for it, only the stall window does.
     stall_answered: str = ""

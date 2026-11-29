@@ -15,6 +15,9 @@ Every command below exists in `rein --help`. The help is the command list, **not
 rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run | --detach] [--allow-temp-root]
                  # drive a plan through Orca workers: dispatch, gate each task, audit.
                  # A task's gate: lint, typecheck, the affected tests and its Verification;
+                 # the affected tests come from what that task changed since its first worker was
+                 # launched (the change's base when that head is unknown or was rewritten; the gate
+                 # log says which and why). The guard and the full gates keep the change's base.
                  # each repo's full gate (whole suite) runs once, after its tasks, before the
                  # audit and the re-audit. A red full gate is PASS, FAIL (its failing tests still
                  # fail alone: a GATE<n>-<repo> fix task) or INCONCLUSIVE (you decide).

@@ -341,6 +341,16 @@ def head_sha(path: str) -> str:
         return ""
 
 
+def is_ancestor(path: str, ref: str) -> bool:
+    """`ref` is an ancestor of (or is) the worktree's HEAD; False when git cannot say."""
+    try:
+        proc = subprocess.run(["git", "-C", path, "merge-base", "--is-ancestor", ref, "HEAD"],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
 def fix_log(path: str, base: str) -> list:
     """`git log --oneline <base>..HEAD` of a worktree; [] when git cannot say."""
     try:
@@ -1109,6 +1119,8 @@ class _Driver:
                 head = head_sha(path)
                 if not t.launch_head and head:
                     t.launch_head = head  # first look: this is the baseline
+                    if not t.gate_base:
+                        t.gate_base = head
                     self.save()
                 active = bool(head and head != t.launch_head) or _worktree_dirty(path)
             waiting, dialog = "", ""
@@ -1558,6 +1570,8 @@ class _Driver:
         path = self.state.worktree_paths.get(a.repo, "")
         task.launched_at = 0.0
         task.launch_head = head_sha(path) if path and os.path.isdir(path) and not getattr(self, "dry_run", False) else ""
+        if not task.gate_base:
+            task.gate_base = task.launch_head  # the task's own change starts here, whatever its retries
         launch = oc.effective_launch_of(res)
         if launch.get("agent") and (launch["agent"], launch.get("model")) != (a.agent, a.model):
             self.say("Orca launched %s/%s for %s, not %s/%s" % (launch["agent"], launch.get("model"), task.id, a.agent, a.model))
@@ -1677,14 +1691,36 @@ class _Driver:
         ctx = getattr(self, "ctx", None) or {}
         return (ctx.get("repos", {}).get(repo) or {}).get("worktreeBaseRef") or DEFAULT_BASE_REF
 
-    def task_base(self, task) -> str:
-        """The ref a task's affected tests are computed from: an audit-fix task's own round start
-        (only what the fix touched), else the change's base."""
+    def change_base(self, task) -> str:
+        """What the guard judges a task's change against: an audit-fix task's own round start, else
+        the change's base. Whole-change validation (the repo gate, integration) keeps the base too."""
         if sd._is_fix(task):
             base = (getattr(self.state, "fix_round_base", None) or {}).get(task.repo)
             if base:
                 return base
         return self.base_ref(task.repo)
+
+    def affected_base(self, task) -> tuple:
+        """`(ref, why)`: where a task's affected tests are computed from. Only what THIS task changed:
+        an audit-fix task's round start, else the worktree HEAD when its first worker was launched --
+        earlier tasks of the repo share the worktree and were gated already. The change's base when
+        that head is unknown or no longer an ancestor of HEAD (history was rewritten)."""
+        if sd._is_fix(task):
+            base = (getattr(self.state, "fix_round_base", None) or {}).get(task.repo)
+            if base:
+                return base, "the start of the audit fix round"
+        change = self.base_ref(task.repo)
+        head = getattr(task, "gate_base", "") or getattr(task, "launch_head", "") or ""
+        path = (getattr(self.state, "worktree_paths", None) or {}).get(task.repo, "")
+        if not head:
+            return change, "no launch head is recorded for %s: the change's base" % task.id
+        if not path or not is_ancestor(path, head):
+            return change, ("the launch head %s of %s is not an ancestor of the worktree HEAD: the change's base"
+                            % (head[:12], task.id))
+        return head, "the worktree HEAD when %s was first launched" % task.id
+
+    def task_base(self, task) -> str:
+        return self.affected_base(task)[0]
 
     def gate_log_path(self) -> str:
         """Where this run's gates are kept (next to its state); "" in a dry run."""
@@ -1766,12 +1802,13 @@ class _Driver:
         env = self.worktree_env(repo, path)
         # A task's gate: lint, typecheck and the tests its change reaches (the full suite runs once
         # per repo before the audit). A verification-type task keeps the default, render-aware gate.
-        tier = {"tier": "task", "base": self.task_base(task)} if a.unit_only else {}
+        affected_base, base_why = self.affected_base(task)
+        tier = {"tier": "task", "base": affected_base} if a.unit_only else {}
         runner, timeout, unit_only = self.gate_runner, self.cfg.gate_timeout_seconds, a.unit_only
         root, say, warn = getattr(self, "root", ""), self.say, self.ring
         # The guard: what the change since the task's base must not do. Gate config only where this
         # task, or one already done in this repo, declares it (`Gate config:`).
-        guard_base = self.task_base(task)
+        guard_base = self.change_base(task)
         allowed = gate_config_allowed(getattr(self, "plan", None) or {}, self.state, task,
                                       (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         log, change = self.gate_log_path(), getattr(self, "change", "")
@@ -1798,6 +1835,8 @@ class _Driver:
             entry = dict(_gate_log.summarize(out), kind="task", change=change, task=task_id, repo=repo,
                          dispatch=dispatch_id, worktree=path, gateExit=code)
             entry.setdefault("tier", tier.get("tier") or "default")
+            if tier.get("base"):
+                entry["base"], entry["baseReason"] = tier["base"], base_why
             if revalidated:
                 entry["waitInputs"] = revalidated
             waiting = code == 126 and _execution.admission_waiting(entry["slots"])
