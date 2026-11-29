@@ -161,6 +161,72 @@ class GateExecutionTest(unittest.TestCase):
         self.assertEqual((self.root / "counts").read_text(), "ranran")
         self.assertFalse(result["report"]["results"]["test"].get("cached"))
 
+    def outside_runner(self):
+        """The engine outside the repo (as a sibling harness's is): only its identity binds it."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        engine = Path(folder.name) / "engine.py"
+        engine.write_text(RUNNER)
+        self.config["runner"] = [sys.executable, str(engine)]
+        # The cache and the gate log live under this test's root: not part of the tree being judged.
+        (self.root / ".gitignore").write_text("cache/\nlogs/\n")
+        return Path(folder.name), engine
+
+    def test_a_governed_pass_is_reused_on_the_same_tree_engine_and_tools(self):
+        outside, _engine = self.outside_runner()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
+        for _ in range(2):
+            code, result = self.gate({"test": command})
+            self.assertEqual(code, 0, result)
+        self.assertEqual((outside / "counts").read_text(), "ran", "the second gate was answered from the cache")
+        self.assertTrue(result["report"]["results"]["test"].get("cached"))
+
+    def test_another_engine_version_is_not_answered_from_the_cache(self):
+        outside, engine = self.outside_runner()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
+        self.assertEqual(self.gate({"test": command})[0], 0)
+        engine.write_text(RUNNER + "\n# engine 2\n")
+        code, result = self.gate({"test": command})
+        self.assertEqual(code, 0, result)
+        self.assertEqual((outside / "counts").read_text(), "ranran")
+        self.assertFalse(result["report"]["results"]["test"].get("cached"))
+
+    def test_another_tool_is_not_answered_from_the_cache(self):
+        outside, _engine = self.outside_runner()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        bin_dir = outside / "bin"
+        bin_dir.mkdir()
+        tool = bin_dir / "mytool"
+        tool.write_text("#!/bin/sh\nprintf ran >> %s\n" % shlex.quote(str(outside / "counts")))
+        tool.chmod(0o755)
+        env = {"PATH": "%s:%s" % (bin_dir, os.environ.get("PATH", ""))}
+        self.assertEqual(self.gate({"test": "mytool"}, env=env)[0], 0)
+        tool.write_text(tool.read_text() + "# upgraded\n")
+        os.utime(tool, ns=(time.time_ns(), time.time_ns() + 5_000_000_000))
+        self.assertEqual(self.gate({"test": "mytool"}, env=env)[0], 0)
+        self.assertEqual((outside / "counts").read_text(), "ranran")
+
+    def test_a_queue_timeout_is_never_stored(self):
+        outside, _engine = self.outside_runner()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
+        code, _ = self.gate({"test": command}, env={"STATE": "queue_timeout"})
+        self.assertEqual(code, 126)
+        code, result = self.gate({"test": command})
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["report"]["results"]["test"].get("cached"))
+        self.assertEqual((outside / "counts").read_text(), "ran")
+
+    def test_only_a_completed_engine_pass_is_storable(self):
+        ok = {"outcome": "ok", "exitCode": 0, "executionState": "passed"}
+        self.assertEqual(gate_cache.storable_execution_pass(ok), "")
+        self.assertEqual(gate_cache.storable_execution_pass(dict(ok, reusedEvidence=True, evidenceKey="a" * 64)), "")
+        self.assertIn("unknown provenance", gate_cache.storable_execution_pass(dict(ok, reusedEvidence=True)))
+        self.assertIn("passed with exit 0", gate_cache.storable_execution_pass({"outcome": "ok", "exitCode": 0}))
+        self.assertIn("not a pass", gate_cache.storable_execution_pass(dict(ok, outcome="failed")))
+
     def test_outer_bound_covers_queue_and_prepare(self):
         cfg = {"commands": {"test": "true"}, "gate": {"execution": self.config, "prepare": "true"}}
         (self.root / "flow.config.json").write_text(json.dumps(cfg))

@@ -385,10 +385,15 @@ When `commands.testAffected` is configured, `testOne` and `affected` have separa
 admission contracts. Declare a broad-work profile such as `heavy` for `affected`, or
 `report` when the broad command launches its own managed job.
 
-Gate cache reuse is disabled for repos that configure an admission runner. The
-legacy cache covers working-tree state, command and declared gate environment.
-It cannot attest installed dependencies, ignored inputs, or external services.
-Any safe reuse for admitted work belongs to the runner.
+In a repo with an admission runner the gate cache also binds what the working tree
+cannot attest: the engine each slot runs under (runner argv, its executable by path
+and mtime, the scripts it names by content, profile, queue budget) and the tools each
+command starts (path, size and mtime on the gate env's PATH). A governed pass is
+stored only when the runner's report says `passed` with exit 0 and it is not a reuse
+of unknown provenance; queue timeouts, failures and admission errors never are (the
+log keeps `cacheRefused`). Installed dependencies and external services are still
+outside what the key covers; a lockfile change is in the tree state. Reuse of
+admitted work by the runner itself (its evidence) is unchanged.
 
 **`gate.affected`** maps a change to tests:
 

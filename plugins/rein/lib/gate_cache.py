@@ -14,6 +14,12 @@ or a review must not invalidate a gate.
 Only passes are stored. A failure, a timeout or a setup problem is a fact about
 one moment (a contended database, a missing tool) and must be seen again.
 
+In a repo with `gate.execution` the key also holds what the tree cannot attest: the
+execution engine a slot runs under (runner argv, its executable and the scripts it
+names, profile, queue budget) and the tools the command starts (their path, size and
+mtime on the gate env's PATH). A governed pass is stored only when the engine's report
+says it completed (`passed`, exit 0) and it is not a reuse of unknown provenance.
+
 Stored outside the repo (`$REIN_CACHE_DIR`, else `$XDG_CACHE_HOME/rein`, else
 `~/.cache/rein`): the gate never writes under the root it checks. A directory
 git cannot read has no state, so nothing is cached for it.
@@ -27,6 +33,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -89,6 +98,79 @@ def tree_state(root: str) -> str:
         except OSError:
             h.update(b"<unreadable>")
     return h.hexdigest()
+
+
+_SEGMENT = re.compile(r"&&|\|\||[;|&()]")
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_WRAPPERS = {"env", "exec", "command", "time", "nice", "nohup", "cd", "then", "do", "if", "!"}
+
+
+def _file_identity(path: str, content: bool = False) -> str:
+    """`realpath:size:mtime_ns`, or the content hash with `content` (a script the engine runs)."""
+    try:
+        real = os.path.realpath(path)
+        if content:
+            with open(real, "rb") as fh:
+                return "%s:sha256=%s" % (real, hashlib.sha256(fh.read()).hexdigest())
+        info = os.stat(real)
+        return "%s:%d:%d" % (real, info.st_size, info.st_mtime_ns)
+    except OSError:
+        return "%s:<missing>" % path
+
+
+def tool_fingerprint(command: str, env: dict = None, root: str = "", scripts: bool = False) -> str:
+    """What a shell command runs, beyond the tree: the executable each of its segments starts with
+    (resolved on the gate env's PATH, else relative to `root`), by path, size and mtime -- an upgraded
+    or swapped tool changes it. With `scripts`, also every existing file it names, by content (the
+    engine's own scripts, which may live outside the repo)."""
+    path = (env or {}).get("PATH") or os.environ.get("PATH", "")
+    found = []
+
+    def at(word):
+        return word if os.path.isabs(word) or not root else os.path.join(root, word)
+
+    for segment in _SEGMENT.split(command or ""):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            words = segment.split()
+        words = [w for w in words if not _ASSIGNMENT.match(w)]
+        while words and words[0] in _WRAPPERS:
+            words = words[1:]
+        if not words:
+            continue
+        head = words[0]
+        resolved = at(head) if os.sep in head else shutil.which(head, path=path)
+        found.append("%s=%s" % (head, _file_identity(resolved) if resolved else "<not found>"))
+        if scripts:
+            for word in words[1:]:
+                if os.sep in word and os.path.isfile(at(word)):
+                    found.append("%s=%s" % (word, _file_identity(at(word), content=True)))
+    return "\n".join(found)
+
+
+def engine_identity(admitted, root: str = "", env: dict = None) -> str:
+    """The execution engine a governed slot runs under: its runner argv (its executable by path and
+    mtime, the scripts it names by content), profile and queue budget. "" for an ungoverned slot."""
+    if admitted is None:
+        return ""
+    runner = " ".join(shlex.quote(w) for w in admitted.runner) if admitted.runner else "<command-owned report>"
+    parts = ["profile=%s" % admitted.profile, "queue=%g" % admitted.queue_seconds, "runner=%s" % runner]
+    if admitted.runner:
+        parts.append(tool_fingerprint(runner, env, root, scripts=True))
+    return "\n".join(parts)
+
+
+def storable_execution_pass(entry: dict) -> str:
+    """"" when a governed slot's pass may be stored, else why not: only a run the engine reports
+    completed (`passed`, exit 0), and never a reuse whose provenance the report does not give."""
+    if (entry or {}).get("outcome") != "ok":
+        return "not a pass"
+    if entry.get("executionState") != "passed" or entry.get("exitCode") != 0:
+        return "the execution report does not say passed with exit 0"
+    if entry.get("reusedEvidence") and not entry.get("evidenceKey"):
+        return "a reuse of unknown provenance"
+    return ""
 
 
 def env_digest(env: dict) -> str:
