@@ -300,13 +300,13 @@ class QuickLaneTests(unittest.TestCase):
         self.assertEqual(fake.calls[-1], [
             "ORCA", "worktree", "create", "--repo", "path:/r", "--name", "q1",
             "--base-branch", "main", "--agent", "claude", "--model", "haiku",
-            "--prompt", "do it", "--setup", "run", "--activate", "--no-parent", "--json",
+            "--prompt", "do it", "--surface", "terminal", "--setup", "run", "--activate", "--no-parent", "--json",
         ])
         c.worktree_create("path:/r", "q1", "main", "claude", "haiku", "do it", linear="ENG-1")
         self.assertEqual(fake.calls[-1], [
             "ORCA", "worktree", "create", "--repo", "path:/r", "--name", "q1",
             "--base-branch", "main", "--agent", "claude", "--model", "haiku",
-            "--prompt", "do it", "--setup", "run", "--activate", "--no-parent",
+            "--prompt", "do it", "--surface", "terminal", "--setup", "run", "--activate", "--no-parent",
             "--linear-issue", "ENG-1", "--json",
         ])
 
@@ -315,7 +315,7 @@ class QuickLaneTests(unittest.TestCase):
         _client(fake).agent_launch("path:/w", "claude", "haiku", "go")
         self.assertEqual(fake.calls[-1], [
             "ORCA", "agent", "launch", "--worktree", "path:/w", "--agent", "claude",
-            "--model", "haiku", "--prompt", "go", "--focus", "--json",
+            "--model", "haiku", "--prompt", "go", "--surface", "terminal", "--focus", "--json",
         ])
 
     def test_created_worktree_path_of_reads_the_fixture(self):

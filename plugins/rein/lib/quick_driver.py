@@ -52,6 +52,26 @@ DEFAULT_BASE = "develop"
 DEFAULT_MODELS = quota.DEFAULT_MODELS
 
 
+
+def track_new_files(workspace: str, changed: list) -> list:
+    """Mark the change's untracked files intent-to-add; returns them. Best effort.
+
+    `git add -N` records only the path: the content stays unstaged, and the
+    commit `rein quick done` makes still includes the file as before.
+    """
+    if not changed:
+        return []
+    try:
+        listed = subprocess.run(
+            ["git", "-C", workspace, "ls-files", "--others", "--exclude-standard", "-z", "--", *changed],
+            capture_output=True, timeout=30, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    new = [os.fsdecode(name) for name in listed.split(b"\0") if name]
+    if new:
+        subprocess.run(["git", "-C", workspace, "add", "-N", "--", *new], capture_output=True, timeout=30)
+    return new
+
 def run_git(path: str, *args: str) -> tuple:
     """`(returncode, stdout)` of `git -C path args`; `(127, "")` when git cannot run."""
     try:
@@ -829,6 +849,11 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         if code == 0:
             say("nothing changed since the task started")
         return code
+
+    # New files are usually the change itself (a new test is the commonest quick task).
+    # Mark them intent-to-add so impact planners that refuse untracked inputs, such as
+    # proxima-api's Fast CI plan, still choose the scoped lane instead of a full selection.
+    track_new_files(workspace, changed)
 
     # 3. Light gate: lint, typecheck and the tests the change reaches (gate_run's task tier,
     # the same as a ship task), cheap first and stopping at the first that fails. A change

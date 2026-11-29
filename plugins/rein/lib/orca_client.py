@@ -264,6 +264,9 @@ class OrcaClient:
         args = [
             "worktree", "create", "--repo", repo, "--name", name, "--base-branch", base,
             "--agent", agent, "--model", model, "--prompt", prompt,
+            # A chat surface has no terminal handle, so the owner's answers,
+            # the "listo" and `rein quick resend` could never reach the agent.
+            "--surface", "terminal",
             "--setup", "run", "--activate", "--no-parent",  # a quick task is not the caller's child
         ]
         if linear:
@@ -273,7 +276,7 @@ class OrcaClient:
     def agent_launch(self, worktree: str, agent: str, model: str, prompt: str) -> dict:
         """Start a fresh agent in an existing worktree (`worktree` is a selector)."""
         return self._call("agent", "launch", "--worktree", worktree, "--agent", agent,
-                          "--model", model, "--prompt", prompt, "--focus")
+                          "--model", model, "--prompt", prompt, "--surface", "terminal", "--focus")
 
     def worktree_list(self, repo: str = "") -> dict:
         args = ["worktree", "list"]
