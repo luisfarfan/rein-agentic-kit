@@ -46,6 +46,7 @@ import ship_state as ss
 import startup_dialog as _dialog
 import token_report as _tr
 import verify as _verify
+import worker_leases as _leases
 from orca_client import OrcaClient, OrcaError
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1048,6 +1049,10 @@ class _Driver:
         self.changed_by_wt: dict = {}
         self.ignored: set = set()
         self.noted: set = set()
+        # The host-wide cap on live agent workers (worker_leases.py); none in a dry run or at 0.
+        self.host_max = _leases.host_cap(getattr(self.cfg, "host_max_workers", _leases.DEFAULT_CAP))
+        self.leases = None if dry_run or self.host_max == 0 else _leases.Registry()
+        self.audit_host_wait = False
 
     # -- plumbing
     def say(self, text):
@@ -1096,6 +1101,63 @@ class _Driver:
                 self.state.pending_changed_files = list(self.state.changed_files)
         self.save()
 
+    # -- the host-wide worker cap
+    def lease_key(self, task_id: str) -> str:
+        return "%s/%s" % (self.change, task_id)
+
+    def host_slots(self) -> tuple:
+        """`(free, note)` for the next Tick: host worker slots this run may still fill, and who holds
+        them; `(None, "")` without a cap. A registry Rein cannot read vouches for no slot."""
+        leases = getattr(self, "leases", None)
+        if leases is None:
+            return None, ""
+        try:
+            live = leases.live()
+        except _leases.LeaseError as exc:
+            return 0, "the host worker registry is unusable: %s (REIN_HOST_MAX_WORKERS=0 turns the cap off)" % exc
+        return max(self.host_max - len(live), 0), _leases.describe(live, self.host_max)
+
+    def take_host_slot(self, key: str, repo: str, task: str) -> str:
+        """"" when this run now holds a host worker slot for `key`, else why not (a status line)."""
+        leases = getattr(self, "leases", None)
+        if leases is None:
+            return ""
+        try:
+            ok, holders = leases.acquire(key, self.host_max, change=self.change, repo=repo, task=task,
+                                         plan=getattr(self.state, "plan_path", ""))
+        except _leases.LeaseError as exc:
+            return "the host worker registry is unusable: %s" % exc
+        return "" if ok else _leases.describe(holders, self.host_max)
+
+    def sync_leases(self) -> None:
+        """Hold a lease for exactly the live agents of this run: release the others' (finished,
+        stopped, gating), and record any live one without a lease (adopted after a restart)."""
+        leases = getattr(self, "leases", None)
+        if leases is None:
+            return
+        want = {self.lease_key(t.id): t for t in self.state.tasks.values() if sd.holds_live_agent(self.state, t)}
+        if self.state.audit_dispatch or self.state.audit_starting:
+            want[self.lease_key("audit")] = None
+        try:
+            mine = set(leases.mine())
+            for key in mine - set(want):
+                leases.release(key)
+            for key in set(want) - mine:
+                t = want[key]
+                leases.register(key, change=self.change, repo=t.repo if t else "", task=t.id if t else "audit")
+        except _leases.LeaseError as exc:
+            self.note_once(("leases", str(exc)[:80]), "host worker registry: %s" % exc)
+
+    def release_leases(self) -> None:
+        leases = getattr(self, "leases", None)
+        if leases is None:
+            return
+        try:
+            for key in leases.mine():
+                leases.release(key)
+        except _leases.LeaseError:
+            pass  # the driver is ending: its pid going away frees them anyway
+
     def feed(self, event):
         if isinstance(event, sd.GateResolved):
             self.recover_exhausted_findings(event)
@@ -1115,6 +1177,7 @@ class _Driver:
                     queue.append(follow)
             self.open_pending()
         self.cancel_stale_gates()
+        self.sync_leases()
 
     # -- actions
     def execute(self, a):
@@ -1578,6 +1641,14 @@ class _Driver:
                 self._setup_gate(task, "Rein cannot tell whether Orca started the earlier worker for %s (%s). "
                                        "Check Orca, then retry or skip." % (task.id, exc))
                 return
+        busy = self.take_host_slot(self.lease_key(task.id), a.repo, task.id)
+        if busy:
+            # Another run took the last host slot since the Tick looked: back to pending, nothing spent.
+            task.status, task.started_at, task.launched_at = "pending", 0.0, 0.0
+            self.state.host_wait = "%s waiting for a host worker slot (%s)" % (task.id, busy)
+            self.save()
+            self.say(self.state.host_wait)
+            return
         try:
             # Every worker start consumes an Orca task, so each dispatch gets a fresh one; so does a
             # task created against a dependency id that has since been replaced by a retry.
@@ -2121,6 +2192,14 @@ class _Driver:
                 self.save()
                 self.open_pending()
                 return
+        busy = self.take_host_slot(self.lease_key("audit"), "", "audit")
+        if busy:
+            # The auditor is an agent worker too: it starts once a host slot frees up (the loop retries).
+            if not self.audit_host_wait:
+                self.say("the audit is waiting for a host worker slot (%s)" % busy)
+            self.audit_host_wait = True
+            return
+        self.audit_host_wait = False
         self.restore_launch_profiles()  # the auditor runs on the default profile
         repo, first = next(iter(self.state.worktrees.items()))
         audit_root = self.state.worktree_paths.get(repo) or oc.worktree_path_of(first)
@@ -2523,9 +2602,16 @@ class _Driver:
             self.probe_blocked_starts()
             limits = self.limits()
             self.note_quota_before(limits)
-            self.feed(sd.Tick(self.clock(), limits))
+            free, note = self.host_slots()
+            self.feed(sd.Tick(self.clock(), limits, free, note))
             if self.finished:
                 break
+            if (getattr(self, "audit_host_wait", False) and self.state.phase == "auditing"
+                    and not self.state.audit_dispatch and not self.state.audit_starting):
+                self.audit_host_wait = False
+                self.feed_changes()  # the audit was held for a host slot: ask again
+                if self.finished:
+                    break
             self.apply_answers()
             if self.poll_gates() and not self.finished:
                 continue  # the owner's answer may free work: Tick before waiting for the next message
@@ -2552,6 +2638,7 @@ class _Driver:
 
     def finish(self):
         self.restore_launch_profiles()  # the owner's own sessions in these worktrees get their settings back
+        self.release_leases()
         skipped = {t.id for t in sd.skipped_fix_tasks(self.state)}
         # A fix task the owner skipped is not a failure once a later audit approves the change.
         tasks = [t for t in self.state.tasks.values() if t.id not in skipped]
@@ -2739,6 +2826,7 @@ def _run_ship_loop(ctx, change, client, gate_runner, clock, dry_run, spath, plan
         driver = _Driver(ctx, state, client, gate_runner, clock, spath, dry_run, pool)
         try:
             driver.setup()
+            driver.sync_leases()  # live workers a resumed run already has are counted at once
             if dry_run:
                 driver.feed(sd.Tick(clock(), driver.limits()))
                 driver.say("dry run: stopped after the first dispatch round; nothing was saved or gated")
@@ -2761,3 +2849,5 @@ def _run_ship_loop(ctx, change, client, gate_runner, clock, dry_run, spath, plan
                     continue
             print("ship: Orca failed (%s); state saved, re-run `rein ship %s` to resume" % (exc, change))
             return 126
+        finally:
+            driver.release_leases()  # a resume re-records the live ones (sync_leases after setup)

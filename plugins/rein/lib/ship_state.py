@@ -162,6 +162,8 @@ class ShipState:
     # `{repo: wait}` of each full gate waiting for execution capacity (repo_gates "waiting"), as
     # TaskState.admission_wait, plus the `recheck` it re-runs.
     repo_waits: dict = field(default_factory=dict)
+    # Why ready tasks are held back: "<ids> waiting for a host worker slot (n/N in use by: ...)"; "" none.
+    host_wait: str = ""
     # Every gate the owner resolved: `{gate, kind, task_id, question, answer}`. The auditor reads
     # them as binding, so it never asks the owner again what they already decided.
     owner_decisions: list = field(default_factory=list)

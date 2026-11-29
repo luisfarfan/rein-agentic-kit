@@ -64,6 +64,9 @@ class ShipConfig:
     # How long a gate the execution engine did not admit is re-run automatically before the owner is
     # asked (with the diagnostic); 0 = ask at once.
     admission_wait_minutes: float = 120
+    # Live agent workers on this host across every ship run (worker_leases.py); 0 = unlimited.
+    # REIN_HOST_MAX_WORKERS overrides it.
+    host_max_workers: int = 4
     # Seconds before the first fresh start that probes whether the owner has answered the dialog Orca
     # aborted a launch on; each further probe waits twice as long, up to 16 times this.
     trust_probe_seconds: float = 30
@@ -94,6 +97,7 @@ class ShipConfig:
             "largeChangeFiles": "large_change_files",
             "stallMinutes": "stall_minutes",
             "admissionWaitMinutes": "admission_wait_minutes",
+            "hostMaxWorkers": "host_max_workers",
             "trustProbeSeconds": "trust_probe_seconds",
             "reviewDir": "review_dir",
             "launchProfile": "launch_profile",
@@ -113,6 +117,9 @@ class ShipConfig:
                 continue
             if attr == "trust_probe_seconds" and not _positive_number(value):
                 continue
+            if attr == "host_max_workers" and not (isinstance(value, int) and not isinstance(value, bool)
+                                                   and value >= 0):
+                continue
             if attr == "review_dir" and not (isinstance(value, str) and value.strip()):
                 continue
             if attr == "launch_profile" and value not in ("default", "lean"):
@@ -127,6 +134,10 @@ class ShipConfig:
 class Tick:
     now: float
     limits: dict
+    # Host worker slots free for this run (worker_leases.py); None = no host cap. `host_note` says
+    # who holds them, for the status line of the tasks held back.
+    host_free: object = None
+    host_note: str = ""
 
 
 @dataclass
@@ -499,6 +510,16 @@ def _live_workers(state: ShipState) -> bool:
                 and (_task_gate_open(state, task.id, "question") or _task_gate_open(state, task.id, "timeout"))):
             return True
     return False
+
+
+def holds_live_agent(state: ShipState, task: TaskState) -> bool:
+    """The task has an agent worker that may still be alive: launched and running, or held on a
+    question, a timeout or a stall the owner has not answered. A task gating or waiting for capacity
+    has none (its worker finished)."""
+    if task.status == "running":
+        return True
+    return bool(task.status == "gated" and task.dispatch_id and any(
+        _task_gate_open(state, task.id, kind) for kind in ("question", "timeout", "stalled")))
 
 
 def _release_held(task: TaskState, actions: list) -> None:
@@ -926,6 +947,17 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         batch.append(task)
         busy_repos.add(task.repo)
         slots -= 1
+    host_wait = ""
+    if event.host_free is not None and len(batch) > max(int(event.host_free), 0):
+        held = batch[max(int(event.host_free), 0):]
+        batch = batch[:max(int(event.host_free), 0)]
+        # Not a question and no attempt spent: they stay pending until a host slot frees up.
+        host_wait = "%s waiting for a host worker slot (%s)" % (
+            ", ".join(t.id for t in held), event.host_note or "every slot is in use")
+    if host_wait != state.host_wait:
+        state.host_wait = host_wait
+        if host_wait:
+            actions.append(Say(host_wait))
     if not batch:
         return
 
