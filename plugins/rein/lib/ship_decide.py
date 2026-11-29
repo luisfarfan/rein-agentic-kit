@@ -78,6 +78,9 @@ class ShipConfig:
     # run on the default.
     launch_profile: str = "default"
     risky_paths: list = field(default_factory=lambda: list(_DEFAULT_RISKY))
+    # Provider ids ("claude", "codex", "antigravity") never picked to audit: a project that allows only
+    # some providers. Permanent, unlike the run's `audit_excluded` (Orca refusals), which a retry clears.
+    audit_exclude: list = field(default_factory=list)
     override: tuple | None = None
 
     @classmethod
@@ -102,6 +105,7 @@ class ShipConfig:
             "reviewDir": "review_dir",
             "launchProfile": "launch_profile",
             "riskyPaths": "risky_paths",
+            "auditExclude": "audit_exclude",
         }
         kwargs = {}
         for key, attr in names.items():
@@ -124,6 +128,10 @@ class ShipConfig:
                 continue
             if attr == "launch_profile" and value not in ("default", "lean"):
                 continue
+            if attr == "audit_exclude":
+                if not (isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)):
+                    continue
+                value = [v.strip() for v in value]
             kwargs[attr] = list(value) if attr == "risky_paths" else value
         return cls(**kwargs)
 
@@ -385,8 +393,10 @@ def audit_model(changed_files: list, implementer_agents: list, cfg: ShipConfig,
     a provider that did not implement. A re-audit (after a fix round) is never Opus: it
     only verifies the earlier findings. Opus obeys the brake like any reviewer, and Claude is
     never picked on unknown usage. When every reviewer is braked, the first one, so the
-    caller can see the brake and ask the owner. `("", "")` when Orca refused every reviewer."""
+    caller can see the brake and ask the owner. `("", "")` when Orca refused every reviewer. `exclude`
+    (the run's Orca refusals) adds to `cfg.audit_exclude` (ship.auditExclude), never replaces it."""
     limits = limits or {}
+    exclude = set(exclude) | set(cfg.audit_exclude)
     claude = _claude_usable(limits, cfg) and "claude" not in exclude
     if not reaudit and claude:
         if len(changed_files) > cfg.large_change_files:
@@ -1479,15 +1489,23 @@ def _on_changes_computed(state: ShipState, event: ChangesComputed, cfg: ShipConf
         return  # an audit is running, or the owner has not yet decided about the last one
     state.changed_files = list(event.changed_files)
     implementers = state.launched_agents or state.implementer_agents  # what Orca ran, not what was asked
+    # audit_model also applies ship.auditExclude: permanent, while the run's Orca refusals are reset below.
     agent, model = audit_model(state.changed_files, implementers, cfg, event.limits,
                                reaudit=state.audit_rounds > 0, exclude=state.audit_excluded)
     if not agent:
         refused = ", ".join(state.audit_excluded)
         state.audit_excluded = []  # the retry tries every reviewer again, once the owner fixed Orca
-        _open(state, actions, None,
-              "Orca refused to start the audit on every reviewer (%s): no other reviewer is available. Fix "
-              "Orca, then retry (every reviewer is tried again), or skip the audit (the change stays "
-              "unapproved)?" % refused, ["retry", "skip"], "setup")
+        if not refused:
+            question = ("Every reviewer is excluded by ship.auditExclude (%s) or unavailable: no reviewer can "
+                        "audit. Change ship.auditExclude, then retry, or skip the audit (the change stays "
+                        "unapproved)?" % ", ".join(cfg.audit_exclude))
+        else:
+            if cfg.audit_exclude:
+                refused += "; excluded by ship.auditExclude: %s" % ", ".join(cfg.audit_exclude)
+            question = ("Orca refused to start the audit on every reviewer (%s): no other reviewer is available. "
+                        "Fix Orca, then retry (every reviewer is tried again), or skip the audit (the change "
+                        "stays unapproved)?" % refused)
+        _open(state, actions, None, question, ["retry", "skip"], "setup")
         return
     braked = quota.brake_reason(event.limits, agent, cfg.brake_percent)
     if braked:

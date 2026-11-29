@@ -22,6 +22,7 @@ import ship_decide as sd  # noqa: E402
 from ship_state import ShipState, TaskState  # noqa: E402
 import ship_state  # noqa: E402
 import ship_watch as sw  # noqa: E402
+import quota  # noqa: E402
 import verify  # noqa: E402
 from test_ship import PLAN, FailEnvelope, FakeOrca, ShipCase, _flag, scripted_gate  # noqa: E402
 
@@ -356,6 +357,59 @@ class M6EveryReviewerRefused(unittest.TestCase):
         starts = [a for a in actions if isinstance(a, sd.StartAudit)]
         self.assertEqual(len(starts), 1)
         self.assertNotEqual(starts[0].agent, "codex")
+
+
+class AuditExcludeConfig(unittest.TestCase):
+    """`ship.auditExclude`: a project that allows only some providers to audit. Permanent, unlike the
+    run's Orca refusals (`audit_excluded`), which the owner's retry clears."""
+    OK = {"claude": {"session": 10.0, "weekly": 10.0}, "codex": {"session": 5.0, "weekly": 5.0},
+          "antigravity": {"session": 5.0, "weekly": 5.0}}
+
+    def auditing(self, excluded=()):
+        st = ShipState(change="c", plan_path="p.md", phase="auditing", audit_excluded=list(excluded),
+                       launched_agents=["claude"])
+        st.tasks["T1"] = _task("T1", status="done")
+        return st
+
+    def test_the_key_is_parsed_and_validated(self):
+        self.assertEqual(sd.ShipConfig().audit_exclude, [])
+        self.assertEqual(sd.ShipConfig.from_flow_config(
+            {"ship": {"auditExclude": ["codex", " antigravity "]}}).audit_exclude, ["codex", "antigravity"])
+        for bad in ("codex", ["codex", ""], ["codex", 3], {"codex": True}, [None]):
+            with self.subTest(bad=bad):
+                self.assertEqual(sd.ShipConfig.from_flow_config({"ship": {"auditExclude": bad}}).audit_exclude, [])
+
+    def test_claude_audits_its_own_work_when_the_others_are_excluded(self):
+        cfg = sd.ShipConfig.from_flow_config({"ship": {"auditExclude": ["codex", "antigravity"]}})
+        _, actions = sd.decide(self.auditing(), sd.ChangesComputed(["src/a.py"], self.OK), cfg)
+        self.assertEqual([a for a in actions if isinstance(a, sd.StartAudit)], [sd.StartAudit(*quota.SONNET)])
+        self.assertEqual(sd.audit_model(["src/a.py"], ["claude"], sd.ShipConfig(), self.OK), quota.CODEX,
+                         "without the key the provider that did not implement still audits")
+
+    def test_excluding_claude_also_excludes_opus(self):
+        cfg = sd.ShipConfig(audit_exclude=["claude"])
+        self.assertEqual(sd.audit_model(["src/auth/x.py"], ["claude"], cfg, self.OK), quota.CODEX)
+
+    def test_the_retry_reset_keeps_the_configured_exclusions(self):
+        cfg = sd.ShipConfig(audit_exclude=["codex", "antigravity"])
+        st, actions = sd.decide(self.auditing(["claude"]), sd.ChangesComputed(["src/a.py"], self.OK), cfg)
+        self.assertFalse([a for a in actions if isinstance(a, sd.StartAudit)], actions)
+        [gate] = [g for g in st.pending_gates if g["kind"] == "setup"]
+        self.assertIn("ship.auditExclude: codex, antigravity", gate["question"])
+        self.assertEqual(st.audit_excluded, [], "the owner's retry tries every reviewer Orca refused again")
+        self.assertEqual(cfg.audit_exclude, ["codex", "antigravity"])
+        # The retry: Claude is tried again, the configured exclusions still hold.
+        st.pending_gates = []
+        _, actions = sd.decide(st, sd.ChangesComputed(["src/a.py"], self.OK), cfg)
+        self.assertEqual([a for a in actions if isinstance(a, sd.StartAudit)], [sd.StartAudit(*quota.SONNET)])
+
+    def test_every_provider_excluded_asks_the_owner(self):
+        cfg = sd.ShipConfig(audit_exclude=["claude", "codex", "antigravity"])
+        st, actions = sd.decide(self.auditing(), sd.ChangesComputed(["src/a.py"], self.OK), cfg)
+        self.assertFalse([a for a in actions if isinstance(a, sd.StartAudit)], actions)
+        [gate] = [g for g in st.pending_gates if g["kind"] == "setup"]
+        self.assertEqual(gate["options"], ["retry", "skip"])
+        self.assertIn("excluded by ship.auditExclude", gate["question"])
 
 
 class VerifyPlanProseTest(unittest.TestCase):
