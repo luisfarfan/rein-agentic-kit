@@ -570,10 +570,13 @@ def gate_scope(task, path: str, base: str) -> tuple:
     elif value:
         full_why = "unrecognised `Gate: %s` in the plan: the full gate runs rather than a smaller one" % value
     elif verification:
-        command, _ = task_verification_command(task.verification or "")
+        command, why_not = task_verification_command(task.verification or "")
         resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
         declared = _commands_in(((resolved or {}).get("gate") or {}).get("fullVerify"))
-        if command and " ".join(command.split()) in declared:
+        if not command:
+            # Nothing of the criterion's own would run: the task tier alone proves too little.
+            full_why = "its Verification will not run (%s): the full gate runs instead" % (why_not or "none")
+        elif " ".join(command.split()) in declared:
             full_why = "the Verification is the repo's full verify (gate.fullVerify)"
     if full_why:
         # A verification task keeps the default, render-aware full gate; any other one the full tier.
@@ -2056,6 +2059,20 @@ class _Driver:
                     else:
                         detail = _fit_blocks([("gate", detail.split("\n")),
                                               (block.split("\n", 1)[0], block.split("\n")[1:])], _FAILURE_CAP)
+                elif vcode == 126 and tier.get("keep_policy"):
+                    # A verification task whose own check could not run: its task tier proves too little,
+                    # so the full gate (the previous behavior) decides instead.
+                    say("%s verification could not run ($ %s): %s; the full gate runs instead"
+                        % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
+                    try:
+                        code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
+                                              cancel=cancel)
+                    except OSError as exc:
+                        code, out = 126, "gate could not run: %s" % exc
+                    say("%s full gate exit %s" % (task_id, code))
+                    detail = failure_detail(out)
+                    entry.update(_gate_log.summarize(out), tier="default", gateExit=code,
+                                 scope="its Verification could not run: the full gate decided")
                 elif vcode == 126:
                     # Keep the legacy behavior for verification outside admission policy.
                     say("%s verification could not run ($ %s): %s; the gate alone decides"

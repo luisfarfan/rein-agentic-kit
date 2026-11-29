@@ -481,7 +481,7 @@ def cmd_gate(argv: list[str]) -> int:
 
     decision = _gate.decide_gate(report, review=review, require_review=require_review,
                                  verify_policy=policy, serve=serve, render=render,
-                                 allow_empty=tier == "task" and policy.get("mode") != "rendered")
+                                 allow_empty=tier == "task" and "--keep-policy" not in argv)
     unprepared = next((r.get("error") for r in report["results"].values()
                        if str(r.get("error") or "").startswith("gate.prepare failed")), "")
     if unprepared and decision["decision"] == _gate.GATE_SETUP:

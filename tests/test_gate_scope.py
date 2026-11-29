@@ -63,6 +63,63 @@ class Scope(unittest.TestCase):
         self.assertEqual(options["tier"], "task")
 
 
+class VerificationThatDoesNotRun(unittest.TestCase):
+    """A verification task must never pass on "nothing to check at task level" alone."""
+
+    def test_a_prose_verification_gets_the_full_gate(self):
+        for field in ("open the page and look at it", "", "`curl https://x`"):
+            with self.subTest(field=field):
+                options, why = ship.gate_scope(task("verification", field), "", "abc")
+                self.assertEqual(options, {}, "the full, render-aware gate (the previous behavior)")
+                self.assertIn("will not run", why)
+
+    def test_a_verification_that_cannot_be_invoked_falls_back_to_the_full_gate(self):
+        import ship_decide as sd
+        calls = []
+
+        def runner(path, unit_only, timeout=900.0, **kw):
+            calls.append(kw.get("tier", ""))
+            return 0, json.dumps({"decision": {"decision": "green", "reason": "nothing to check at task level"},
+                                  "report": {"results": {}}})
+        saved = ship.run_task_verification
+        ship.run_task_verification = lambda *a, **k: (126, "shell exit 127: command not found")
+        self.addCleanup(setattr, ship, "run_task_verification", saved)
+        saved_guard = ship._guard.run_guard
+        ship._guard.run_guard = lambda *a, **k: ([], "")
+        self.addCleanup(setattr, ship._guard, "run_guard", saved_guard)
+        with tempfile.TemporaryDirectory() as wt:
+            drv = ship._Driver.__new__(ship._Driver)
+            drv.state = ss.ShipState(change="c", plan_path="")
+            drv.state.tasks["T1"] = ss.TaskState(id="T1", repo="api", deps=[], human_review=False,
+                                                 verification="`pnpm e2e:health`", type="verification",
+                                                 status="gating", dispatch_id="d1")
+            drv.state.worktree_paths = {"api": wt}
+            drv.ctx, drv.cfg, drv.gate_runner = {"repos": {}}, sd.ShipConfig(), runner
+            said = []
+            drv.say = said.append
+            drv.gate_log_path = lambda: ""
+            drv.root_protected = lambda: []
+            drv.worktree_env = lambda repo, path: {}
+            verdict = drv.run_gate(sd.RunGate("T1", False))
+        self.assertEqual(calls, ["task", ""], "the task tier, then the full gate in its place")
+        self.assertEqual(verdict.exit_code, 0)
+        self.assertTrue(any("the full gate runs instead" in line for line in said))
+
+    def test_keep_policy_never_passes_on_an_empty_task_tier(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
+                json.dump({"commands": {"test": "true"}, "verify": {"mode": "unit"}}, fh)
+            env = dict(os.environ, REIN_CACHE_DIR=os.path.join(root, ".cache"),
+                       REIN_GATE_LOG_DIR=os.path.join(root, ".log"))
+
+            def gate(*flags):
+                # --only lint: nothing configured runs, as when no affected test and no lint exist.
+                return subprocess.run([sys.executable, REIN, "gate", root, "--json", "--tier", "task",
+                                       "--only", "lint", *flags], capture_output=True, text=True, env=env).returncode
+            self.assertEqual(gate(), 0, "an implementation task: nothing to check at task level")
+            self.assertEqual(gate("--keep-policy"), 126, "a verification task: nothing proven is not green")
+
+
 class PlanField(unittest.TestCase):
     TEXT = ("- [ ] T001 Check it\n  - Type: verification\n  - Gate: full\n  - Verification: `x`\n"
             "- [ ] T002 Other\n  - Gate: everything\n  - Verification: `y`\n")
