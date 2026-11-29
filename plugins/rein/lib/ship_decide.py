@@ -81,6 +81,9 @@ class ShipConfig:
     # Provider ids ("claude", "codex", "antigravity") never picked to audit: a project that allows only
     # some providers. Permanent, unlike the run's `audit_excluded` (Orca refusals), which a retry clears.
     audit_exclude: list = field(default_factory=list)
+    # The `ship.auditExclude` entries that name no known provider (a typo excludes nothing): the
+    # driver warns about them.
+    audit_exclude_ignored: list = field(default_factory=list)
     override: tuple | None = None
 
     @classmethod
@@ -129,11 +132,29 @@ class ShipConfig:
             if attr == "launch_profile" and value not in ("default", "lean"):
                 continue
             if attr == "audit_exclude":
-                if not (isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)):
-                    continue
-                value = [v.strip() for v in value]
+                value, kwargs["audit_exclude_ignored"] = parse_audit_exclude(value)
             kwargs[attr] = list(value) if attr == "risky_paths" else value
         return cls(**kwargs)
+
+
+# The providers an audit can run on: what `ship.auditExclude` may name.
+AUDIT_PROVIDERS = tuple(dict.fromkeys(m[0] for m in (quota.SONNET, quota.OPUS, quota.CODEX, quota.ANTIGRAVITY)))
+
+
+def parse_audit_exclude(value) -> tuple:
+    """`(excluded, ignored)` of a `ship.auditExclude` value: the known provider ids it names (lower-cased,
+    in order, once each), and every entry that names none -- a typo must not pass for an exclusion."""
+    if not isinstance(value, list):
+        return [], [repr(value)]
+    excluded, ignored = [], []
+    for item in value:
+        name = item.strip().lower() if isinstance(item, str) else ""
+        if name in AUDIT_PROVIDERS:
+            if name not in excluded:
+                excluded.append(name)
+        else:
+            ignored.append(item if isinstance(item, str) else repr(item))
+    return excluded, ignored
 
 
 # --- events -----------------------------------------------------------------
@@ -1497,8 +1518,8 @@ def _on_changes_computed(state: ShipState, event: ChangesComputed, cfg: ShipConf
         state.audit_excluded = []  # the retry tries every reviewer again, once the owner fixed Orca
         if not refused:
             question = ("Every reviewer is excluded by ship.auditExclude (%s) or unavailable: no reviewer can "
-                        "audit. Change ship.auditExclude, then retry, or skip the audit (the change stays "
-                        "unapproved)?" % ", ".join(cfg.audit_exclude))
+                        "audit. Change ship.auditExclude in flow.config.json, then retry (Rein reads it again), "
+                        "or skip the audit (the change stays unapproved)?" % ", ".join(cfg.audit_exclude))
         else:
             if cfg.audit_exclude:
                 refused += "; excluded by ship.auditExclude: %s" % ", ".join(cfg.audit_exclude)

@@ -375,9 +375,17 @@ class AuditExcludeConfig(unittest.TestCase):
         self.assertEqual(sd.ShipConfig().audit_exclude, [])
         self.assertEqual(sd.ShipConfig.from_flow_config(
             {"ship": {"auditExclude": ["codex", " antigravity "]}}).audit_exclude, ["codex", "antigravity"])
-        for bad in ("codex", ["codex", ""], ["codex", 3], {"codex": True}, [None]):
+        for bad in ("codex", {"codex": True}):
             with self.subTest(bad=bad):
-                self.assertEqual(sd.ShipConfig.from_flow_config({"ship": {"auditExclude": bad}}).audit_exclude, [])
+                cfg = sd.ShipConfig.from_flow_config({"ship": {"auditExclude": bad}})
+                self.assertEqual((cfg.audit_exclude, cfg.audit_exclude_ignored), ([], [repr(bad)]))
+
+    def test_ids_are_lower_cased_and_unknown_ones_ignored(self):
+        cfg = sd.ShipConfig.from_flow_config(
+            {"ship": {"auditExclude": ["Codex", "claude-code", "", 3, "ANTIGRAVITY", "codex"]}})
+        self.assertEqual(cfg.audit_exclude, ["codex", "antigravity"])
+        self.assertEqual(cfg.audit_exclude_ignored, ["claude-code", "", "3"])
+        self.assertEqual(set(sd.AUDIT_PROVIDERS), {"claude", "codex", "antigravity"})
 
     def test_claude_audits_its_own_work_when_the_others_are_excluded(self):
         cfg = sd.ShipConfig.from_flow_config({"ship": {"auditExclude": ["codex", "antigravity"]}})
@@ -410,6 +418,72 @@ class AuditExcludeConfig(unittest.TestCase):
         [gate] = [g for g in st.pending_gates if g["kind"] == "setup"]
         self.assertEqual(gate["options"], ["retry", "skip"])
         self.assertIn("excluded by ship.auditExclude", gate["question"])
+
+
+class AuditExcludeDriver(ShipCase):
+    def setUp(self):
+        super().setUp()
+        self.write_plan(PLAN.split("- [ ] T002")[0])
+
+    def configure(self, exclude):
+        with open(os.path.join(self.root, "flow.config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"ship": {"auditExclude": exclude}}, fh)
+
+    def audit_starts(self, fake):
+        return [s for s in fake.starts() if "audit" in fake.tasks[_flag(s, "--task")]["title"]]
+
+    def test_unknown_ids_are_warned_about(self):
+        self.configure(["Codex", "claude-code"])
+        fake = FakeOrca(self.root)
+        fake.on_audit = self.approve_audit()
+        self.run_ship(fake, scripted_gate())
+        self.assertIn("warning: ship.auditExclude ignores claude-code: not a provider id", self.out)
+        self.assertNotEqual(_flag(self.audit_starts(fake)[0], "--agent"), "codex", self.out)
+
+    def test_a_retry_reads_the_changed_exclusions_again(self):
+        self.configure(["claude", "codex", "antigravity"])
+        test = self
+
+        class OwnerEdits(FakeOrca):
+            def _answer(self, a):
+                if a[:2] == ["orchestration", "gate-list"]:
+                    for g in self.gates:
+                        if g["status"] == "pending" and "excluded by ship.auditExclude" in g["question"]:
+                            test.configure(["claude"])  # the owner fixes the config, then answers retry
+                            g.update(status="resolved", resolution="retry")
+                return super()._answer(a)
+        fake = OwnerEdits(self.root)
+        fake.on_audit = self.approve_audit()
+        code = self.run_ship(fake, scripted_gate())
+        self.assertEqual(code, 0, self.out)
+        self.assertTrue(any("Every reviewer is excluded by ship.auditExclude" in g["question"] for g in fake.gates))
+        self.assertIn("ship.auditExclude is now claude", self.out)
+        [audit] = self.audit_starts(fake)
+        self.assertNotEqual(_flag(audit, "--agent"), "claude")
+        self.assertIn("audit approved", self.out)
+
+    def test_an_auditor_orca_swapped_to_an_excluded_provider_is_stopped(self):
+        self.configure(["antigravity"])
+
+        class Swap(FakeOrca):
+            swapped = ""
+
+            def _answer(self, a):
+                r = super()._answer(a)
+                if (a[:2] == ["orchestration", "worker-start"] and not self.swapped
+                        and "audit" in self.tasks[_flag(a, "--task")]["title"]):
+                    r["launch"]["effective"] = {"agent": "antigravity", "model": "gemini"}
+                    self.swapped = r["dispatchId"]
+                return r
+        fake = Swap(self.root)
+        fake.on_audit = self.approve_audit()
+        fake.auto_resolve = "retry"
+        code = self.run_ship(fake, scripted_gate())
+        self.assertIn(fake.swapped, fake.stopped)
+        self.assertIn(["orchestration", "worker-release", "--dispatch", fake.swapped], fake.calls)
+        self.assertTrue(any("a provider ship.auditExclude excludes" in g["question"] for g in fake.gates))
+        self.assertEqual(len(self.audit_starts(fake)), 2, self.out)
+        self.assertEqual(code, 0, self.out)
 
 
 class VerifyPlanProseTest(unittest.TestCase):

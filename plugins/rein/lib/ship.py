@@ -1058,6 +1058,28 @@ class _Driver:
         self.host_max = _leases.host_cap(getattr(self.cfg, "host_max_workers", _leases.DEFAULT_CAP))
         self.leases = None if dry_run or self.host_max == 0 else _leases.Registry()
         self.audit_host_wait = False
+        self.warn_audit_exclude()
+
+    def warn_audit_exclude(self) -> None:
+        """Say which `ship.auditExclude` entries name no provider: they exclude nothing."""
+        ignored = getattr(self.cfg, "audit_exclude_ignored", None) or []
+        if ignored:
+            self.say("warning: ship.auditExclude ignores %s: not a provider id (known: %s)"
+                     % (", ".join(ignored), ", ".join(sd.AUDIT_PROVIDERS)))
+
+    def reload_audit_exclude(self) -> None:
+        """Read `ship.auditExclude` from the plan root again: the owner may have changed it before
+        answering `retry` to an audit gate. The rest of the configuration stays as the run started."""
+        root = getattr(self, "root", "")
+        if not root or not os.path.isdir(root):
+            return
+        fresh = sd.ShipConfig.from_flow_config(_detect.resolve(root))
+        changed = fresh.audit_exclude != self.cfg.audit_exclude
+        self.cfg.audit_exclude = list(fresh.audit_exclude)
+        self.cfg.audit_exclude_ignored = list(fresh.audit_exclude_ignored)
+        if changed:
+            self.say("ship.auditExclude is now %s" % (", ".join(self.cfg.audit_exclude) or "empty"))
+        self.warn_audit_exclude()
 
     # -- plumbing
     def say(self, text):
@@ -2332,8 +2354,30 @@ class _Driver:
             self.say("Orca launched %s/%s for the audit, not %s/%s%s" % (
                 agent, model, a.agent, a.model,
                 " -- it also implemented part of this change" if agent in self.state.launched_agents else ""))
+            if agent in self.cfg.audit_exclude:
+                self.refuse_excluded_auditor(agent, model)
+                return
         self.save()
         self.say("audit started on %s/%s in %s (%s)" % (agent, model, audit_root, self.state.audit_dispatch))
+
+    def refuse_excluded_auditor(self, agent: str, model: str) -> None:
+        """Orca swapped the auditor for a provider ship.auditExclude excludes: stop it, and ask the owner."""
+        dispatch = self.state.audit_dispatch
+        try:
+            self.client.worker_stop(dispatch)
+        except OrcaError as exc:  # released below either way; its verdict is never read
+            self.say("could not stop the excluded auditor %s: %s" % (dispatch, exc))
+        self.release(dispatch)
+        self.state.audit_dispatch, self.state.audit_started_at = "", 0.0
+        self.state.pending_gates.append({
+            "task_id": None, "kind": "setup", "message_id": "", "audit": "", "options": ["retry", "skip"],
+            "question": "Orca launched %s/%s for the audit, a provider ship.auditExclude excludes (%s); Rein "
+                        "stopped it and will not read its verdict. Retry starts the audit again (change "
+                        "ship.auditExclude in flow.config.json first if needed; Rein reads it again), or skip "
+                        "ends the audit unapproved." % (agent, model, ", ".join(self.cfg.audit_exclude))})
+        self.save()
+        self.say("stopped the auditor %s: %s is excluded by ship.auditExclude" % (dispatch, agent))
+        self.open_pending()
 
     def adopt_audit(self, rows=None, keep: bool = False) -> bool:
         """The audit's worker-start answer was lost: supervise the auditor Orca did start, if any.
@@ -2390,6 +2434,10 @@ class _Driver:
         for g in oc.gates_of(self.client.gate_list()):
             gid = g.get("id")
             if g.get("status") == "resolved" and gid in self.state.gates and gid not in self.ignored:
+                held = self.state.gates[gid]
+                if (held.get("kind") == "setup" and held.get("task_id") is None
+                        and g.get("resolution") == "retry"):
+                    self.reload_audit_exclude()  # an audit retry: the owner may have changed it
                 self.feed(sd.GateResolved(gid, str(g.get("resolution") or "")))
                 fed = True
                 if gid in self.state.gates:  # decide refused this resolution; do not replay it forever
