@@ -205,7 +205,7 @@ class StartTests(DriverCase):
         self.assertEqual(argv, [
             "ORCA", "worktree", "create", "--repo", "id:r1", "--name", "quick-arregla-el-boton",
             "--base-branch", "develop", "--agent", "claude", "--model", "sonnet",
-            "--prompt", brief, "--setup", "run", "--activate", "--no-parent",
+            "--prompt", brief, "--surface", "terminal", "--setup", "run", "--activate", "--no-parent",
             "--linear-issue", "PPR-9",
             "--json"])
         rec = self.record(self.worktree)
@@ -1430,5 +1430,25 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
         self.assertEqual(self.record(self.main)["base"], "develop")
 
 
+
+class TrackNewFilesTests(unittest.TestCase):
+    def test_new_files_are_marked_for_the_gate_and_unmarked_after(self):
+        import subprocess as sp
+        with tempfile.TemporaryDirectory() as root:
+            sp.run(["git", "init", "-q", root], check=True)
+            for name in ("new_test.py", "notes[1].txt"):
+                with open(os.path.join(root, name), "w") as handle:
+                    handle.write("x\n")
+            marked = quick_driver.track_new_files(root, ["new_test.py", "notes[1].txt"])
+            self.assertEqual(sorted(marked), ["new_test.py", "notes[1].txt"])
+            status = sp.run(["git", "-C", root, "status", "--porcelain"], capture_output=True, text=True).stdout
+            self.assertIn(" A new_test.py", status)
+            quick_driver.untrack_new_files(root, marked)
+            status = sp.run(["git", "-C", root, "status", "--porcelain"], capture_output=True, text=True).stdout
+            self.assertIn("?? new_test.py", status)
+            self.assertEqual(quick_driver.track_new_files(root, []), [])
+
+
 if __name__ == "__main__":
     unittest.main()
+
