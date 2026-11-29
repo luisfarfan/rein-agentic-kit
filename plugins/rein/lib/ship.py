@@ -1058,6 +1058,28 @@ class _Driver:
         self.host_max = _leases.host_cap(getattr(self.cfg, "host_max_workers", _leases.DEFAULT_CAP))
         self.leases = None if dry_run or self.host_max == 0 else _leases.Registry()
         self.audit_host_wait = False
+        self.warn_audit_exclude()
+
+    def warn_audit_exclude(self) -> None:
+        """Say which `ship.auditExclude` entries name no provider: they exclude nothing."""
+        ignored = getattr(self.cfg, "audit_exclude_ignored", None) or []
+        if ignored:
+            self.say("warning: ship.auditExclude ignores %s: not a provider id (known: %s)"
+                     % (", ".join(ignored), ", ".join(sd.AUDIT_PROVIDERS)))
+
+    def reload_audit_exclude(self) -> None:
+        """Read `ship.auditExclude` from the plan root again: the owner may have changed it before
+        answering `retry` to an audit gate. The rest of the configuration stays as the run started."""
+        root = getattr(self, "root", "")
+        if not root or not os.path.isdir(root):
+            return
+        fresh = sd.ShipConfig.from_flow_config(_detect.resolve(root))
+        changed = fresh.audit_exclude != self.cfg.audit_exclude
+        self.cfg.audit_exclude = list(fresh.audit_exclude)
+        self.cfg.audit_exclude_ignored = list(fresh.audit_exclude_ignored)
+        if changed:
+            self.say("ship.auditExclude is now %s" % (", ".join(self.cfg.audit_exclude) or "empty"))
+        self.warn_audit_exclude()
 
     # -- plumbing
     def say(self, text):
@@ -1297,6 +1319,7 @@ class _Driver:
                     t.launch_head = head  # first look: this is the baseline
                     if not t.gate_base:
                         t.gate_base = head
+                    self._record_change_base(t.repo, head)
                     self.save()
                 active = bool(head and head != t.launch_head) or _worktree_dirty(path)
             waiting, dialog = "", ""
@@ -1511,6 +1534,13 @@ class _Driver:
             return None
         row = self._started_row(task.starting, rows)
         return row if row is not None and self.settled_row(row) == "failed" else None
+
+    def _record_change_base(self, repo: str, head: str) -> None:
+        """Keep where the change starts in `repo`: the worktree HEAD at the run's first launch there.
+        Set once; the caller saves."""
+        bases = getattr(self.state, "change_bases", None)
+        if bases is not None and repo and head and repo not in bases:
+            bases[repo] = head
 
     def _record_worktree(self, repo: str, wt: str) -> None:
         if wt and repo not in self.state.worktrees:
@@ -1756,6 +1786,7 @@ class _Driver:
         task.launch_head = head_sha(path) if path and os.path.isdir(path) and not getattr(self, "dry_run", False) else ""
         if not task.gate_base:
             task.gate_base = task.launch_head  # the task's own change starts here, whatever its retries
+        self._record_change_base(a.repo, task.launch_head)
         launch = oc.effective_launch_of(res)
         if launch.get("agent") and (launch["agent"], launch.get("model")) != (a.agent, a.model):
             self.say("Orca launched %s/%s for %s, not %s/%s" % (launch["agent"], launch.get("model"), task.id, a.agent, a.model))
@@ -2323,8 +2354,30 @@ class _Driver:
             self.say("Orca launched %s/%s for the audit, not %s/%s%s" % (
                 agent, model, a.agent, a.model,
                 " -- it also implemented part of this change" if agent in self.state.launched_agents else ""))
+            if agent in self.cfg.audit_exclude:
+                self.refuse_excluded_auditor(agent, model)
+                return
         self.save()
         self.say("audit started on %s/%s in %s (%s)" % (agent, model, audit_root, self.state.audit_dispatch))
+
+    def refuse_excluded_auditor(self, agent: str, model: str) -> None:
+        """Orca swapped the auditor for a provider ship.auditExclude excludes: stop it, and ask the owner."""
+        dispatch = self.state.audit_dispatch
+        try:
+            self.client.worker_stop(dispatch)
+        except OrcaError as exc:  # released below either way; its verdict is never read
+            self.say("could not stop the excluded auditor %s: %s" % (dispatch, exc))
+        self.release(dispatch)
+        self.state.audit_dispatch, self.state.audit_started_at = "", 0.0
+        self.state.pending_gates.append({
+            "task_id": None, "kind": "setup", "message_id": "", "audit": "", "options": ["retry", "skip"],
+            "question": "Orca launched %s/%s for the audit, a provider ship.auditExclude excludes (%s); Rein "
+                        "stopped it and will not read its verdict. Retry starts the audit again (change "
+                        "ship.auditExclude in flow.config.json first if needed; Rein reads it again), or skip "
+                        "ends the audit unapproved." % (agent, model, ", ".join(self.cfg.audit_exclude))})
+        self.save()
+        self.say("stopped the auditor %s: %s is excluded by ship.auditExclude" % (dispatch, agent))
+        self.open_pending()
 
     def adopt_audit(self, rows=None, keep: bool = False) -> bool:
         """The audit's worker-start answer was lost: supervise the auditor Orca did start, if any.
@@ -2381,6 +2434,10 @@ class _Driver:
         for g in oc.gates_of(self.client.gate_list()):
             gid = g.get("id")
             if g.get("status") == "resolved" and gid in self.state.gates and gid not in self.ignored:
+                held = self.state.gates[gid]
+                if (held.get("kind") == "setup" and held.get("task_id") is None
+                        and g.get("resolution") == "retry"):
+                    self.reload_audit_exclude()  # an audit retry: the owner may have changed it
                 self.feed(sd.GateResolved(gid, str(g.get("resolution") or "")))
                 fed = True
                 if gid in self.state.gates:  # decide refused this resolution; do not replay it forever
@@ -2798,6 +2855,46 @@ def stop_wait(root: str, change: str, task: str = "", repo: str = "", now: Calla
     return 0
 
 
+def _ancestor_of(path: str, ancestor: str, descendant: str) -> bool:
+    try:
+        proc = subprocess.run(["git", "-C", path, "merge-base", "--is-ancestor", ancestor, descendant],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+def recorded_change_base(state, repo: str, path: str) -> str:
+    """Where the change starts in `repo`, as the run recorded it: the oldest of `change_bases` and the
+    gate bases of the repo's tasks -- the one every other is built on (a run upgraded mid-way recorded
+    `change_bases` only at a later launch). With no such one, `change_bases`, else the first gate base in
+    plan order. "" when the run recorded neither."""
+    recorded = (getattr(state, "change_bases", None) or {}).get(repo, "")
+    candidates = [recorded] if recorded else []
+    for task in (state.tasks or {}).values():
+        sha = getattr(task, "gate_base", "") or getattr(task, "launch_head", "")
+        if getattr(task, "repo", "") == repo and sha and sha not in candidates:
+            candidates.append(sha)
+    if len(candidates) > 1 and path:
+        for sha in candidates:
+            if all(_ancestor_of(path, sha, other) for other in candidates if other != sha):
+                return sha
+    return candidates[0] if candidates else ""
+
+
+def change_commits(path: str, base: str, head: str):
+    """The non-merge commits on the first-parent line from `base` to `head`: what the change itself
+    committed (a worker that only pulled the integration branch committed none). None when git cannot say."""
+    try:
+        proc = subprocess.run(["git", "-C", path, "rev-list", "--no-merges", "--first-parent",
+                               "%s..%s" % (base, head), "--"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [line for line in proc.stdout.splitlines() if line.strip()]
+
+
 def delivery_status(root: str, change: str, client=None, driver_alive=None) -> int:
     """`rein ship <change> --status`: where the change is now (delivery.py), per repo. Asks the
     project's queue (`<integrationReady> status <change>`), else proves integration by ancestry in
@@ -2835,11 +2932,18 @@ def delivery_status(root: str, change: str, client=None, driver_alive=None) -> i
             lines.append((repo, repo_floor, "no checkout or commit to check (the worktree is gone and Orca "
                                             "names no checkout)"))
             continue
-        change_base = state.integration_bases.get(repo, "") or _ready.base_commit(
-            here, base_refs.get(repo) or DEFAULT_BASE_REF)
+        # The base the run recorded, never the live base ref alone: once the change is integrated,
+        # that ref contains the head and the check below could never pass.
+        change_base = (recorded_change_base(state, repo, here) or state.integration_bases.get(repo, "")
+                       or _ready.base_commit(here, base_refs.get(repo) or DEFAULT_BASE_REF))
         if change_base and _ready.base_commit(here, head) == _ready.base_commit(here, change_base):
             lines.append((repo, repo_floor, "the recorded head %s is the change's base: no commit of the "
                                             "change to prove integrated" % head[:12]))
+            continue
+        if change_base and change_commits(here, change_base, head) == []:
+            lines.append((repo, repo_floor, "no commit of the change between its base %s and the recorded head "
+                                            "%s (only merges on its first-parent line): nothing to prove "
+                                            "integrated" % (change_base[:12], head[:12])))
             continue
         base = state.integration_bases.get(repo, "") if approved else ""
         found, detail = _delivery.repo_delivery(here, head, base, change, repo_floor)
