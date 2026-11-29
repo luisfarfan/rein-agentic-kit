@@ -1183,7 +1183,11 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
     if allowed is None and kind != "question":
         return
     if kind == "admission" and gate.get("repo") and resolution != "retry":
-        return  # a repo's full gate is never skipped for capacity: only retry (it waits again)
+        # A gate opened by an earlier Rein still offered `skip`. Orca has resolved it, so nobody can
+        # answer it again: say so once, and take it as `retry` (a full gate is never skipped for capacity).
+        actions.append(Say("ignored the answer %r to the capacity gate of %s's full gate: it is never skipped "
+                           "for capacity; it is retried instead" % (resolution, gate["repo"])))
+        resolution = "retry"
     del state.gates[event.gate_id]
     if not gate.get("auto"):  # Rein's own probe retry is not a decision the owner made
         state.owner_decisions.append({"gate": event.gate_id, "kind": kind, "task_id": gate.get("task_id"),

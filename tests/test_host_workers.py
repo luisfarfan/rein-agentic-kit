@@ -176,6 +176,18 @@ class DriverAcrossPlans(unittest.TestCase):
         first.sync_leases()
         self.assertEqual(second.take_host_slot("plan-b/T1", "api", "T1"), "")
 
+    def test_a_stopped_run_does_not_ask_about_the_registry_again(self):
+        drv = self.driver("plan-a", 11)
+        blocker = os.path.join(self.tmp.name, "file")
+        open(blocker, "w").close()
+        drv.leases = wl.Registry(os.path.join(blocker, "workers"), pid=11)
+        drv.state.gates["g"] = {"task_id": None, "kind": "host_registry"}
+        drv.state, _ = sd.decide(drv.state, sd.GateResolved("g", "stop"), sd.ShipConfig())
+        self.assertTrue(drv.state.paused)
+        for _ in range(3):  # ticks while the running worker settles
+            self.assertEqual(drv.host_slots(), (0, "the run is paused"))
+        self.assertEqual(drv.state.pending_gates, [], "the stop answer is not asked again")
+
     def test_an_unusable_registry_asks_the_owner_once(self):
         drv = self.driver("plan-a", 11)
         blocker = os.path.join(self.tmp.name, "file")

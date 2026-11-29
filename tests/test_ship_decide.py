@@ -1449,11 +1449,22 @@ class AdmissionWaiting(unittest.TestCase):
         self.assertIn("not skipped for capacity", gate["question"])
         state.gates["g"] = gate
         refused, actions = sd.decide(state, sd.GateResolved("g", "skip"), cfg)
-        self.assertEqual((refused.repo_gates, actions), ({"a": "admission"}, []))
-        self.assertIn("g", refused.gates, "a skip is refused: the audit never starts without the full suite")
+        # A skip never starts the audit without the full suite: it is said, and taken as a retry.
+        self.assertEqual(refused.repo_gates, {"a": "running"})
+        self.assertNotIn(sd.ComputeChanges(), actions)
+        self.assertTrue(any(isinstance(a, sd.Say) and "never skipped" in a.text for a in actions))
         retried, actions = sd.decide(state, sd.GateResolved("g", "retry"), cfg)
         self.assertEqual(actions, [sd.RunRepoGate("a", ("t::x",))])
         self.assertEqual((retried.repo_gates, retried.repo_waits), ({"a": "running"}, {"a": {}}))
+
+    def test_an_old_repo_gate_answered_skip_is_retried_and_said(self):
+        state = ship(phase="verifying", repo_gates={"a": "admission"}, repo_waits={"a": {"recheck": []}})
+        state.gates["g"] = {"task_id": None, "kind": "admission", "repo": "a", "options": ["retry", "skip"]}
+        state, actions = sd.decide(state, sd.GateResolved("g", "skip"), CFG)
+        [said] = [a for a in actions if isinstance(a, sd.Say)]
+        self.assertIn("ignored the answer 'skip'", said.text)
+        self.assertIn(sd.RunRepoGate("a", ()), actions)
+        self.assertEqual((state.repo_gates, state.gates), ({"a": "running"}, {}))
 
     def test_a_stopped_repo_wait_only_retries(self):
         state = ship(phase="verifying", repo_gates={"a": "waiting"}, repo_waits={"a": {"attempts": 1}})

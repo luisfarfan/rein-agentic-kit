@@ -1140,6 +1140,10 @@ class _Driver:
         leases = self.active_leases()
         if leases is None:
             return None, ""
+        if getattr(self.state, "paused", False):
+            # Nothing new starts while paused (the owner's `stop` to a broken registry among others):
+            # the registry is not read, so its question is not asked again on every tick.
+            return 0, "the run is paused"
         try:
             live = leases.live()
         except _leases.LeaseError as exc:
@@ -2098,6 +2102,8 @@ class _Driver:
                     detail = failure_detail(out)
                     entry.update(_gate_log.summarize(out), tier="default", gateExit=code,
                                  scope="its Verification could not run: the full gate decided")
+                    # That full gate may itself meet no capacity: a mechanical wait, not a setup question.
+                    waiting = code == 126 and _execution.admission_waiting(entry["slots"])
                 elif vcode == 126:
                     # Keep the legacy behavior for verification outside admission policy.
                     say("%s verification could not run ($ %s): %s; the gate alone decides"
