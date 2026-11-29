@@ -1297,6 +1297,7 @@ class _Driver:
                     t.launch_head = head  # first look: this is the baseline
                     if not t.gate_base:
                         t.gate_base = head
+                    self._record_change_base(t.repo, head)
                     self.save()
                 active = bool(head and head != t.launch_head) or _worktree_dirty(path)
             waiting, dialog = "", ""
@@ -1511,6 +1512,13 @@ class _Driver:
             return None
         row = self._started_row(task.starting, rows)
         return row if row is not None and self.settled_row(row) == "failed" else None
+
+    def _record_change_base(self, repo: str, head: str) -> None:
+        """Keep where the change starts in `repo`: the worktree HEAD at the run's first launch there.
+        Set once; the caller saves."""
+        bases = getattr(self.state, "change_bases", None)
+        if bases is not None and repo and head and repo not in bases:
+            bases[repo] = head
 
     def _record_worktree(self, repo: str, wt: str) -> None:
         if wt and repo not in self.state.worktrees:
@@ -1756,6 +1764,7 @@ class _Driver:
         task.launch_head = head_sha(path) if path and os.path.isdir(path) and not getattr(self, "dry_run", False) else ""
         if not task.gate_base:
             task.gate_base = task.launch_head  # the task's own change starts here, whatever its retries
+        self._record_change_base(a.repo, task.launch_head)
         launch = oc.effective_launch_of(res)
         if launch.get("agent") and (launch["agent"], launch.get("model")) != (a.agent, a.model):
             self.say("Orca launched %s/%s for %s, not %s/%s" % (launch["agent"], launch.get("model"), task.id, a.agent, a.model))
@@ -2798,6 +2807,34 @@ def stop_wait(root: str, change: str, task: str = "", repo: str = "", now: Calla
     return 0
 
 
+def _ancestor_of(path: str, ancestor: str, descendant: str) -> bool:
+    try:
+        proc = subprocess.run(["git", "-C", path, "merge-base", "--is-ancestor", ancestor, descendant],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+def recorded_change_base(state, repo: str, path: str) -> str:
+    """Where the change starts in `repo`, as the run recorded it: `change_bases`, else (a state written
+    before that field) the earliest gate base of the repo's tasks -- the one every other is built on,
+    else the first in plan order. "" when the run recorded neither."""
+    base = (getattr(state, "change_bases", None) or {}).get(repo, "")
+    if base:
+        return base
+    candidates = []
+    for task in (state.tasks or {}).values():
+        sha = getattr(task, "gate_base", "") or getattr(task, "launch_head", "")
+        if getattr(task, "repo", "") == repo and sha and sha not in candidates:
+            candidates.append(sha)
+    if len(candidates) > 1 and path:
+        for sha in candidates:
+            if all(_ancestor_of(path, sha, other) for other in candidates if other != sha):
+                return sha
+    return candidates[0] if candidates else ""
+
+
 def delivery_status(root: str, change: str, client=None, driver_alive=None) -> int:
     """`rein ship <change> --status`: where the change is now (delivery.py), per repo. Asks the
     project's queue (`<integrationReady> status <change>`), else proves integration by ancestry in
@@ -2835,8 +2872,10 @@ def delivery_status(root: str, change: str, client=None, driver_alive=None) -> i
             lines.append((repo, repo_floor, "no checkout or commit to check (the worktree is gone and Orca "
                                             "names no checkout)"))
             continue
-        change_base = state.integration_bases.get(repo, "") or _ready.base_commit(
-            here, base_refs.get(repo) or DEFAULT_BASE_REF)
+        # The base the run recorded, never the live base ref alone: once the change is integrated,
+        # that ref contains the head and the check below could never pass.
+        change_base = (recorded_change_base(state, repo, here) or state.integration_bases.get(repo, "")
+                       or _ready.base_commit(here, base_refs.get(repo) or DEFAULT_BASE_REF))
         if change_base and _ready.base_commit(here, head) == _ready.base_commit(here, change_base):
             lines.append((repo, repo_floor, "the recorded head %s is the change's base: no commit of the "
                                             "change to prove integrated" % head[:12]))

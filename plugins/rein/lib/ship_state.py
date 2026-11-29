@@ -125,6 +125,10 @@ class ShipState:
     audit_root: str = ""
     # Exact base of each repo whose full gate is delegated to candidate integration.
     integration_bases: dict = field(default_factory=dict)
+    # `{repo: sha}`: the worktree HEAD when the run first launched a worker in that repo -- where the
+    # change starts. Kept for the delivery proof: once the change is integrated, the live base ref
+    # contains the head, so it can no longer tell the change's commits from its base.
+    change_bases: dict = field(default_factory=dict)
     # The guard's look at the worktrees and the other checkouts as the auditor started (see
     # Ship.audit_guard_snapshot). `audit_guard_held` keeps the baseline of an audit the guard
     # flagged, so a re-audit does not absorb the infraction into its "before".

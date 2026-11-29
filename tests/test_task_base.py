@@ -116,6 +116,28 @@ class IncrementalBase(unittest.TestCase):
         t = st.tasks["T2"]
         self.assertEqual((t.status, t.launch_head, t.gate_base), ("running", "", self.first))
 
+    def test_the_first_look_at_a_repo_records_the_change_base_once(self):
+        drv = self.driver(self.task())
+        drv.state.tasks["T2"].status = "running"
+        drv.save = lambda: None
+        drv.feed = lambda event: None
+
+        class Client:
+            def worker_show(self, dispatch_id):
+                raise ship.OrcaError("unavailable", "not reachable")
+
+            def terminal_read(self, *a, **k):
+                raise ship.OrcaError("unavailable", "not reachable")
+        drv.client = Client()
+        head = git(self.wt, "rev-parse", "HEAD")
+        drv.probe_activity()
+        self.assertEqual(drv.state.change_bases, {"api": head})
+        drv.state.tasks["T3"] = ss.TaskState(id="T3", repo="api", deps=[], human_review=False, verification="",
+                                             type="implementation", status="running", dispatch_id="d2")
+        self.commit("c.py", "third task")
+        drv.probe_activity()
+        self.assertEqual(drv.state.change_bases, {"api": head}, "a later task's launch moves nothing")
+
 
 if __name__ == "__main__":
     unittest.main()
