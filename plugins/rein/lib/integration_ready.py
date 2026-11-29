@@ -99,19 +99,18 @@ def _handoff(root, base):
     """`(command, branch, base sha, reason)`: the integrationReady prefix as it is at `base`, without
     running anything of it; command () with the reason when it cannot be used."""
     if not root or not base:
-        return (), DEFAULT_BRANCH, "", "no worktree or base is known"
+        return (), "", "", "no worktree or base is known"
     sha = base_commit(root, base)
     if not sha:
-        return (), DEFAULT_BRANCH, "", "the base %s is not a commit here" % base
+        return (), "", "", "the base %s is not a commit here" % base
     root = Path(root).resolve()
     config = unchanged_file(root, sha, "flow.config.json")
     if config is None:
-        return (), DEFAULT_BRANCH, sha, ("flow.config.json is missing, or differs from the base %s"
-                                         % sha[:12])
+        return (), "", sha, ("flow.config.json is missing, or differs from the base %s" % sha[:12])
     try:
         parsed = json.loads(config)
     except ValueError as exc:
-        return (), DEFAULT_BRANCH, sha, "flow.config.json at the base does not parse: %s" % exc
+        return (), "", sha, "flow.config.json at the base does not parse: %s" % exc
     command = (parsed.get("gate") or {}).get("integrationReady") if isinstance(parsed, dict) else None
     branch = integration_branch(parsed)
     if command is None:
@@ -152,7 +151,8 @@ def resolve(root, base):
 def status(root, base, change):
     """`(payload, branch, reason)`: what `<prefix> status <change>` says of a handed-off change (one
     JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
-    `(None, branch, why not)`; exit 78 is "unsupported", for the caller's fallback."""
+    `(None, branch, why not)`; exit 78 is "unsupported", for the caller's fallback. `branch` is the
+    integration branch the base's config names, "" when it could not be read."""
     try:
         command, branch, _sha, why = _handoff(root, base)
         if not command:
@@ -160,7 +160,7 @@ def status(root, base, change):
         result = subprocess.run([*command, "status", change], cwd=Path(root).resolve(), timeout=30,
                                 capture_output=True, text=True)
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
-        return None, DEFAULT_BRANCH, "the status check failed: %s: %s" % (type(error).__name__, _tail(error))
+        return None, "", "the status check failed: %s: %s" % (type(error).__name__, _tail(error))
     if result.returncode == STATUS_UNSUPPORTED:
         return None, branch, "the queue does not support `status` (exit 78)"
     if result.returncode:

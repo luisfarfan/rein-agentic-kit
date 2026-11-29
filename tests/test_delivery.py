@@ -136,6 +136,34 @@ class Repo(unittest.TestCase):
         saved = ss.load(ss.state_path(str(plan_root), "c"))
         self.assertEqual((saved.delivery, saved.delivery_repos["api"]["state"]), ("integrated", "integrated"))
 
+    def test_status_judges_the_recorded_head_not_the_worktree_now(self):
+        plan_root = self.state_file(delivery_heads={"api": self.head})
+        # After the run, the worktree is reset to something already on develop: never "integrated".
+        self.git("reset", "-q", "--hard", self.base)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            ship.delivery_status(str(plan_root), "c", driver_alive=lambda c: False)
+        self.assertIn("delivery c: queued (not integrated yet)", buf.getvalue())
+
+    def test_a_recorded_head_equal_to_the_base_proves_nothing(self):
+        plan_root = self.state_file(delivery_heads={"api": self.base})
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            ship.delivery_status(str(plan_root), "c", driver_alive=lambda c: False)
+        self.assertIn("is the change's base", buf.getvalue())
+        self.assertIn("delivery c: queued (not integrated yet)", buf.getvalue())
+
+    def test_a_failed_status_keeps_the_configured_branch(self):
+        from unittest import mock
+        (self.root / "flow.config.json").write_text(json.dumps(
+            {"gate": {"integrationReady": ["sh", "scripts/queue.sh"], "integrationBranch": "main"}}))
+        seen = []
+        with mock.patch.object(delivery._ready, "status", lambda *a: (None, "", "the status check failed")), \
+                mock.patch.object(delivery._ready, "contains", lambda root, head, branch: (seen.append(branch)
+                                                                                          or (False, "no"))):
+            delivery.repo_delivery(str(self.root), self.head, self.base, "c", "queued")
+        self.assertEqual(seen, ["main"])
+
     def test_status_does_not_write_under_a_live_driver(self):
         plan_root = self.state_file()
         self.status({"change": "c", "state": "verifying"})

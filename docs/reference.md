@@ -48,7 +48,8 @@ rein ship <change> --status [--root <plan repo>]
                  # (→ published, only when the project's queue reports it), per repo and overall
                  # (the least advanced repo). Asks `<gate.integrationReady> status <change>`; when the
                  # queue cannot say (exit 78) or there was no handoff, only the change's commits being
-                 # in origin/<gate.integrationBranch> prove `integrated`. Updates the ship state when
+                 # in origin/<gate.integrationBranch> prove `integrated`: the head the run ended with
+                 # (never the worktree's HEAD now, never one equal to the change's base). Updates the ship state when
                  # no driver runs it. The driver's end and `rein watch`'s FINISHED say the same.
 rein ship <change> --stop-wait [--task <id> | --repo <name>] [--root <plan repo>]
                  # stop the automatic capacity waits of a running driver (all, one task's, or one

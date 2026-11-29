@@ -66,7 +66,8 @@ def repo_delivery(path: str, head: str, base: str, change: str, floor: str) -> t
     branch = configured_branch(path)
     why = ""
     if base:
-        payload, branch, why = _ready.status(path, base, change)
+        payload, status_branch, why = _ready.status(path, base, change)
+        branch = status_branch or branch  # the base's own config when it was read, else the checkout's
         if payload is not None:
             state, detail = from_status(payload)
             return (state if rank(state) >= rank(floor) else floor), detail

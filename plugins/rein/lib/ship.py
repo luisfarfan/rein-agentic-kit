@@ -2807,11 +2807,12 @@ def delivery_status(root: str, change: str, client=None, driver_alive=None) -> i
     if state is None:
         print("ship: no ship run for %r under %s" % (change, root))
         return 1
-    checkouts = {}
+    checkouts, base_refs = {}, {}
     if client is not None:
         try:
-            checkouts = {r.get("displayName"): str(r.get("path") or "")
-                         for r in client.repo_list().get("repos") or [] if isinstance(r, dict)}
+            listed = [r for r in client.repo_list().get("repos") or [] if isinstance(r, dict)]
+            checkouts = {r.get("displayName"): str(r.get("path") or "") for r in listed}
+            base_refs = {r.get("displayName"): str(r.get("worktreeBaseRef") or "") for r in listed}
         except OrcaError:
             checkouts = {}
     approved = state.audit_result == "approved"
@@ -2819,11 +2820,20 @@ def delivery_status(root: str, change: str, client=None, driver_alive=None) -> i
     lines = []
     for repo, wt in sorted(state.worktree_paths.items()):
         here = wt if wt and os.path.isdir(wt) else checkouts.get(repo, "")
-        head = head_sha(wt) if wt and os.path.isdir(wt) else state.delivery_heads.get(repo, "")
+        # The commits the run ended with, not whatever the worktree holds now (it may have been reset
+        # or moved on since); the live HEAD only for a run that has not recorded its end.
+        recorded = state.delivery_heads.get(repo, "")
+        head = recorded or (head_sha(wt) if wt and os.path.isdir(wt) else "")
         repo_floor = (state.delivery_repos.get(repo) or {}).get("state") or floor
         if not here or not head:
             lines.append((repo, repo_floor, "no checkout or commit to check (the worktree is gone and Orca "
                                             "names no checkout)"))
+            continue
+        change_base = state.integration_bases.get(repo, "") or _ready.base_commit(
+            here, base_refs.get(repo) or DEFAULT_BASE_REF)
+        if change_base and _ready.base_commit(here, head) == _ready.base_commit(here, change_base):
+            lines.append((repo, repo_floor, "the recorded head %s is the change's base: no commit of the "
+                                            "change to prove integrated" % head[:12]))
             continue
         base = state.integration_bases.get(repo, "") if approved else ""
         found, detail = _delivery.repo_delivery(here, head, base, change, repo_floor)
