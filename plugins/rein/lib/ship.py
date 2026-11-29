@@ -1958,9 +1958,9 @@ class _Driver:
                      for p in self.changed_by_wt}
         gate_commands = {}
         for path in self.changed_by_wt:
-            repo = repo_of.get(path, "")
-            scoped = getattr(self.state, "integration_bases", {}).get(repo, "")
-            gate_commands[path] = audit_gate_command(path, repo, self.root, task_base=scoped)
+            gate_repo = repo_of.get(path, "")
+            scoped = getattr(self.state, "integration_bases", {}).get(gate_repo, "")
+            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped)
         spec = build_audit_spec(self.plan, self.changed_by_wt, self.ctx["reviewer_profile"],
                                 audit_root, self.change, self.state.previous_blocking, fix_commits,
                                 env_lines, gate_commands, owner_decisions=self.state.owner_decisions)
