@@ -32,6 +32,7 @@ import gate_env as _gate_env
 import gate_execution as _execution
 import gate_log as _gate_log
 import gate_run as _gate_run
+import integration_ready as _ready
 import guard as _guard
 import launch_profile as _profile
 import orca_client as oc
@@ -319,7 +320,7 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
     return "\n".join(lines)
 
 
-def audit_gate_command(path: str, repo: str = "", env_root: str = "") -> str:
+def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "") -> str:
     """The `rein gate` an auditor runs on a worktree: the same slots and env as Rein's own full gate
     before the audit, so every slot that passed there is a cache hit."""
     argv = ["rein", "gate", path]
@@ -327,7 +328,8 @@ def audit_gate_command(path: str, repo: str = "", env_root: str = "") -> str:
         argv += ["--repo", repo]
     if env_root:
         argv += ["--env-root", env_root]
-    return shlex.join(argv + ["--tier", "full"])
+    tier = ["--tier", "task", "--base", task_base] if task_base else ["--tier", "full"]
+    return shlex.join(argv + tier)
 
 
 def head_sha(path: str) -> str:
@@ -1668,7 +1670,7 @@ class _Driver:
         return "" if getattr(self, "dry_run", False) or not spath else _gate_log.ship_log_path(spath)
 
     def repo_gate_job(self, a):
-        """A callable `job(cancel=None) -> RepoGateVerdict` for the repo's full gate before the audit.
+        """A callable `job(cancel=None) -> RepoGateVerdict` for the repo gate before the audit.
 
         Everything it needs is captured here, on the driver's thread: the job may run on a
         background thread and never reads the ship state."""
@@ -1677,6 +1679,17 @@ class _Driver:
         root, say = getattr(self, "root", ""), self.say
         log, change = self.gate_log_path(), getattr(self, "change", "")
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
+        options = {"tier": "full"}
+        if not recheck:
+            base = _ready.base_commit(path, self.base_ref(repo))
+            bindings = getattr(self.state, "integration_bases", {})
+            if _ready.resolve(path, base):
+                options = {"tier": "task", "base": base}
+                bindings[repo] = base
+                self.save()
+            elif repo in bindings:
+                del bindings[repo]
+                self.save()
 
         def job(cancel=None):
             if not path:
@@ -1688,15 +1701,15 @@ class _Driver:
                 waiting = code == _execution.QUEUE_EXIT
                 return sd.RepoGateVerdict(repo, 126 if waiting else code, text, recheck, waiting)
             try:
-                code, out = call_with(runner, path, True, timeout, repo=repo, env_root=root, tier="full",
-                                      cancel=cancel)
+                code, out = call_with(runner, path, True, timeout, repo=repo, env_root=root,
+                                      cancel=cancel, **options)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
-            say("%s full gate exit %s" % (repo, code))
+            say("%s %s gate exit %s" % (repo, options["tier"], code))
             summary = _gate_log.summarize(out)
             if log:
                 entry = dict(summary, kind="repo", change=change, repo=repo, worktree=path, exit=code)
-                entry.setdefault("tier", "full")
+                entry.setdefault("tier", options["tier"])
                 if not entry["slots"] and code:
                     entry["error"] = (out or "")[-300:]
                 _gate_log.append(log, entry)
@@ -1894,7 +1907,8 @@ class _Driver:
         flat, by_wt, errors = set(), {}, []
         for repo, wt in self.state.worktrees.items():
             path = self.state.worktree_paths.get(repo) or oc.worktree_path_of(wt)
-            base = (self.ctx["repos"].get(repo) or {}).get("worktreeBaseRef")
+            bindings = getattr(self.state, "integration_bases", {})
+            base = bindings.get(repo) or (self.ctx["repos"].get(repo) or {}).get("worktreeBaseRef")
             if not base:
                 base = DEFAULT_BASE_REF
                 self.say("warning: Orca has no worktreeBaseRef for %s; diffing %s against %s" % (repo, path, base))
@@ -1942,7 +1956,11 @@ class _Driver:
         repo_of = {p: r for r, p in self.state.worktree_paths.items()}
         env_lines = {p: _gate_env.export_lines(self.worktree_env(repo_of.get(p, ""), p))
                      for p in self.changed_by_wt}
-        gate_commands = {p: audit_gate_command(p, repo_of.get(p, ""), self.root) for p in self.changed_by_wt}
+        gate_commands = {}
+        for path in self.changed_by_wt:
+            gate_repo = repo_of.get(path, "")
+            scoped = getattr(self.state, "integration_bases", {}).get(gate_repo, "")
+            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped)
         spec = build_audit_spec(self.plan, self.changed_by_wt, self.ctx["reviewer_profile"],
                                 audit_root, self.change, self.state.previous_blocking, fix_commits,
                                 env_lines, gate_commands, owner_decisions=self.state.owner_decisions)
@@ -2372,6 +2390,15 @@ class _Driver:
         except Exception as exc:  # best effort, never crash a finished run
             self.say("usage report unavailable: %s" % exc)
         self.token_report(delta)
+        if ok:
+            bindings = getattr(self.state, "integration_bases", {})
+            for repo, path in self.state.worktree_paths.items():
+                base = bindings.get(repo)
+                if not base:
+                    continue
+                review_root = self.state.audit_root or path
+                if not _ready.enqueue(path, base, self.change, review_root, self.say):
+                    return 126
         return 0 if ok else 1
 
     def token_report(self, delta=None):

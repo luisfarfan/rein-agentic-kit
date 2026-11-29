@@ -37,6 +37,7 @@ import gate_env as _gate_env
 import gate_execution as _execution
 import gate_log as _gate_log
 import gate_run as _gate_run
+import integration_ready as _ready
 import guard as _guard
 import orca_client as oc
 import quick
@@ -481,8 +482,8 @@ def _blocking(findings: list) -> list:
     return ["%s: %s" % (f["severity"], f["text"]) for f in findings if f["severity"] == "BLOCKING"]
 
 
-def _approval_stands(workspace: str, change: str, changed: list, cfg) -> bool:
-    """An APPROVED review that still matches its files AND covered every risky changed file.
+def _approval_stands(workspace: str, change: str, changed: list, cfg, *, require_all=False) -> bool:
+    """Require a current approval that covered the paths this gate depends on.
 
     `check_review` only re-hashes the files the review listed, so a risky file added after
     the approval would pass it unseen."""
@@ -491,7 +492,7 @@ def _approval_stands(workspace: str, change: str, changed: list, cfg) -> bool:
     episode = _gate.latest_episode(workspace, change) or {}
     reviewed = {os.path.normpath(rel) for rel in (episode.get("reviewed_files") or {})}
     return all(os.path.normpath(path) in reviewed
-               for path in changed if ship_decide.touches_risky([path], cfg.risky_paths))
+               for path in changed if require_all or ship_decide.touches_risky([path], cfg.risky_paths))
 
 
 def _last_blocking(workspace: str, record: dict, change: str) -> list:
@@ -613,7 +614,7 @@ def _audit_snapshot(workspace: str, record: dict, resolved: dict) -> dict:
 
 def _audit(workspace: str, record: dict, changed: list, limits: dict, client: OrcaClient,
            clock: Callable[[], float], say: Callable[[str], None], accept_outside: bool = False,
-           brake_percent: float = 90.0) -> int:
+           brake_percent: float = 90.0, task_base: str = "") -> int:
     """One audit round over `changed`; the exit code of `done` (0 approved)."""
     name = os.path.basename(workspace)
     change = "quick-" + name
@@ -635,7 +636,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     spec = ship.build_audit_spec(
         {"why": record.get("sentence") or ""}, {workspace: changed}, profile["text"], workspace, change,
         env_lines={workspace: _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=repo))},
-        gate_commands={workspace: ship.audit_gate_command(workspace, repo)},
+        gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base)},
         owner_decisions=quick.owner_decisions(record))
     baseline = ship._episode_stamp(_gate.latest_episode(workspace, change))
     # The auditor is a reviewer: it must not write outside its worktree or edit protected config.
@@ -840,11 +841,17 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     change = "quick-" + os.path.basename(workspace)
     rounds = int(record.get("audit_rounds") or 0)
     risky = quick.needs_audit(changed, cfg)
-    approved = risky and _approval_stands(workspace, change, changed, cfg)
-    pending = risky and not approved and rounds < AUDIT_MAX_ROUNDS
+    handoff = () if risky else _ready.resolve(workspace, record["base_sha"])
+    handoff_base = record["base_sha"] if handoff else ""
+    if not risky and not handoff and record.get("integration_handoff"):
+        say("integration handoff pending: the approved handoff is unavailable")
+        return 126
+    needs_review = risky or bool(handoff)
+    approved = needs_review and _approval_stands(workspace, change, changed, cfg, require_all=bool(handoff))
+    pending = needs_review and not approved and rounds < AUDIT_MAX_ROUNDS
     planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
     steps, skipped = list(planned["steps"]), dict(planned["skipped"])
-    full_suite = pending and bool(commands.get("test"))
+    full_suite = risky and pending and bool(commands.get("test"))
     if full_suite:
         steps = [st for st in steps if st[0] != "test"] + [("test", commands["test"], commands["test"])]
         skipped.pop("test", None)
@@ -920,12 +927,20 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     if verdict_code:
         return verdict_code
 
-    # 4. Audit, only for risky changes
-    if not risky:
+    # 4. Audit when risk or an integration handoff requires independent approval.
+    if not needs_review:
         return 0
+    if handoff and not record.get("integration_handoff"):
+        try:
+            saved, reason = update_record(workspace, lambda live: live.update(integration_handoff=True))
+        except OSError as error:
+            saved, reason = None, str(error)
+        if saved is None:
+            say(f"integration handoff pending: {reason}")
+            return 126
     if approved:  # an APPROVED review that still matches the files: nothing to launch
         say("auditoría vigente: aprobada")
-        return 0
+        return 0 if _ready.enqueue(workspace, handoff_base, change, workspace, say) else 126
     if rounds >= AUDIT_MAX_ROUNDS:
         say("dos rondas de auditoría: decide tú. Último resultado:")
         for line in _last_blocking(workspace, record, change):
@@ -940,8 +955,12 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     except OrcaError:
         limits = quota.checked_limits({})  # unusable observations cannot authorize an audit
     try:
-        return _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
-                      brake_percent=cfg.brake_percent)
+        options = {"task_base": handoff_base} if handoff_base else {}
+        status = _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
+                        brake_percent=cfg.brake_percent, **options)
+        if status == 0 and not _ready.enqueue(workspace, handoff_base, change, workspace, say):
+            return 126
+        return status
     except OrcaError as error:
         return _failed(say, error)
     except OSError as error:
