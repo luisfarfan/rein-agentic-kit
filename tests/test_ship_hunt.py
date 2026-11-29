@@ -445,6 +445,8 @@ class TaskVerificationRuns(ShipCase):
         # tests) follows, and the full suite runs once per repo before the audit.
         self.assertIn("gate", ship.WORKER_PREAMBLE)
         self.assertIn("Verification command exactly as given", ship.WORKER_PREAMBLE)
+        # The driver's run is the acceptance Verification: the worker is told not to duplicate a full one.
+        self.assertIn("The driver runs the task's Verification command itself", ship.WORKER_PREAMBLE)
         self.assertIn("the tests affected", ship.WORKER_PREAMBLE)
         self.assertIn("lint, typecheck and the affected tests", ship.WORKER_PREAMBLE)
 

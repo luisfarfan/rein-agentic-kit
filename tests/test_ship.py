@@ -1939,7 +1939,7 @@ class TestSpecs(unittest.TestCase):
 
     def test_task_spec_tells_the_worker_to_commit_but_never_push(self):
         spec = ship.build_task_spec(self.task(), self.PLAN)
-        self.assertIn("Commit your work on this worktree's branch when the verification passes. Never push.", spec)
+        self.assertIn("Commit your work on this worktree's branch when your checks pass. Never push.", spec)
 
 
 class TestCli(unittest.TestCase):

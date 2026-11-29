@@ -435,6 +435,7 @@ def cmd_gate(argv: list[str]) -> int:
                                  cache="--no-cache" not in argv, history_repo=history_repo,
                                  skipped=planned["skipped"], prepare=prepare, resolved=resolved)
     report["env"] = sorted(env)  # names only: the values are the repo's business
+    report["envDigest"] = _gate_cache.env_digest(env)  # binds the report to them without writing them
     report["tier"] = tier or "default"
     if planned["affected"] is not None:
         info = planned["affected"]

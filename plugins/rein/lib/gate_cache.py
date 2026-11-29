@@ -91,6 +91,13 @@ def tree_state(root: str) -> str:
     return h.hexdigest()
 
 
+def env_digest(env: dict) -> str:
+    """A digest of a gate environment (names and values), so a report can be bound to it without
+    writing the values anywhere."""
+    canonical = json.dumps(sorted((str(k), str(v)) for k, v in (env or {}).items()), separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def key(root: str, state: str, slot: str, command: str, env: dict) -> str:
     canonical = json.dumps([os.path.realpath(root), state, slot, command, sorted((env or {}).items())],
                            separators=(",", ":"))

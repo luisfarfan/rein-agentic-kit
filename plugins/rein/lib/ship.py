@@ -68,13 +68,14 @@ _FAILURE_CAP = sd.GATE_FAILURE_CAP
 # caps), and here the driver claims, gates, retries and closes.
 WORKER_PREAMBLE = (
     "You are a Rein ship worker with exactly one task. The driver runs the gate, retries and "
-    "closes the task: do not run `rein gate`, `rein close` or tick the plan. Run the task's "
-    "Verification command exactly as given (when that is itself the whole suite, as a fix task's "
-    "may be, running it once is part of your task) and the tests affected by what you touched (the "
-    "tests of the modules you changed and of the code that imports them), fix what they report, then "
-    "commit as instructed below. Do not run the project's full test suite otherwise: after you, the "
-    "driver runs lint, typecheck and the affected tests, and the full suite once per repo before the "
-    "audit. "
+    "closes the task: do not run `rein gate`, `rein close` or tick the plan. While you iterate, run "
+    "the cheap targeted checks you need: the tests affected by what you touched (the tests of the "
+    "modules you changed and of the code that imports them) and, when it is one of those targeted "
+    "checks, the task's Verification command exactly as given. Fix what they report, then commit as "
+    "instructed below. The driver runs the task's Verification command itself, as the acceptance "
+    "check, right after you finish: do not run it again in full when it is the whole suite or a slow "
+    "run. Do not run the project's full test suite otherwise: after you, the driver runs lint, "
+    "typecheck and the affected tests, and the full suite once per repo before the audit. "
     "If you are blocked, ask the owner with `orca orchestration ask --question <text>`."
 )
 
@@ -197,7 +198,7 @@ def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowe
         # Also after the owner's "retry", which resets the attempts: a fresh worker must not start blind.
         lines += ["", "The previous attempt failed this check; fix it:", task.last_failure]
     lines += ["", "Edit only the %s repository." % task.repo,
-              "Commit your work on this worktree's branch when the verification passes. Never push.",
+              "Commit your work on this worktree's branch when your checks pass. Never push.",
               "Never push, merge, open a pull request or deploy."]
     lines += GUARDRAILS
     lines.append("Never read or print .env* files or credentials.")
@@ -738,6 +739,45 @@ def recheck_alone(tests, path: str, timeout: float, env: dict = None, cancel=Non
         if code:
             failed.append("FAILED %s (run alone)\n%s" % (test, text[:1500]))
     return (1, "\n".join(failed)) if failed else (0, "")
+
+
+def gate_step_reuse(out: str, command: str, env_digest: str, tree_before: str, tree_after: str) -> tuple:
+    """`((code, text) or None, why)`: the result of the gate step that ran exactly `command`, to stand
+    in for the task's Verification instead of a second run of the same thing. Only a step that ran
+    for real (no cache hit, no reused evidence) and completed (ok or failed), on the tree state the
+    Verification would run on (unchanged across the gate, `tree_before == tree_after`), with the same
+    gate environment (`envDigest` of the report). `why` names the step reused, or why the one that
+    matched was not; `(None, "")` when no gate step ran that command."""
+    try:
+        data = json.loads(out or "")
+        report = data["report"]
+        results = report["results"]
+    except (ValueError, KeyError, TypeError):
+        return None, ""
+    matches = [r for r in results.values() if isinstance(r, dict) and r.get("slot") in _gate.GATE_SLOTS
+               and (r.get("executedCommand") or r.get("command") or "").strip() == command.strip()]
+    if not matches:
+        return None, ""
+    step = matches[0]
+    name = step.get("slot")
+    if step.get("outcome") not in (_verify.OUTCOME_OK, _verify.OUTCOME_FAILED):
+        return None, "gate step %s did not complete (%s)" % (name, step.get("outcome"))
+    if step.get("cached") or step.get("reusedEvidence"):
+        return None, "gate step %s was itself a reuse (%s); the acceptance Verification needs a run" % (
+            name, "cache hit" if step.get("cached") else "evidence reused by the execution engine")
+    if not report.get("envDigest"):
+        return None, "the gate report does not bind its environment (no envDigest)"
+    if report.get("envDigest") != env_digest:
+        return None, "gate step %s ran with a different gate environment" % name
+    if not tree_before or not tree_after:
+        return None, "the worktree's tree state is unknown"
+    if tree_before != tree_after:
+        return None, "the worktree changed while the gate ran (gate step %s judged another state)" % name
+    if step.get("outcome") == _verify.OUTCOME_OK:
+        return (0, ""), "verification reused gate step %s (same command, tree state and env)" % name
+    lines = step.get("errorLines") or step.get("outputHead") or ["exit %s" % step.get("exitCode")]
+    return (1, "\n".join(str(x) for x in lines)), (
+        "verification reused gate step %s (same command, tree state and env): it failed" % name)
 
 
 def _verification_block(command: str, code: int, text: str) -> str:
@@ -1825,6 +1865,9 @@ class _Driver:
             revalidated = revalidate_wait(path, wait_inputs)
             if revalidated:
                 say("%s gate: %s" % (task_id, revalidated))
+            # The tree state around the gate: a step that ran the Verification's very command on it
+            # stands in for a second run (gate_step_reuse).
+            tree_before = _gate_cache.tree_state(path) if verification.strip() else ""
             try:
                 code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
                                       cancel=cancel, **tier)
@@ -1856,12 +1899,21 @@ class _Driver:
                 execution = _execution.settings(resolved)
                 governed = execution is not None
                 verification_execution = {}
+                reused, why_reuse = gate_step_reuse(out, command, _gate_cache.env_digest(env), tree_before,
+                                                    _gate_cache.tree_state(path) if tree_before else "")
+                if why_reuse:
+                    entry["verificationReuse"] = why_reuse if reused is not None else "not reused: %s" % why_reuse
+                    say("%s %s" % (task_id, why_reuse if reused is not None else "verification not reused: %s"
+                                   % why_reuse))
                 try:
                     slot = _execution.verification_slot(execution, resolved.get("commands") or {}, command)
                     governed = bool(_execution.mode_for(execution, slot))
-                    vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
-                                             execution=execution, execution_slot=slot, cancel=cancel,
-                                             execution_report=verification_execution)
+                    if reused is not None:
+                        vcode, vtext = reused
+                    else:
+                        vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
+                                                 execution=execution, execution_slot=slot, cancel=cancel,
+                                                 execution_report=verification_execution)
                 except ValueError as exc:
                     governed = True
                     vcode, vtext = 126, "could not run: %s" % exc
