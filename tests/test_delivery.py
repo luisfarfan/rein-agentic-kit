@@ -235,6 +235,40 @@ class Repo(unittest.TestCase):
         self.git("fetch", "-q", "origin")
         self.assertIn("is the change's base", self.run_status(plan_root))
 
+    def test_a_mid_run_upgrade_takes_the_oldest_recorded_base(self):
+        (self.root / "second.py").write_text("y = 2\n")
+        self.commit("the second task")
+        second_head = self.git("rev-parse", "HEAD")
+        # Upgraded between T1 and T2: change_bases holds T2's launch, T1's gate base is older.
+        tasks = {"T1": ss.TaskState("T1", "api", [], False, "", "", gate_base=self.base),
+                 "T2": ss.TaskState("T2", "api", [], False, "", "", gate_base=self.head)}
+        plan_root = self.unhanded_state(tasks=tasks, change_bases={"api": self.head})
+        state = ss.load(ss.state_path(str(plan_root), "c"))
+        self.assertEqual(ship.recorded_change_base(state, "api", str(self.root)), self.base)
+        state.delivery_heads = {"api": second_head}
+        ss.save(state, ss.state_path(str(plan_root), "c"))
+        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
+        self.assertIn("delivery c: integrated", self.run_status(plan_root))
+
+    def test_a_head_with_only_merged_commits_is_not_integrated(self):
+        # The worker only pulled the integration branch: a merge on the first-parent line, nothing of its own.
+        self.git("checkout", "-q", "-b", "side", self.base)
+        (self.root / "other.py").write_text("z = 3\n")
+        self.commit("someone else's work")
+        self.git("checkout", "-q", "--detach", self.base)
+        self.git("-c", "user.name=T", "-c", "user.email=t@e.x", "merge", "-q", "--no-ff", "side", "-m", "pull develop")
+        merged = self.git("rev-parse", "HEAD")
+        self.assertEqual(ship.change_commits(str(self.root), self.base, merged), [])
+        self.assertEqual(len(ship.change_commits(str(self.root), self.base, self.head)), 1)
+        plan_root = self.unhanded_state(change_bases={"api": self.base})
+        state = ss.load(ss.state_path(str(plan_root), "c"))
+        state.delivery_heads = {"api": merged}
+        ss.save(state, ss.state_path(str(plan_root), "c"))
+        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
+        out = self.run_status(plan_root)
+        self.assertIn("nothing to prove integrated", out)
+        self.assertNotIn("delivery c: integrated", out)
+
     def test_the_first_launch_in_a_repo_records_the_change_base_once(self):
         class Stub:
             state = ss.ShipState(change="c", plan_path="")

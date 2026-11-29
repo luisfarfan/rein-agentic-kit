@@ -2817,13 +2817,12 @@ def _ancestor_of(path: str, ancestor: str, descendant: str) -> bool:
 
 
 def recorded_change_base(state, repo: str, path: str) -> str:
-    """Where the change starts in `repo`, as the run recorded it: `change_bases`, else (a state written
-    before that field) the earliest gate base of the repo's tasks -- the one every other is built on,
-    else the first in plan order. "" when the run recorded neither."""
-    base = (getattr(state, "change_bases", None) or {}).get(repo, "")
-    if base:
-        return base
-    candidates = []
+    """Where the change starts in `repo`, as the run recorded it: the oldest of `change_bases` and the
+    gate bases of the repo's tasks -- the one every other is built on (a run upgraded mid-way recorded
+    `change_bases` only at a later launch). With no such one, `change_bases`, else the first gate base in
+    plan order. "" when the run recorded neither."""
+    recorded = (getattr(state, "change_bases", None) or {}).get(repo, "")
+    candidates = [recorded] if recorded else []
     for task in (state.tasks or {}).values():
         sha = getattr(task, "gate_base", "") or getattr(task, "launch_head", "")
         if getattr(task, "repo", "") == repo and sha and sha not in candidates:
@@ -2833,6 +2832,19 @@ def recorded_change_base(state, repo: str, path: str) -> str:
             if all(_ancestor_of(path, sha, other) for other in candidates if other != sha):
                 return sha
     return candidates[0] if candidates else ""
+
+
+def change_commits(path: str, base: str, head: str):
+    """The non-merge commits on the first-parent line from `base` to `head`: what the change itself
+    committed (a worker that only pulled the integration branch committed none). None when git cannot say."""
+    try:
+        proc = subprocess.run(["git", "-C", path, "rev-list", "--no-merges", "--first-parent",
+                               "%s..%s" % (base, head), "--"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [line for line in proc.stdout.splitlines() if line.strip()]
 
 
 def delivery_status(root: str, change: str, client=None, driver_alive=None) -> int:
@@ -2879,6 +2891,11 @@ def delivery_status(root: str, change: str, client=None, driver_alive=None) -> i
         if change_base and _ready.base_commit(here, head) == _ready.base_commit(here, change_base):
             lines.append((repo, repo_floor, "the recorded head %s is the change's base: no commit of the "
                                             "change to prove integrated" % head[:12]))
+            continue
+        if change_base and change_commits(here, change_base, head) == []:
+            lines.append((repo, repo_floor, "no commit of the change between its base %s and the recorded head "
+                                            "%s (only merges on its first-parent line): nothing to prove "
+                                            "integrated" % (change_base[:12], head[:12])))
             continue
         base = state.integration_bases.get(repo, "") if approved else ""
         found, detail = _delivery.repo_delivery(here, head, base, change, repo_floor)
