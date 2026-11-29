@@ -55,9 +55,18 @@ class IntegrationReadyTest(unittest.TestCase):
 
     def test_rejected_enqueue_is_resumable_without_reporting_success(self):
         messages = []
-        result = integration_ready.enqueue(self.root, self.command, "some-change", self.root, messages.append)
+        base = self.git("rev-parse", "HEAD")
+        result = integration_ready.enqueue(self.root, base, "some-change", self.root, messages.append)
         self.assertFalse(result)
         self.assertIn("integration handoff pending", messages[0])
+
+    def test_handoff_changed_during_review_is_not_run(self):
+        base = self.git("rev-parse", "HEAD")
+        self.assertEqual(integration_ready.resolve(self.root, base), self.command)
+        self.hook.write_text("touch unexpected-execution\n")
+        result = integration_ready.enqueue(self.root, base, "some-change", self.root, lambda message: None)
+        self.assertFalse(result)
+        self.assertFalse((self.root / "unexpected-execution").exists())
 
 
 if __name__ == "__main__":

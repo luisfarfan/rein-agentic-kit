@@ -842,6 +842,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     rounds = int(record.get("audit_rounds") or 0)
     risky = quick.needs_audit(changed, cfg)
     handoff = () if risky else _ready.resolve(workspace, record["base_sha"])
+    handoff_base = record["base_sha"] if handoff else ""
     if not risky and not handoff and record.get("integration_handoff"):
         say("integration handoff pending: the approved handoff is unavailable")
         return 126
@@ -939,7 +940,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
             return 126
     if approved:  # an APPROVED review that still matches the files: nothing to launch
         say("auditoría vigente: aprobada")
-        return 0 if _ready.enqueue(workspace, handoff, change, workspace, say) else 126
+        return 0 if _ready.enqueue(workspace, handoff_base, change, workspace, say) else 126
     if rounds >= AUDIT_MAX_ROUNDS:
         say("dos rondas de auditoría: decide tú. Último resultado:")
         for line in _last_blocking(workspace, record, change):
@@ -954,10 +955,10 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     except OrcaError:
         limits = quota.checked_limits({})  # unusable observations cannot authorize an audit
     try:
-        options = {"task_base": record["base_sha"]} if handoff else {}
+        options = {"task_base": handoff_base} if handoff_base else {}
         status = _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
                         brake_percent=cfg.brake_percent, **options)
-        if status == 0 and not _ready.enqueue(workspace, handoff, change, workspace, say):
+        if status == 0 and not _ready.enqueue(workspace, handoff_base, change, workspace, say):
             return 126
         return status
     except OrcaError as error:

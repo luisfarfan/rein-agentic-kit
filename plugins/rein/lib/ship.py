@@ -2395,12 +2395,8 @@ class _Driver:
                 base = bindings.get(repo)
                 if not base:
                     continue
-                command = _ready.resolve(path, base)
-                if not command:
-                    self.say("integration handoff pending for %s: the approved handoff is unavailable" % repo)
-                    return 126
                 review_root = self.state.audit_root or path
-                if not _ready.enqueue(path, command, self.change, review_root, self.say):
+                if not _ready.enqueue(path, base, self.change, review_root, self.say):
                     return 126
         return 0 if ok else 1
 

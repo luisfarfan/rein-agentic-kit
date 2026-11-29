@@ -83,10 +83,14 @@ def resolve(root, base):
         return ()
 
 
-def enqueue(root, command, change, review_root, say):
+def enqueue(root, base, change, review_root, say):
     """Report an accepted handoff separately from an integrated change."""
-    if not command:
+    if not base:
         return True
+    command = resolve(root, base)
+    if not command:
+        say("integration handoff pending: the approved handoff is unavailable")
+        return False
     try:
         result = subprocess.run([*command, "enqueue", change, review_root], cwd=root, timeout=120,
                                 capture_output=True, text=True)
