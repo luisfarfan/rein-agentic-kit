@@ -257,6 +257,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.riskyPaths` | `["**/auth/**", "**/payments/**", "**/migrations/**"]` | Globs that route the audit to Opus; in `rein quick done` they are what makes it run the full suite and an audit |
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
+| `gate.integrationReady` · `gate.integrationBranch` | unset · `develop` | Hand an independently approved change to the project's integration queue (see "Integration handoff") |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a `Type: verification` task whose Verification is one of them gets the full gate (see "Task gate scope") |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
@@ -398,6 +399,17 @@ of unknown provenance; queue timeouts, failures and admission errors never are (
 log keeps `cacheRefused`). Installed dependencies and external services are still
 outside what the key covers; a lockfile change is in the tree state. Reuse of
 admitted work by the runner itself (its evidence) is unchanged.
+
+**Integration handoff.** `gate.integrationReady` is a command prefix the project owns, e.g.
+`["sh", "scripts/integration-queue-hook.sh"]`. Rein uses it only as it is at the change's exact base,
+when that base is already on `origin/<gate.integrationBranch>` (default `develop`) and the config and
+every script it names are unchanged since: `<prefix> eligible <base>` (exit 0) lets the repo's full
+gate before the audit run the task tier from that base, the integration verifying the combined
+candidate; after an approved audit (ship) or `rein quick done`, `<prefix> enqueue <change> <review root>`
+queues it. When the handoff is unavailable, the driver says why (not configured, malformed, a script
+or the config changed since the base, the base not yet published, `eligible` refused with its output
+tail) and runs the full gate itself; in `finish`, every repo is handed off and reported, even after
+one that could not be.
 
 **`gate.affected`** maps a change to tests:
 

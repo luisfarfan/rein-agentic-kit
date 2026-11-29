@@ -1889,16 +1889,22 @@ class _Driver:
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
         wait_inputs = dict(((getattr(self.state, "repo_waits", None) or {}).get(repo) or {}).get("inputs") or {})
         options = {"tier": "full"}
+        handoff = ""
         if not recheck:
             base = _ready.base_commit(path, self.base_ref(repo))
             bindings = getattr(self.state, "integration_bases", {})
-            if _ready.resolve(path, base):
+            command, why = _ready.resolve(path, base)
+            if command:
                 options = {"tier": "task", "base": base}
+                handoff = "scoped by gate.integrationReady at %s: the full gate is the integration's" % base[:12]
                 bindings[repo] = base
                 self.save()
-            elif repo in bindings:
-                del bindings[repo]
-                self.save()
+            else:
+                handoff = "integration handoff unavailable (%s): the full gate runs here" % why
+                if repo in bindings:
+                    del bindings[repo]
+                    self.save()
+            self.say("%s: %s" % (repo, handoff))
 
         def job(cancel=None):
             if not path:
@@ -1928,6 +1934,8 @@ class _Driver:
                     entry["error"] = (out or "")[-300:]
                 if revalidated:
                     entry["waitInputs"] = revalidated
+                if handoff:
+                    entry["handoff"] = handoff
                 if waiting:
                     entry["admission"] = _execution.queue_detail(summary["slots"])
                 _gate_log.append(log, entry)
@@ -2674,13 +2682,19 @@ class _Driver:
         self.token_report(delta)
         if ok:
             bindings = getattr(self.state, "integration_bases", {})
+            pending = []
             for repo, path in self.state.worktree_paths.items():
                 base = bindings.get(repo)
                 if not base:
                     continue
                 review_root = self.state.audit_root or path
-                if not _ready.enqueue(path, base, self.change, review_root, self.say):
-                    return 126
+                # Every repo is handed off and reported, even after one that could not be.
+                if not _ready.enqueue(path, base, self.change, review_root,
+                                      lambda text, repo=repo: self.say("%s: %s" % (repo, text))):
+                    pending.append(repo)
+            if pending:
+                self.say("integration handoff pending for %s; the rest were handed off" % ", ".join(pending))
+                return 126
         return 0 if ok else 1
 
     def token_report(self, delta=None):

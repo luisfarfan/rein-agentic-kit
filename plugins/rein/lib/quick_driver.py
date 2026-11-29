@@ -868,10 +868,13 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     change = "quick-" + os.path.basename(workspace)
     rounds = int(record.get("audit_rounds") or 0)
     risky = quick.needs_audit(changed, cfg)
-    handoff = () if risky else _ready.resolve(workspace, record["base_sha"])
+    handoff, handoff_why = ((), "a risky change is audited and gated here") if risky else \
+        _ready.resolve(workspace, record["base_sha"])
     handoff_base = record["base_sha"] if handoff else ""
+    if not risky and not handoff:
+        say("integration handoff unavailable (%s)" % handoff_why)
     if not risky and not handoff and record.get("integration_handoff"):
-        say("integration handoff pending: the approved handoff is unavailable")
+        say("integration handoff pending: the approved handoff is unavailable (%s)" % handoff_why)
         return 126
     needs_review = risky or bool(handoff)
     approved = needs_review and _approval_stands(workspace, change, changed, cfg, require_all=bool(handoff))
