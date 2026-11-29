@@ -170,7 +170,9 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # pass (2-30 min); before it ever passed, --timeout or ship.gateTimeoutSeconds.
                  # --tier task --base <ref>: lint, typecheck and only the tests the change since
                  # <ref> reaches (see gate.affected); --tier full: every gate slot plus
-                 # testIntegration. Both are command gates (no browser-render demand).
+                 # testIntegration. Both are command gates (no browser-render demand), unless
+                 # --keep-policy (a verification task's task tier) keeps it. --json also reports
+                 # `envDigest`, a digest binding the report to the gate env without its values.
                  # --require-review also demands a current APPROVED review episode (--change).
                  # rein gate [root] [--only slot,slot] [--timeout <seconds>] [--json] [--no-cache]
                  #           [--repo <name>] [--env-root <plan repo>] [--change <name>]
@@ -254,6 +256,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.riskyPaths` | `["**/auth/**", "**/payments/**", "**/migrations/**"]` | Globs that route the audit to Opus; in `rein quick done` they are what makes it run the full suite and an audit |
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
+| `gate.fullVerify` | unset | The repo's full verify command(s): a `Type: verification` task whose Verification is one of them gets the full gate (see "Task gate scope") |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate that is not answered from the cache (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
@@ -639,6 +642,14 @@ names a change that is another session's), `reject` ends the audit rejected. In 
 out is the one a worker's write has: revert it and run `rein quick done` again (the standing approval
 needs no new audit once the kept rejection is clear), or name it with `--accept-path` / `--accept-commit` (`--accept-outside` for the
 uncertain kind). The attempt is in the gate log either way.
+
+**Task gate scope.** A task's gate is the task tier (lint, typecheck, the tests its change reaches).
+A `Type: verification` task also gets its own backticked Verification run by the driver, and its task
+tier keeps the repo's render demand (`rein gate --keep-policy`). The full gate (every slot, `build` and
+`testIntegration` included) runs only when the task says `Gate: full`, or when its Verification is one
+of the repo's `gate.fullVerify` commands (a string or a list in the repo's `flow.config.json`, e.g.
+`["mise run verify"]`). Any other `Gate:` value runs the full gate too (never less) and `rein
+plan-check` reports it. `Type: manual` Verifications are never run by the driver.
 
 **Human review.** A task with `Human review: true` and no Verification is decided by you alone: no
 worker runs. With a Verification, its gate runs first and, when green, you `approve` or `reject`. The

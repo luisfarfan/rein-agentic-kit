@@ -47,7 +47,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
    ```
 
    Changing gate config or test setup (flow.config.json, runner files, conftest.py) needs
-   `Gate config: <path>`. Short header: `Out` and decision titles ride in every
+   `Gate config: <path>`. `Gate: full` runs every gate slot (build, e2e) for that task. Short header: `Out` and decision titles ride in every
    worker's prompt. Decisions only where a worker could reverse a choice unnoticed.
 5. **Critique the draft before it is shown or written.** UNCONDITIONAL: every invocation, never
    behind a flag, never only when the user asks for it.

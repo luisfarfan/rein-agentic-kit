@@ -29,6 +29,8 @@ class TaskState:
     verification: str
     type: str
     status: str = "pending"
+    # The plan's `Gate:` field ("full" runs every slot); "" = the gate its criterion needs.
+    gate: str = ""
     attempts: int = 0
     orca_task_id: str = ""
     dispatch_id: str = ""
@@ -248,6 +250,7 @@ def _task_state(task: dict, default_repo: str) -> TaskState:
         verification=task.get("verificationRaw") or task.get("verification") or "",
         type=task.get("type") or "",
         status="done" if task.get("checked") else "pending",
+        gate=str(task.get("gate") or ""),
     )
 
 
@@ -283,6 +286,7 @@ def reconcile(state: ShipState, plan: dict, default_repo: str) -> ShipState:
             existing.human_review = fresh.human_review
             existing.verification = fresh.verification
             existing.type = fresh.type
+            existing.gate = fresh.gate
     return state
 
 

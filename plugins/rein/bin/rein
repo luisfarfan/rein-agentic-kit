@@ -464,11 +464,12 @@ def cmd_gate(argv: list[str]) -> int:
 
     tools_raw = _opt(argv, "browser-tools")
     policy = dict(resolved.get("verifyPolicy") or {})
-    if "--unit-only" in argv or tier:
+    if ("--unit-only" in argv or tier) and "--keep-policy" not in argv:
         # A per-task gate asks "do the commands pass", not "was the UI
         # rendered": render evidence belongs to `Type: verification` tasks.
         # It also narrows the run to the unit slots: no `testIntegration`.
-        # The driver's tiers (task, full) are command gates too.
+        # The driver's tiers (task, full) are command gates too. --keep-policy
+        # (a verification task's task tier) keeps the render demand.
         policy["mode"] = "unit"
     if tools_raw:
         policy["tools"] = [t.strip() for t in tools_raw.split(",") if t.strip()]
@@ -477,7 +478,7 @@ def cmd_gate(argv: list[str]) -> int:
 
     decision = _gate.decide_gate(report, review=review, require_review=require_review,
                                  verify_policy=policy, serve=serve, render=render,
-                                 allow_empty=tier == "task")
+                                 allow_empty=tier == "task" and policy.get("mode") != "rendered")
     unprepared = next((r.get("error") for r in report["results"].values()
                        if str(r.get("error") or "").startswith("gate.prepare failed")), "")
     if unprepared and decision["decision"] == _gate.GATE_SETUP:

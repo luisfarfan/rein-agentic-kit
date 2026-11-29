@@ -545,6 +545,42 @@ def failure_detail(out: str) -> str:
     return _fit_blocks(blocks, _FAILURE_CAP)
 
 
+def _commands_in(value) -> list:
+    if isinstance(value, str):
+        value = [value]
+    return [" ".join(v.split()) for v in value or () if isinstance(v, str) and v.strip()] if isinstance(
+        value, (list, tuple)) else []
+
+
+def gate_scope(task, path: str, base: str) -> tuple:
+    """`(runner options, why)` for a task's gate, chosen from its criterion. An implementation task:
+    the task tier (lint, typecheck, the tests its change reaches) from `base`. A `Type: verification`
+    task: its own Verification (run by the driver) plus that task tier, with the repo's render
+    demand kept. The full gate (every slot, `testIntegration` included) only when the plan says
+    `Gate: full`, or the Verification is the repo's full verify (`gate.fullVerify`); an unrecognised
+    `Gate:` value runs the full gate too, never a smaller one."""
+    value = str(getattr(task, "gate", "") or "").strip().lower()
+    verification = task.type == "verification"
+    full_why = ""
+    if value == "full":
+        full_why = "Gate: full in the plan"
+    elif value:
+        full_why = "unrecognised `Gate: %s` in the plan: the full gate runs rather than a smaller one" % value
+    elif verification:
+        command, _ = task_verification_command(task.verification or "")
+        resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
+        declared = _commands_in(((resolved or {}).get("gate") or {}).get("fullVerify"))
+        if command and " ".join(command.split()) in declared:
+            full_why = "the Verification is the repo's full verify (gate.fullVerify)"
+    if full_why:
+        # A verification task keeps the default, render-aware full gate; any other one the full tier.
+        return ({} if verification else {"tier": "full"}), full_why
+    if verification:
+        return ({"tier": "task", "base": base, "keep_policy": True},
+                "verification task: its Verification plus the task tier, render demand kept")
+    return {"tier": "task", "base": base}, ""
+
+
 def wait_snapshot(path: str) -> dict:
     """What a capacity wait starts on: the worktree's HEAD and tree state (gate_cache.tree_state)."""
     return {"head": head_sha(path), "tree": _gate_cache.tree_state(path)}
@@ -601,7 +637,7 @@ def _gate_process(argv: list, timeout: float, cancel=None):
 
 def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
                         repo: str = "", env_root: str = "", tier: str = "", base: str = "",
-                        cancel=None) -> tuple:
+                        cancel=None, keep_policy: bool = False) -> tuple:
     """`rein gate <path> --json [--unit-only] --timeout <s>`, with this process's Python and this checkout's bin.
 
     `timeout` is the per-command budget `rein gate` gives each configured command;
@@ -620,6 +656,8 @@ def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
         argv += ["--tier", tier]
     if base:
         argv += ["--base", base]
+    if keep_policy:
+        argv.append("--keep-policy")
     outer = gate_outer_bound(path, unit_only, timeout, repo, tier) + 60
     try:
         proc = _gate_process(argv, outer, cancel)
@@ -637,8 +675,9 @@ def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
         return proc.returncode, stdout + (proc.stderr or "")
 
 
-# Task types whose Verification is a person or a browser looking, never a command the driver runs.
-UNRUN_VERIFICATION_TYPES = ("verification", "manual")
+# Task types whose Verification is a person looking, never a command the driver runs. A
+# `Type: verification` task's backticked Verification IS run: it is the criterion's own check.
+UNRUN_VERIFICATION_TYPES = ("manual",)
 
 # A Verification is usually prose for a person. The driver runs only a field that BEGINS with one
 # backticked command, and never one that reaches outside the worktree or the machine.
@@ -1843,7 +1882,7 @@ class _Driver:
         # A task's gate: lint, typecheck and the tests its change reaches (the full suite runs once
         # per repo before the audit). A verification-type task keeps the default, render-aware gate.
         affected_base, base_why = self.affected_base(task)
-        tier = {"tier": "task", "base": affected_base} if a.unit_only else {}
+        tier, scope_why = gate_scope(task, path, affected_base)
         runner, timeout, unit_only = self.gate_runner, self.cfg.gate_timeout_seconds, a.unit_only
         root, say, warn = getattr(self, "root", ""), self.say, self.ring
         # The guard: what the change since the task's base must not do. Gate config only where this
@@ -1880,6 +1919,8 @@ class _Driver:
             entry.setdefault("tier", tier.get("tier") or "default")
             if tier.get("base"):
                 entry["base"], entry["baseReason"] = tier["base"], base_why
+            if scope_why:
+                entry["scope"] = scope_why
             if revalidated:
                 entry["waitInputs"] = revalidated
             waiting = code == 126 and _execution.admission_waiting(entry["slots"])
