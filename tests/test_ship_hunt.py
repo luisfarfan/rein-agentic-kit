@@ -427,12 +427,34 @@ class TaskVerificationRuns(ShipCase):
         self.assertIn("assert total() == 6.3", t001[1]["spec"])
         self.assertIn("task verification", t001[1]["spec"])
 
-    def test_a_verification_type_task_is_not_run_by_the_driver(self):
+    def test_a_verification_type_task_runs_its_own_check_on_the_task_tier(self):
+        self.write_plan("""# Change: demo
+
+- [ ] T001 Check the endpoint end to end
+  - Repo: proxima-api
+  - Type: verification
+  - Verification: `pnpm test:e2e -- health`
+""")
+        seen = []
+
+        def gate(path, unit_only, timeout=None, **kw):
+            seen.append((unit_only, kw.get("tier"), kw.get("keep_policy")))
+            return 0, "ok"
+        fake = FakeOrca(self.root)
+        fake.on_audit = self.approve_audit()
+        self.run_ship(fake, gate)
+        self.assertEqual([c for c, _ in self.verifications], ["pnpm test:e2e -- health"])
+        # Its task gate is the task tier with the render demand kept, never the whole build/e2e tier;
+        # the repo's full gate before the audit is unchanged.
+        self.assertEqual(seen[0], (False, "task", True))
+        self.assertIn((True, "full", None), seen)
+
+    def test_a_manual_task_is_not_run_by_the_driver(self):
         self.write_plan("""# Change: demo
 
 - [ ] T001 Look at the page
   - Repo: proxima-api
-  - Type: verification
+  - Type: manual
   - Verification: `open the page in a browser`
 """)
         fake = FakeOrca(self.root)
@@ -445,6 +467,8 @@ class TaskVerificationRuns(ShipCase):
         # tests) follows, and the full suite runs once per repo before the audit.
         self.assertIn("gate", ship.WORKER_PREAMBLE)
         self.assertIn("Verification command exactly as given", ship.WORKER_PREAMBLE)
+        # The driver's run is the acceptance Verification: the worker is told not to duplicate a full one.
+        self.assertIn("The driver runs the task's Verification command itself", ship.WORKER_PREAMBLE)
         self.assertIn("the tests affected", ship.WORKER_PREAMBLE)
         self.assertIn("lint, typecheck and the affected tests", ship.WORKER_PREAMBLE)
 

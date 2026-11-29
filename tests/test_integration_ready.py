@@ -39,19 +39,25 @@ class IntegrationReadyTest(unittest.TestCase):
         self.git("add", ".")
         self.git("-c", "user.name=Tester", "-c", "user.email=tester@example.com",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "Local base")
-        self.assertEqual(integration_ready.resolve(self.root, "HEAD"), ())
+        command, why = integration_ready.resolve(self.root, "HEAD")
+        self.assertEqual(command, ())
+        self.assertIn("is not yet in origin/develop", why)
 
     def test_only_the_exact_base_hook_can_choose_scoped_gates(self):
         resolve = integration_ready.resolve
         base = self.git("rev-parse", "HEAD")
-        self.assertEqual(resolve(self.root, "HEAD"), self.command)
+        self.assertEqual(resolve(self.root, "HEAD"), (self.command, ""))
         self.assertEqual(integration_ready.base_commit(self.root, "HEAD"), base)
         original = self.hook.read_text()
         self.hook.write_text("exit 0\n")
-        self.assertEqual(resolve(self.root, base), ())
+        command, why = resolve(self.root, base)
+        self.assertEqual(command, ())
+        self.assertIn("the handoff script scripts/queue.sh differs from the base", why)
         self.hook.write_text(original)
         self.config.write_text("{}")
-        self.assertEqual(resolve(self.root, base), ())
+        command, why = resolve(self.root, base)
+        self.assertEqual(command, ())
+        self.assertIn("flow.config.json is missing, or differs from the base", why)
 
     def test_rejected_enqueue_is_resumable_without_reporting_success(self):
         messages = []
@@ -62,11 +68,86 @@ class IntegrationReadyTest(unittest.TestCase):
 
     def test_handoff_changed_during_review_is_not_run(self):
         base = self.git("rev-parse", "HEAD")
-        self.assertEqual(integration_ready.resolve(self.root, base), self.command)
+        self.assertEqual(integration_ready.resolve(self.root, base), (self.command, ""))
         self.hook.write_text("touch unexpected-execution\n")
         result = integration_ready.enqueue(self.root, base, "some-change", self.root, lambda message: None)
         self.assertFalse(result)
         self.assertFalse((self.root / "unexpected-execution").exists())
+
+
+    def commit(self, message):
+        self.git("add", ".")
+        self.git("-c", "user.name=Tester", "-c", "user.email=tester@example.com",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", message)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
+        return self.git("rev-parse", "HEAD")
+
+    def test_every_unavailable_handoff_says_why(self):
+        resolve = integration_ready.resolve
+        self.assertIn("no worktree or base", resolve("", "HEAD")[1])
+        self.assertIn("is not a commit here", resolve(self.root, "no-such-ref")[1])
+        self.config.write_text(json.dumps({"gate": {}}))
+        self.assertEqual(resolve(self.root, self.commit("no handoff")), ((), "gate.integrationReady is not configured"))
+        self.config.write_text(json.dumps({"gate": {"integrationReady": "sh scripts/queue.sh"}}))
+        self.assertIn("malformed", resolve(self.root, self.commit("a string"))[1])
+        self.config.write_text(json.dumps({"gate": {"integrationReady": ["true"]}}))
+        self.assertIn("names no repo script", resolve(self.root, self.commit("no script"))[1])
+        self.config.write_text("{not json")
+        self.assertIn("does not parse", resolve(self.root, self.commit("broken"))[1])
+
+    def test_a_refused_eligible_check_keeps_its_output(self):
+        self.hook.write_text('case "$1" in eligible) echo "develop is held: run 42 red" >&2; exit 3 ;; esac\n')
+        command, why = integration_ready.resolve(self.root, self.commit("held"))
+        self.assertEqual(command, ())
+        self.assertIn("exited 3", why)
+        self.assertIn("develop is held: run 42 red", why)
+
+    def test_the_integration_branch_is_configurable(self):
+        self.config.write_text(json.dumps({"gate": {"integrationReady": list(self.command),
+                                                    "integrationBranch": "main"}}))
+        base = self.commit("on develop only")
+        command, why = integration_ready.resolve(self.root, base)
+        self.assertEqual(command, ())
+        self.assertIn("is not yet in origin/main", why)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.assertEqual(integration_ready.resolve(self.root, base), (self.command, ""))
+
+    def test_enqueue_names_why_the_handoff_is_unavailable(self):
+        messages = []
+        self.hook.write_text("exit 0\n")
+        self.assertFalse(integration_ready.enqueue(self.root, self.git("rev-parse", "HEAD"), "c", self.root,
+                                                   messages.append))
+        self.assertIn("differs from the base", messages[0])
+
+
+class FinishReportsEveryRepo(unittest.TestCase):
+    def test_one_failed_handoff_does_not_skip_the_others(self):
+        import ship
+        import ship_state as ss
+        from unittest import mock
+        drv = ship._Driver.__new__(ship._Driver)
+        drv.state = ss.ShipState(change="c", plan_path="", phase="done", audit_result="approved",
+                                 worktree_paths={"api": "/wt/api", "admin": "/wt/admin"},
+                                 integration_bases={"api": "a" * 40, "admin": "b" * 40})
+        drv.change, drv.dry_run, drv.said = "c", True, []
+        drv.say = drv.ring = drv.said.append
+        for name in ("restore_launch_profiles", "release_leases"):
+            setattr(drv, name, lambda: None)
+        drv.limits = lambda: {}
+        drv.token_report = lambda delta=None: None
+        drv.client = mock.Mock()
+        calls = []
+
+        def enqueue(path, base, change, review_root, say):
+            calls.append(path)
+            say("pending: queue refused" if path == "/wt/api" else "queued")
+            return path != "/wt/api"
+        with mock.patch.object(ship._ready, "enqueue", enqueue):
+            self.assertEqual(drv.finish(), 126)
+        self.assertEqual(calls, ["/wt/api", "/wt/admin"])
+        self.assertIn("api: pending: queue refused", drv.said)
+        self.assertIn("admin: queued", drv.said)
+        self.assertTrue(any("integration handoff pending for api" in line for line in drv.said))
 
 
 if __name__ == "__main__":

@@ -76,6 +76,8 @@ FIELDS = {
     # Gate configuration (flow.config.json, a runner's file) this task may change: Rein's guard
     # refuses any other change to it. An explicit, scoped declaration -- a mention is not one.
     "gateConfig": ("gate config", "gateconfig"),
+    # `Gate: full`: the task's gate runs every slot (build, testIntegration) instead of its task tier.
+    "gate": ("gate",),
 }
 _LOOKUP = {spelling: canon for canon, spellings in FIELDS.items() for spelling in spellings}
 

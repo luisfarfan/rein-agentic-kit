@@ -68,6 +68,11 @@ Subcommands:
                       its .rein/ state on reboot: ship refuses it unless --allow-temp-root;
                       quick and plan-check warn.
                       --detach opens a new Orca tab that runs the loop, then returns
+                      --stop-wait [--task <id> | --repo <name>]: stop the automatic
+                      capacity waits of a running driver; each becomes an admission gate
+                      --status: where the change is (implemented, reviewed, queued,
+                      verifying, integrated, published), per repo; never "integrated"
+                      without the queue's word or the commits in the integration branch
                       exit 0 shipped and approved / 1 failed tasks or rejected audit /
                       2 usage / 126 preflight or environment. Never pushes or merges
   rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
@@ -433,6 +438,7 @@ def cmd_gate(argv: list[str]) -> int:
                                  cache="--no-cache" not in argv, history_repo=history_repo,
                                  skipped=planned["skipped"], prepare=prepare, resolved=resolved)
     report["env"] = sorted(env)  # names only: the values are the repo's business
+    report["envDigest"] = _gate_cache.env_digest(env)  # binds the report to them without writing them
     report["tier"] = tier or "default"
     if planned["affected"] is not None:
         info = planned["affected"]
@@ -461,11 +467,12 @@ def cmd_gate(argv: list[str]) -> int:
 
     tools_raw = _opt(argv, "browser-tools")
     policy = dict(resolved.get("verifyPolicy") or {})
-    if "--unit-only" in argv or tier:
+    if ("--unit-only" in argv or tier) and "--keep-policy" not in argv:
         # A per-task gate asks "do the commands pass", not "was the UI
         # rendered": render evidence belongs to `Type: verification` tasks.
         # It also narrows the run to the unit slots: no `testIntegration`.
-        # The driver's tiers (task, full) are command gates too.
+        # The driver's tiers (task, full) are command gates too. --keep-policy
+        # (a verification task's task tier) keeps the render demand.
         policy["mode"] = "unit"
     if tools_raw:
         policy["tools"] = [t.strip() for t in tools_raw.split(",") if t.strip()]
@@ -474,7 +481,7 @@ def cmd_gate(argv: list[str]) -> int:
 
     decision = _gate.decide_gate(report, review=review, require_review=require_review,
                                  verify_policy=policy, serve=serve, render=render,
-                                 allow_empty=tier == "task")
+                                 allow_empty=tier == "task" and "--keep-policy" not in argv)
     unprepared = next((r.get("error") for r in report["results"].values()
                        if str(r.get("error") or "").startswith("gate.prepare failed")), "")
     if unprepared and decision["decision"] == _gate.GATE_SETUP:
@@ -1100,7 +1107,18 @@ def cmd_ship(argv: list[str]) -> int:
     Put the change name first: `_positional` treats the word after a bare flag
     as that flag's value, so `--dry-run <change>` is filtered out below.
     """
-    change = _positional([a for a in argv if a not in ("--dry-run", "--detach", "--allow-temp-root")])
+    change = _positional([a for a in argv if a not in ("--dry-run", "--detach", "--allow-temp-root", "--stop-wait",
+                                                       "--status")])
+    if "--status" in argv:
+        if not change:
+            print("usage: rein ship <change> --status [--root <plan repo>]")
+            return 2
+        return _ship.delivery_status(_opt(argv, "root", "."), change, _ship.OrcaClient())
+    if "--stop-wait" in argv:
+        if not change or _flag_missing_value(argv, ("--task", "--repo")) or (_opt(argv, "task") and _opt(argv, "repo")):
+            print("usage: rein ship <change> --stop-wait [--task <id> | --repo <name>] [--root <plan repo>]")
+            return 2
+        return _ship.stop_wait(_opt(argv, "root", "."), change, task=_opt(argv, "task"), repo=_opt(argv, "repo"))
     agent, model = _opt(argv, "agent"), _opt(argv, "model")
     detach = "--detach" in argv
     usage = ("usage: rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] "

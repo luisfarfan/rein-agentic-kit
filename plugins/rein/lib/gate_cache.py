@@ -14,6 +14,17 @@ or a review must not invalidate a gate.
 Only passes are stored. A failure, a timeout or a setup problem is a fact about
 one moment (a contended database, a missing tool) and must be seen again.
 
+In a repo with `gate.execution` the cache is off unless the repo opts in with
+`gate.execution.cache: true`. Then the key also holds what the tree cannot attest: the
+execution engine a slot runs under (runner argv, its executable and the scripts it
+names, profile, queue budget), the tools the command starts (their path, size and
+mtime on the gate env's PATH) and the declared `gate.cacheInputs`: `files` (globs of
+git-ignored inputs, hashed) and `versions` (commands whose output is hashed). A governed
+pass is stored only when the engine's report says it completed (`passed`, exit 0) and it
+is not a reuse of unknown provenance. Still NOT attested: ignored inputs nobody declared,
+the toolchain behind a wrapper (`mise run`, `pnpm`) unless a `versions` command shows it,
+modules the runner script imports, and the state of external services (databases, APIs).
+
 Stored outside the repo (`$REIN_CACHE_DIR`, else `$XDG_CACHE_HOME/rein`, else
 `~/.cache/rein`): the gate never writes under the root it checks. A directory
 git cannot read has no state, so nothing is cached for it.
@@ -27,6 +38,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -89,6 +103,146 @@ def tree_state(root: str) -> str:
         except OSError:
             h.update(b"<unreadable>")
     return h.hexdigest()
+
+
+_SEGMENT = re.compile(r"&&|\|\||[;|&()]")
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_WRAPPERS = {"env", "exec", "command", "time", "nice", "nohup", "cd", "then", "do", "if", "!"}
+
+
+def _file_identity(path: str, content: bool = False) -> str:
+    """`realpath:size:mtime_ns`, or the content hash with `content` (a script the engine runs)."""
+    try:
+        real = os.path.realpath(path)
+        if content:
+            with open(real, "rb") as fh:
+                return "%s:sha256=%s" % (real, hashlib.sha256(fh.read()).hexdigest())
+        info = os.stat(real)
+        return "%s:%d:%d" % (real, info.st_size, info.st_mtime_ns)
+    except OSError:
+        return "%s:<missing>" % path
+
+
+def tool_fingerprint(command: str, env: dict = None, root: str = "", scripts: bool = False) -> str:
+    """What a shell command runs, beyond the tree: the executable each of its segments starts with
+    (resolved on the gate env's PATH, else relative to `root`), by path, size and mtime -- an upgraded
+    or swapped tool changes it. With `scripts`, also every existing file it names, by content (the
+    engine's own scripts, which may live outside the repo)."""
+    path = (env or {}).get("PATH") or os.environ.get("PATH", "")
+    found = []
+
+    def at(word):
+        return word if os.path.isabs(word) or not root else os.path.join(root, word)
+
+    for segment in _SEGMENT.split(command or ""):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            words = segment.split()
+        words = [w for w in words if not _ASSIGNMENT.match(w)]
+        while words and words[0] in _WRAPPERS:
+            words = words[1:]
+        if not words:
+            continue
+        head = words[0]
+        resolved = at(head) if os.sep in head else shutil.which(head, path=path)
+        found.append("%s=%s" % (head, _file_identity(resolved) if resolved else "<not found>"))
+        if scripts:
+            for word in words[1:]:
+                if os.sep in word and os.path.isfile(at(word)):
+                    found.append("%s=%s" % (word, _file_identity(at(word), content=True)))
+    return "\n".join(found)
+
+
+def engine_identity(admitted, root: str = "", env: dict = None) -> str:
+    """The execution engine a governed slot runs under: its runner argv (its executable by path and
+    mtime, the scripts it names by content), profile and queue budget. "" for an ungoverned slot."""
+    if admitted is None:
+        return ""
+    runner = " ".join(shlex.quote(w) for w in admitted.runner) if admitted.runner else "<command-owned report>"
+    parts = ["profile=%s" % admitted.profile, "queue=%g" % admitted.queue_seconds, "runner=%s" % runner]
+    if admitted.runner:
+        parts.append(tool_fingerprint(runner, env, root, scripts=True))
+    return "\n".join(parts)
+
+
+CACHE_INPUT_FILE_CAP = 1 << 20  # declared input files larger than this are keyed by size and mtime
+VERSION_TIMEOUT = 30
+
+
+def _cache_inputs(resolved) -> dict:
+    declared = ((resolved or {}).get("gate") or {}).get("cacheInputs")
+    return declared if isinstance(declared, dict) else {}
+
+
+def declared_inputs_fingerprint(resolved, root: str):
+    """A digest of `gate.cacheInputs.files` (repo-relative globs, the git-ignored inputs a check
+    reads: `.env.test`, `node_modules/.modules.yaml`, generated code): every matching file's path,
+    size, mtime and, up to 1 MiB, content. "" when none is declared; None when a glob is invalid."""
+    globs = _cache_inputs(resolved).get("files") or []
+    if not isinstance(globs, list) or not all(isinstance(g, str) and g and not os.path.isabs(g)
+                                              and ".." not in g.split("/") for g in globs):
+        return None
+    if not globs:
+        return ""
+    import glob as _glob
+    h = hashlib.sha256()
+    for pattern in sorted(globs):
+        h.update(b"glob:" + pattern.encode("utf-8") + b"\0")
+        for path in sorted(_glob.glob(os.path.join(root, pattern), recursive=True)):
+            if not os.path.isfile(path):
+                continue
+            rel = os.path.relpath(path, root)
+            try:
+                info = os.stat(path)
+                h.update(("%s:%d:%d\0" % (rel, info.st_size, info.st_mtime_ns)).encode("utf-8"))
+                if info.st_size <= CACHE_INPUT_FILE_CAP:
+                    with open(path, "rb") as fh:
+                        h.update(hashlib.sha256(fh.read()).digest())
+            except OSError:
+                h.update(("%s:<unreadable>\0" % rel).encode("utf-8"))
+    return h.hexdigest()
+
+
+def version_fingerprint(resolved, root: str, env: dict = None):
+    """A digest of what `gate.cacheInputs.versions` (commands such as `node --version`, `mise ls
+    --current`) print, run in `root` with the gate env: the toolchain behind wrappers that the
+    command's own executable does not show. "" when none is declared; None when one fails."""
+    commands = _cache_inputs(resolved).get("versions") or []
+    if not isinstance(commands, list) or not all(isinstance(c, str) and c.strip() for c in commands):
+        return None
+    if not commands:
+        return ""
+    h = hashlib.sha256()
+    for command in commands:
+        try:
+            proc = subprocess.run(command, shell=True, cwd=root, capture_output=True, timeout=VERSION_TIMEOUT,
+                                  env={**os.environ, **(env or {})})
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode != 0:
+            return None
+        h.update(command.encode("utf-8") + b"\0" + proc.stdout + b"\0")
+    return h.hexdigest()
+
+
+def storable_execution_pass(entry: dict) -> str:
+    """"" when a governed slot's pass may be stored, else why not: only a run the engine reports
+    completed (`passed`, exit 0), and never a reuse whose provenance the report does not give."""
+    if (entry or {}).get("outcome") != "ok":
+        return "not a pass"
+    if entry.get("executionState") != "passed" or entry.get("exitCode") != 0:
+        return "the execution report does not say passed with exit 0"
+    if entry.get("reusedEvidence") and not entry.get("evidenceKey"):
+        return "a reuse of unknown provenance"
+    return ""
+
+
+def env_digest(env: dict) -> str:
+    """A digest of a gate environment (names and values), so a report can be bound to it without
+    writing the values anywhere."""
+    canonical = json.dumps(sorted((str(k), str(v)) for k, v in (env or {}).items()), separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def key(root: str, state: str, slot: str, command: str, env: dict) -> str:

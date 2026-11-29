@@ -823,6 +823,16 @@ def _beyond_tidying(calls):
 
 
 class DoneGateTests(DoneCase):
+    def test_a_green_change_without_review_is_implemented_not_integrated(self):
+        self.make_repo()
+        self.write("src/foo.ts", "v2\n")
+        code, _, _ = self.done()
+        self.assertEqual(code, 0)
+        self.assertIn("delivery: implemented (not integrated yet)", self.text())
+        self.assertIn("integration handoff unavailable (gate.integrationReady is not configured)", self.text())
+        with open(os.path.join(self.ws, ".rein", "quick.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["delivery"], "implemented")
+
     def test_no_record_is_usage(self):
         self.make_repo(record=False)
         code, run, _ = self.done()

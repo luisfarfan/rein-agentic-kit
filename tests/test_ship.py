@@ -28,6 +28,9 @@ from orca_client import OrcaClient  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "orca")
 ENV = {"ORCA_TERMINAL_HANDLE": "term_coordinator"}
+# Every driver these tests start records its live workers in a host-wide registry (worker_leases):
+# never the owner's real one, which live ship runs on this machine also use.
+os.environ.setdefault("REIN_STATE_DIR", tempfile.mkdtemp(prefix="rein-test-state-"))
 
 PLAN = """# Change: demo
 
@@ -1939,7 +1942,7 @@ class TestSpecs(unittest.TestCase):
 
     def test_task_spec_tells_the_worker_to_commit_but_never_push(self):
         spec = ship.build_task_spec(self.task(), self.PLAN)
-        self.assertIn("Commit your work on this worktree's branch when the verification passes. Never push.", spec)
+        self.assertIn("Commit your work on this worktree's branch when your checks pass. Never push.", spec)
 
 
 class TestCli(unittest.TestCase):

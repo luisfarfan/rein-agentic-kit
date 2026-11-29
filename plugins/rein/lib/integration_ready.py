@@ -1,10 +1,22 @@
-"""Optional project-owned handoff from independent approval to integration."""
+"""Optional project-owned handoff from independent approval to integration.
+
+`gate.integrationReady` in the repo's flow.config.json is a command prefix the project owns
+(`<prefix> eligible <base>`, `<prefix> enqueue <change> <review_root>`, `<prefix> status <change>`).
+It is used only as it is at an exact base already published on the integration branch
+(`gate.integrationBranch`, default `develop`): config and scripts unchanged since that base. Every
+way it is unavailable comes back with its reason, so no caller falls back in silence.
+"""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
-INTEGRATION_BRANCH = "refs/heads/develop"
+DEFAULT_BRANCH = "develop"
+INTEGRATION_BRANCH = "refs/heads/" + DEFAULT_BRANCH  # the default; see integration_branch()
+STATUS_UNSUPPORTED = 78
+STATUS_STATES = ("waiting", "held", "verifying", "integrated", "failed", "stalled", "unknown")
+TAIL = 300
 
 
 def base_commit(root, ref):
@@ -19,18 +31,42 @@ def base_commit(root, ref):
         return ""
 
 
-def integrated(root, base):
+def _branch_ref(branch):
+    branch = str(branch or DEFAULT_BRANCH).strip()
+    return branch if branch.startswith("refs/heads/") else "refs/heads/" + branch
+
+
+def integration_branch(config):
+    """`gate.integrationBranch` of a parsed flow.config (a branch name), else `develop`."""
+    value = ((config or {}).get("gate") or {}).get("integrationBranch") if isinstance(config, dict) else None
+    if isinstance(value, str) and value.strip() and "\0" not in value and ".." not in value:
+        return value.strip()
+    return DEFAULT_BRANCH
+
+
+def remote_tip(root, branch=DEFAULT_BRANCH):
+    """The integration branch's tip on origin as git ls-remote says, or ""."""
+    ref = _branch_ref(branch)
     tip = subprocess.check_output(
-        ["git", "--no-replace-objects", "ls-remote", "--refs", "origin", INTEGRATION_BRANCH],
+        ["git", "--no-replace-objects", "ls-remote", "--refs", "origin", ref],
         cwd=root, stderr=subprocess.DEVNULL, timeout=10, text=True,
     ).split()
-    if len(tip) != 2 or tip[1] != INTEGRATION_BRANCH or base_commit(root, tip[0]) != tip[0]:
-        return False
+    if len(tip) != 2 or tip[1] != ref or base_commit(root, tip[0]) != tip[0]:
+        return ""
+    return tip[0]
+
+
+def is_ancestor(root, commit, tip):
     result = subprocess.run(
-        ["git", "--no-replace-objects", "merge-base", "--is-ancestor", base, tip[0]],
+        ["git", "--no-replace-objects", "merge-base", "--is-ancestor", commit, tip],
         cwd=root, stderr=subprocess.DEVNULL, timeout=10,
     )
     return result.returncode == 0
+
+
+def integrated(root, base, branch=DEFAULT_BRANCH):
+    tip = remote_tip(root, branch)
+    return bool(tip) and is_ancestor(root, base, tip)
 
 
 def unchanged_file(root, base, name):
@@ -54,42 +90,124 @@ def unchanged_file(root, base, name):
     return upstream if path.read_bytes() == upstream else None
 
 
-def resolve(root, base):
-    """Use an already integrated handoff command and let its policy choose scope."""
+def _tail(text):
+    text = " ".join(str(text or "").split())
+    return text[-TAIL:]
+
+
+def _handoff(root, base):
+    """`(command, branch, base sha, reason)`: the integrationReady prefix as it is at `base`, without
+    running anything of it; command () with the reason when it cannot be used."""
     if not root or not base:
-        return ()
+        return (), "", "", "no worktree or base is known"
+    sha = base_commit(root, base)
+    if not sha:
+        return (), "", "", "the base %s is not a commit here" % base
+    root = Path(root).resolve()
+    config = unchanged_file(root, sha, "flow.config.json")
+    if config is None:
+        return (), "", sha, ("flow.config.json is missing, or differs from the base %s" % sha[:12])
     try:
-        base = base_commit(root, base)
-        if not base:
-            return ()
+        parsed = json.loads(config)
+    except ValueError as exc:
+        return (), "", sha, "flow.config.json at the base does not parse: %s" % exc
+    command = (parsed.get("gate") or {}).get("integrationReady") if isinstance(parsed, dict) else None
+    branch = integration_branch(parsed)
+    if command is None:
+        return (), branch, sha, "gate.integrationReady is not configured"
+    if not isinstance(command, list) or not command or any(
+        not isinstance(word, str) or not word or "\0" in word for word in command
+    ):
+        return (), branch, sha, "gate.integrationReady is malformed (a non-empty list of words is required)"
+    scripts = [word for word in command if "/" in word]
+    if not scripts:
+        return (), branch, sha, "gate.integrationReady names no repo script to verify against the base"
+    changed = [word for word in scripts if unchanged_file(root, sha, word) is None]
+    if changed:
+        return (), branch, sha, "the handoff script %s differs from the base %s" % (", ".join(changed), sha[:12])
+    return tuple(command), branch, sha, ""
+
+
+def resolve(root, base):
+    """`(command, reason)`: the already integrated handoff command, whose policy chooses scope, and
+    "" -- or `((), why it is unavailable)`. The `eligible` check's output tail is in the reason."""
+    try:
+        command, branch, sha, why = _handoff(root, base)
+        if not command:
+            return (), why
         root = Path(root).resolve()
-        config = unchanged_file(root, base, "flow.config.json")
-        if config is None:
-            return ()
-        command = (json.loads(config).get("gate") or {}).get("integrationReady")
-        if not isinstance(command, list) or not command or any(
-            not isinstance(word, str) or not word or "\0" in word for word in command
-        ):
-            return ()
-        scripts = [word for word in command if "/" in word]
-        if not scripts or any(unchanged_file(root, base, word) is None for word in scripts):
-            return ()
-        if not integrated(root, base):
-            return ()
-        check = subprocess.run([*command, "eligible", base], cwd=root, timeout=30,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return tuple(command) if check.returncode == 0 else ()
-    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
-        return ()
+        if not integrated(root, sha, branch):
+            return (), "the base %s is not yet in origin/%s" % (sha[:12], branch)
+        check = subprocess.run([*command, "eligible", sha], cwd=root, timeout=30,
+                               capture_output=True, text=True)
+        if check.returncode:
+            detail = _tail(check.stderr or check.stdout)
+            return (), "`eligible %s` exited %d%s" % (sha[:12], check.returncode, ": " + detail if detail else "")
+        return tuple(command), ""
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
+        return (), "the handoff check failed: %s: %s" % (type(error).__name__, _tail(error))
+
+
+def status(root, base, change):
+    """`(payload, branch, reason)`: what `<prefix> status <change>` says of a handed-off change (one
+    JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
+    `(None, branch, why not)`; exit 78 is "unsupported", for the caller's fallback. `branch` is the
+    integration branch the base's config names, "" when it could not be read."""
+    try:
+        command, branch, _sha, why = _handoff(root, base)
+        if not command:
+            return None, branch, why
+        result = subprocess.run([*command, "status", change], cwd=Path(root).resolve(), timeout=30,
+                                capture_output=True, text=True)
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
+        return None, "", "the status check failed: %s: %s" % (type(error).__name__, _tail(error))
+    if result.returncode == STATUS_UNSUPPORTED:
+        return None, branch, "the queue does not support `status` (exit 78)"
+    if result.returncode:
+        detail = _tail(result.stderr or result.stdout)
+        return None, branch, "`status` exited %d%s" % (result.returncode, ": " + detail if detail else "")
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        return None, branch, "`status` printed no JSON object: %s" % _tail(result.stdout)
+    if not isinstance(payload, dict) or payload.get("state") not in STATUS_STATES + ("published",):
+        return None, branch, "`status` printed an unknown state: %s" % _tail(json.dumps(payload)[:300])
+    return payload, branch, ""
+
+
+def fetch(root, branch=DEFAULT_BRANCH):
+    """Bring origin/<branch> up to date for an ancestry proof; never prompts. "" or why it failed."""
+    try:
+        result = subprocess.run(["git", "fetch", "--quiet", "origin", "--", branch], cwd=root, timeout=60,
+                                capture_output=True, text=True, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError) as error:
+        return "git fetch failed: %s" % _tail(error)
+    return "" if result.returncode == 0 else "git fetch failed: %s" % _tail(result.stderr or result.stdout)
+
+
+def contains(root, head, branch=DEFAULT_BRANCH):
+    """`(True | False | None, why)`: whether the commit `head` is in origin/<branch> (None = unknown)."""
+    if not root or not head:
+        return None, "no checkout or commit to check"
+    try:
+        failed = fetch(root, branch)
+        tip = remote_tip(root, branch)
+        if not tip:
+            return None, "origin/%s is not known here%s" % (branch, " (%s)" % failed if failed else "")
+        if is_ancestor(root, head, tip):
+            return True, "%s is in origin/%s (%s)" % (head[:12], branch, tip[:12])
+        return False, "%s is not in origin/%s (%s)" % (head[:12], branch, tip[:12])
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return None, "the ancestry check failed: %s" % _tail(error)
 
 
 def enqueue(root, base, change, review_root, say):
     """Report an accepted handoff separately from an integrated change."""
     if not base:
         return True
-    command = resolve(root, base)
+    command, why = resolve(root, base)
     if not command:
-        say("integration handoff pending: the approved handoff is unavailable")
+        say(f"integration handoff pending: the approved handoff is unavailable ({why})")
         return False
     try:
         result = subprocess.run([*command, "enqueue", change, review_root], cwd=root, timeout=120,
@@ -101,5 +219,5 @@ def enqueue(root, base, change, review_root, say):
         detail = (result.stderr or result.stdout).strip()[-400:]
         say(f"integration handoff pending: {detail or result.returncode}")
         return False
-    say("approved change registered for candidate integration")
+    say("approved change queued for candidate integration (not integrated yet)")
     return True

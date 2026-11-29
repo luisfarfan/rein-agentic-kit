@@ -216,6 +216,8 @@ def _dependency_findings(tasks: list[dict]) -> list[dict]:
 # operator's call, and a gate that refuses a big plan would be this tool
 # deciding something that is not its to decide.
 TASK_COUNT_SOFT_MAX = 4
+# The values a task's `Gate:` field may take.
+GATE_VALUES = ("full",)
 
 
 def shape_findings(tasks: list) -> list[dict]:
@@ -239,6 +241,17 @@ def shape_findings(tasks: list) -> list[dict]:
                 f"splitting -- this is a time estimate, not a defect."
             ),
         })
+    for t in pending:
+        value = str(t.get("gate") or "").strip()
+        if value and value.lower() not in GATE_VALUES:
+            findings.append({
+                "taskId": t["id"],
+                "severity": "IMPORTANT",
+                "classId": "plan field",
+                "text": (f"{t['id']} has `Gate: {value}`, which is not one of {', '.join(GATE_VALUES)}. "
+                         f"Rein runs the full tier for it rather than guess a smaller one; write "
+                         f"`Gate: full`, or drop the field for the task tier."),
+            })
     supervised = [t["id"] for t in pending if t.get("humanReview")]
     buildable = [t["id"] for t in pending if not t.get("humanReview")]
     if supervised and buildable:

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import re
+import time as _time
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 
@@ -28,7 +29,14 @@ _DEFAULT_RISKY = ["**/auth/**", "**/payments/**", "**/migrations/**"]
 GATE_FAILURE_CAP = 6000  # a failed gate's detail: the real error lines, not a 2000-char tail
 RECHECK_CAP = 5  # failing tests a red full gate reruns alone before it is called FAIL or INCONCLUSIVE
 QUESTION_DETAIL = 1200   # how much of a failure an owner question quotes (Orca takes 2000)
-_BUSY = ("running", "gating", "gated")  # statuses that hold a repo's worktree
+_BUSY = ("running", "gating", "gated")  # statuses that hold a maxConcurrentWorkers slot
+# A task waiting for execution capacity keeps its repo's worktree but no worker slot: nothing runs.
+WAITING = "waiting"
+_HOLDS_REPO = _BUSY + (WAITING,)
+# A gate the project's execution engine did not admit in time is re-run on its own: first after
+# WAIT_FIRST_SECONDS, doubling up to WAIT_MAX_SECONDS, within ship.admissionWaitMinutes.
+WAIT_FIRST_SECONDS = 30.0
+WAIT_MAX_SECONDS = 300.0
 _FIX_PREFIX = "AUDIT"
 _GATE_FIX_PREFIX = "GATE"  # a fix task for a repo whose full gate was red before the audit
 # Task-less owner gates that hold the audit: no audit may start behind one.
@@ -53,6 +61,12 @@ class ShipConfig:
     gate_timeout_seconds: float = 900.0
     large_change_files: int = 25
     stall_minutes: float = 10  # no sign of work this long after a launch asks the owner; 0 = never
+    # How long a gate the execution engine did not admit is re-run automatically before the owner is
+    # asked (with the diagnostic); 0 = ask at once.
+    admission_wait_minutes: float = 120
+    # Live agent workers on this host across every ship run (worker_leases.py); 0 = unlimited.
+    # REIN_HOST_MAX_WORKERS overrides it.
+    host_max_workers: int = 4
     # Seconds before the first fresh start that probes whether the owner has answered the dialog Orca
     # aborted a launch on; each further probe waits twice as long, up to 16 times this.
     trust_probe_seconds: float = 30
@@ -82,6 +96,8 @@ class ShipConfig:
             "gateTimeoutSeconds": "gate_timeout_seconds",
             "largeChangeFiles": "large_change_files",
             "stallMinutes": "stall_minutes",
+            "admissionWaitMinutes": "admission_wait_minutes",
+            "hostMaxWorkers": "host_max_workers",
             "trustProbeSeconds": "trust_probe_seconds",
             "reviewDir": "review_dir",
             "launchProfile": "launch_profile",
@@ -96,9 +112,13 @@ class ShipConfig:
                 continue
             if attr == "gate_timeout_seconds" and not _positive_number(value):
                 continue  # a bad value keeps the default rather than crashing a run
-            if attr == "stall_minutes" and not (value == 0 or _positive_number(value)):
+            if attr in ("stall_minutes", "admission_wait_minutes") and not (
+                    (value == 0 and not isinstance(value, bool)) or _positive_number(value)):
                 continue
             if attr == "trust_probe_seconds" and not _positive_number(value):
+                continue
+            if attr == "host_max_workers" and not (isinstance(value, int) and not isinstance(value, bool)
+                                                   and value >= 0):
                 continue
             if attr == "review_dir" and not (isinstance(value, str) and value.strip()):
                 continue
@@ -114,6 +134,10 @@ class ShipConfig:
 class Tick:
     now: float
     limits: dict
+    # Host worker slots free for this run (worker_leases.py); None = no host cap. `host_note` says
+    # who holds them, for the status line of the tasks held back.
+    host_free: object = None
+    host_note: str = ""
 
 
 @dataclass
@@ -142,6 +166,9 @@ class GateVerdict:
     # snapshot it was judged against (TaskState.outside_held) through its retries.
     outside_flagged: bool = False
     admission_waiting: bool = False
+    # What the judged run saw of the worktree (`{"head", "tree"}`): an admission wait re-runs the same
+    # gate later and says whether these changed meanwhile.
+    inputs: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -166,6 +193,15 @@ class RepoGateVerdict:
     reason: str
     recheck: tuple = ()
     admission_waiting: bool = False
+    inputs: dict = field(default_factory=dict)
+
+
+@dataclass
+class WaitCancelled:
+    """The owner stopped an automatic capacity wait (`rein ship <change> --stop-wait`): a task's
+    (`task_id`) or a repo gate's (`repo`); both empty = every wait of the run."""
+    task_id: str = ""
+    repo: str = ""
 
 
 @dataclass
@@ -315,6 +351,12 @@ class Finish:
     pass
 
 
+@dataclass
+class Say:
+    """A status line for the driver's output (an automatic wait, never a question)."""
+    text: str
+
+
 # --- audit model ------------------------------------------------------------
 
 def _matches(path: str, pattern: str) -> bool:
@@ -462,12 +504,22 @@ def _drop_task_gate(state: ShipState, task_id: str, kind: str) -> None:
 def _live_workers(state: ShipState) -> bool:
     """A worker may still be running: executing, being gated, or waiting on a question/timeout answer."""
     for task in state.tasks.values():
-        if task.status in ("running", "gating"):
+        if task.status in ("running", "gating", WAITING):  # a waiting gate still runs again by itself
             return True
         if (task.status == "gated" and task.dispatch_id
                 and (_task_gate_open(state, task.id, "question") or _task_gate_open(state, task.id, "timeout"))):
             return True
     return False
+
+
+def holds_live_agent(state: ShipState, task: TaskState) -> bool:
+    """The task has an agent worker that may still be alive: launched and running, or held on a
+    question, a timeout or a stall the owner has not answered. A task gating or waiting for capacity
+    has none (its worker finished)."""
+    if task.status == "running":
+        return True
+    return bool(task.status == "gated" and task.dispatch_id and any(
+        _task_gate_open(state, task.id, kind) for kind in ("question", "timeout", "stalled")))
 
 
 def _release_held(task: TaskState, actions: list) -> None:
@@ -493,7 +545,7 @@ def _settle(state: ShipState, actions: list) -> None:
         return
     if state.gates or state.pending_gates:
         return
-    if any(t.status in _BUSY for t in state.tasks.values()):
+    if any(t.status in _HOLDS_REPO for t in state.tasks.values()):
         return
     if any(_ready(state, t) for t in state.tasks.values()):
         return
@@ -524,12 +576,15 @@ def _verify_repos(state: ShipState, actions: list) -> None:
     The full suite is the authoritative gate; a task's own gate only ran the tests its
     change reaches. A repo whose code did not change since its last pass costs nothing
     (the gate cache). No worktree means nothing was built here: straight to the audit."""
+    if not state.delivery:
+        state.delivery = "implemented"  # every task is done (delivery.py)
     repos = list(state.worktrees)
     if not repos:
         _start_audit(state, actions)
         return
     state.phase = "verifying"
     state.repo_gates = {r: "running" for r in repos}
+    state.repo_waits = {}
     for repo in repos:
         actions.append(RunRepoGate(repo))
 
@@ -591,12 +646,13 @@ def _on_repo_gate_verdict(state: ShipState, event: RepoGateVerdict, cfg: ShipCon
         return  # nobody is waiting for this one
     original = state.repo_gate_reds.get(repo, "")
     if event.admission_waiting:
-        state.repo_gates[repo] = "admission"
-        _open(state, actions, None,
-              "The gate for %s is waiting for execution capacity. Retry this check when capacity is available. %s"
-              % (repo, event.reason[:QUESTION_DETAIL]), ["retry"], "admission")
-        state.pending_gates[-1].update(repo=repo, recheck=list(event.recheck))
+        # Ordinary contention: the same gate runs again by itself (the wait clock), no fix, no owner.
+        wait = _note_wait(dict(state.repo_waits.get(repo) or {}), event.reason, event.inputs)
+        wait["recheck"] = list(event.recheck)
+        state.repo_waits[repo] = wait
+        state.repo_gates[repo] = WAITING
         return
+    state.repo_waits.pop(repo, None)
     if event.recheck:
         if event.exit_code == 0:
             _inconclusive(state, actions, repo, "its failing tests pass when run alone: intermittent, "
@@ -656,7 +712,130 @@ def decide(state: ShipState, event, cfg: ShipConfig) -> tuple:
         _on_audit_verdict(state, event, cfg, actions)
     elif isinstance(event, WorkerActivity):
         _on_worker_activity(state, event, cfg, actions)
+    elif isinstance(event, WaitCancelled):
+        _on_wait_cancelled(state, event, cfg, actions)
     return state, actions
+
+
+def wait_backoff(attempts: int) -> float:
+    """Seconds before the next automatic run after `attempts` runs that met no capacity."""
+    return min(WAIT_FIRST_SECONDS * 2 ** max(int(attempts or 1) - 1, 0), WAIT_MAX_SECONDS)
+
+
+def _note_wait(wait: dict, reason: str, inputs: dict) -> dict:
+    """One more run that the execution engine did not admit. The next Tick schedules the next run
+    (`next_at` 0); `since` is stamped by the first Tick and kept across runs and driver restarts."""
+    wait["attempts"] = int(wait.get("attempts") or 0) + 1
+    wait["reason"] = " ".join(str(reason or "no capacity").split())[:300]
+    wait["next_at"] = 0.0
+    wait.setdefault("since", 0.0)
+    if inputs and not wait.get("inputs"):
+        wait["inputs"] = dict(inputs)  # what the wait started on: each re-run is compared with it
+    return wait
+
+
+def wait_status(wait: dict, now: float, budget_minutes=None) -> str:
+    """`waiting for capacity: <reason>; retry k at HH:MM:SS, budget left M min` (status, not a question)."""
+    wait = wait or {}
+    since = float(wait.get("since") or 0) or now
+    if budget_minutes is None:
+        budget_minutes = float(wait.get("budget_minutes") or ShipConfig.admission_wait_minutes)
+    left = max(0.0, budget_minutes * 60 - (now - since))
+    nxt = float(wait.get("next_at") or 0)
+    when = _time.strftime("%H:%M:%S", _time.localtime(nxt)) if nxt else "the next tick"
+    return "waiting for capacity: %s (waited %ds); retry %d at %s, budget left %d min" % (
+        wait.get("reason") or "no capacity", int(now - since), int(wait.get("attempts") or 0) + 1, when,
+        int(left // 60))
+
+
+def _schedule(wait: dict, now: float, cfg: ShipConfig) -> str:
+    """Stamp a wait's clock. "due" when its next run is now, "exhausted" when its budget is spent,
+    "scheduled" when a run was just put on the clock, "" while it sleeps."""
+    if not wait.get("since"):
+        wait["since"] = now
+    wait["budget_minutes"] = cfg.admission_wait_minutes  # what `rein watch` / `rein answer` report
+    budget = cfg.admission_wait_minutes * 60
+    if not wait.get("next_at"):
+        if now - wait["since"] >= budget:
+            return "exhausted"
+        wait["next_at"] = min(now + wait_backoff(wait.get("attempts") or 1), wait["since"] + budget)
+        return "scheduled"
+    if now >= wait["next_at"]:
+        wait["next_at"] = 0.0
+        return "due"
+    return ""
+
+
+def _exhausted_question(what: str, wait: dict, cfg: ShipConfig, why: str, skip: bool = True) -> str:
+    return ("%s found no execution capacity %s: %s, %d automatic run(s) since it started waiting. Retry "
+            "(wait again, %g more minutes, starting with a run now)%s"
+            % (what, why, wait.get("reason") or "no capacity", int(wait.get("attempts") or 0),
+               cfg.admission_wait_minutes,
+               " or skip (the task fails)?" if skip else
+               ". The full gate is not skipped for capacity: the audit needs it."))
+
+
+def _wait_clock(state: ShipState, now: float, cfg: ShipConfig, actions: list) -> None:
+    """Re-run every gate waiting for execution capacity when its backoff is over; past
+    ship.admissionWaitMinutes the owner is asked, with what the wait saw."""
+    for task in state.tasks.values():
+        if task.status != WAITING:
+            continue
+        wait = task.admission_wait = dict(task.admission_wait or {})
+        step = _schedule(wait, now, cfg)
+        if step == "exhausted":
+            task.status = "gated"
+            wait["gate"] = "admission"  # a lost owner gate is restored as this wait (requeue_orphans)
+            _open(state, actions, task.id, _exhausted_question(
+                "The check for task %s" % task.id, wait, cfg,
+                "within ship.admissionWaitMinutes (%g)" % cfg.admission_wait_minutes), ["retry", "skip"], "admission")
+        elif step == "scheduled":
+            actions.append(Say("%s %s" % (task.id, wait_status(wait, now, cfg.admission_wait_minutes))))
+        elif step == "due":
+            wait.pop("gate", None)
+            task.status, task.started_at = "gating", 0.0
+            actions.append(Say("%s: capacity retry %d of the same gate (no new worker, no retry spent)"
+                               % (task.id, int(wait.get("attempts") or 0) + 1)))
+            actions.append(RunGate(task.id, task.type != "verification"))
+    for repo, status in list(state.repo_gates.items()):
+        if status != WAITING:
+            continue
+        wait = state.repo_waits[repo] = dict(state.repo_waits.get(repo) or {})
+        step = _schedule(wait, now, cfg)
+        if step == "exhausted":
+            state.repo_gates[repo] = "admission"
+            _open(state, actions, None, _exhausted_question(
+                "The full gate of %s" % repo, wait, cfg,
+                "within ship.admissionWaitMinutes (%g)" % cfg.admission_wait_minutes, skip=False), ["retry"],
+                "admission")
+            state.pending_gates[-1].update(repo=repo, recheck=list(wait.get("recheck") or ()))
+        elif step == "scheduled":
+            actions.append(Say("%s full gate %s" % (repo, wait_status(wait, now, cfg.admission_wait_minutes))))
+        elif step == "due":
+            state.repo_gates[repo] = "running"
+            actions.append(Say("%s: capacity retry %d of the full gate" % (repo, int(wait.get("attempts") or 0) + 1)))
+            actions.append(RunRepoGate(repo, tuple(wait.get("recheck") or ())))
+
+
+def _on_wait_cancelled(state: ShipState, event: WaitCancelled, cfg: ShipConfig, actions: list) -> None:
+    """The owner stopped automatic waiting: each wait it names becomes the owner's admission gate now."""
+    for task in state.tasks.values():
+        if task.status != WAITING or (event.task_id and task.id != event.task_id) or event.repo:
+            continue
+        task.status = "gated"
+        task.admission_wait = dict(task.admission_wait or {}, gate="admission")
+        _open(state, actions, task.id, _exhausted_question(
+            "The check for task %s" % task.id, task.admission_wait, cfg,
+            "and the owner stopped the automatic wait"), ["retry", "skip"], "admission")
+    for repo, status in list(state.repo_gates.items()):
+        if status != WAITING or (event.repo and repo != event.repo) or event.task_id:
+            continue
+        wait = state.repo_waits.get(repo) or {}
+        state.repo_gates[repo] = "admission"
+        _open(state, actions, None, _exhausted_question(
+            "The full gate of %s" % repo, wait, cfg, "and the owner stopped the automatic wait", skip=False),
+            ["retry"], "admission")
+        state.pending_gates[-1].update(repo=repo, recheck=list(wait.get("recheck") or ()))
 
 
 STALL_OPTIONS = ["wait", "resend", "retry"]
@@ -720,6 +899,8 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
     if state.phase == "auditing":
         _audit_clock(state, event, cfg, actions)
         return
+    if state.phase in ("running", "fixing", "verifying"):
+        _wait_clock(state, event.now, cfg, actions)
     if state.phase not in ("running", "fixing"):
         return
     now = event.now
@@ -762,7 +943,8 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         return
 
     active = [t for t in state.tasks.values() if t.status in _BUSY and not _direct_review(t)]
-    busy_repos = {t.repo for t in active}
+    # A task waiting for capacity has no live agent (no worker slot) but keeps its repo's worktree.
+    busy_repos = {t.repo for t in active} | {t.repo for t in state.tasks.values() if t.status == WAITING}
     slots = cfg.max_concurrent_workers - len(active)
     batch = []
     for task in state.tasks.values():
@@ -773,6 +955,17 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         batch.append(task)
         busy_repos.add(task.repo)
         slots -= 1
+    host_wait = ""
+    if event.host_free is not None and len(batch) > max(int(event.host_free), 0):
+        held = batch[max(int(event.host_free), 0):]
+        batch = batch[:max(int(event.host_free), 0)]
+        # Not a question and no attempt spent: they stay pending until a host slot frees up.
+        host_wait = "%s waiting for a host worker slot (%s)" % (
+            ", ".join(t.id for t in held), event.host_note or "every slot is in use")
+    if host_wait != state.host_wait:
+        state.host_wait = host_wait
+        if host_wait:
+            actions.append(Say(host_wait))
     if not batch:
         return
 
@@ -899,11 +1092,12 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
     elif event.exit_code in (0, 1):  # judged, and nothing outside is left from this or an earlier attempt
         task.outside_held = {}
     if event.admission_waiting:
-        task.status, task.started_at = "gated", 0.0
-        _open(state, actions, task.id,
-              "The check for task %s is waiting for execution capacity. Retry the check in the same worktree. %s"
-              % (task.id, event.reason[:QUESTION_DETAIL]), ["retry"], "admission")
+        # Ordinary contention, not a decision: the same gate (same worker attempt, no retry spent)
+        # runs again by itself once the wait clock says so.
+        task.admission_wait = _note_wait(dict(task.admission_wait or {}), event.reason, event.inputs)
+        task.status, task.started_at = WAITING, 0.0
         return
+    task.admission_wait = {}
     if event.exit_code == 0 and event.unresolved:
         # Green, but something outside the worktree may be this worker's and cannot be told from
         # other sessions' activity: never closed on its own, the owner answers.
@@ -962,7 +1156,7 @@ _RESOLUTIONS = {
     "human_review": ("approve", "reject"),
     "retry_exhausted": ("retry", "skip"),
     "setup": ("retry", "skip"),
-    "admission": ("retry",),
+    "admission": ("retry", "skip"),
     "outside": ("accept", "retry", "skip"),
     "timeout": ("retry", "skip"),
     "brake": ("retry", "pause", "switch-to-codex"),  # switch-to-codex: gates opened by an older Rein
@@ -974,6 +1168,7 @@ _RESOLUTIONS = {
     "repo_gate_red": ("retry", "skip"),
     "repo_gate_inconclusive": ("retry", "fix", "skip"),
     "stalled": tuple(STALL_OPTIONS),
+    "host_registry": ("continue", "stop"),
 }
 
 
@@ -987,6 +1182,12 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
         return
     if allowed is None and kind != "question":
         return
+    if kind == "admission" and gate.get("repo") and resolution != "retry":
+        # A gate opened by an earlier Rein still offered `skip`. Orca has resolved it, so nobody can
+        # answer it again: say so once, and take it as `retry` (a full gate is never skipped for capacity).
+        actions.append(Say("ignored the answer %r to the capacity gate of %s's full gate: it is never skipped "
+                           "for capacity; it is retried instead" % (resolution, gate["repo"])))
+        resolution = "retry"
     del state.gates[event.gate_id]
     if not gate.get("auto"):  # Rein's own probe retry is not a decision the owner made
         state.owner_decisions.append({"gate": event.gate_id, "kind": kind, "task_id": gate.get("task_id"),
@@ -1050,13 +1251,25 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
                 task.status = "failed"
         _settle(state, actions)
     elif kind == "admission":
+        # The automatic wait ran out (or the owner stopped it): retry waits again with a fresh budget,
+        # starting with a run now; skip fails the task. A repo's full gate only retries (never skipped
+        # for capacity: the audit would start without the full suite).
         if task is not None and task.status == "gated":
-            task.status, task.started_at = "gating", 0.0
-            actions.append(RunGate(task.id, task.type != "verification"))
+            if resolution == "skip":
+                task.admission_wait = {}
+                _release_held(task, actions)
+                task.status = "failed"
+                _settle(state, actions)
+            else:
+                task.admission_wait = {}  # a fresh wait, with a fresh budget, if it meets no capacity again
+                task.status, task.started_at = "gating", 0.0
+                actions.append(RunGate(task.id, task.type != "verification"))
         elif gate.get("repo") and state.repo_gates.get(gate["repo"]) == "admission":
             repo = gate["repo"]
+            old = state.repo_waits.get(repo) or {}
+            state.repo_waits[repo] = {}  # a fresh wait if it meets no capacity again
             state.repo_gates[repo] = "running"
-            actions.append(RunRepoGate(repo, tuple(gate.get("recheck") or ())))
+            actions.append(RunRepoGate(repo, tuple(gate.get("recheck") or old.get("recheck") or ())))
     elif kind in ("retry_exhausted", "setup"):
         if task is not None:
             _release_held(task, actions)
@@ -1065,6 +1278,14 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             else:
                 task.status = "failed"
         _settle(state, actions)
+    elif kind == "host_registry":
+        if resolution == "continue":
+            state.host_cap_off = True  # the owner's choice: this run goes on without the host cap
+        else:
+            state.paused = True  # nothing new starts; the run ends once running workers settle
+            if not _live_workers(state):
+                state.paused = False
+                actions.append(Finish())
     elif kind == "brake":
         state.forced_implementer = []  # route by quota again; a legacy forced Codex could loop on the brake
         state.phase = "running"
@@ -1176,6 +1397,8 @@ def _end_audit(state: ShipState, actions: list, result: str) -> None:
         actions.append(Release(state.audit_dispatch))
         state.audit_dispatch = ""
     state.audit_result = result
+    if result == "approved" and state.delivery in ("", "implemented"):
+        state.delivery = "reviewed"  # approved is not queued, let alone integrated
     state.phase = "done"
     actions.append(Finish())
 

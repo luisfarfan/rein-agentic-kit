@@ -162,23 +162,60 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
     stopped_by = ""
     unprepared = ""  # why gate.prepare failed, once it did
 
-    def cache_key(slot, command):
-        state = _cache.tree_state(root)  # per slot: an earlier slot may have written files
-        keyed = command + ("\n# gate.prepare: " + prepare if prepare else "")
-        return _cache.key(root, state, slot, keyed, env or {}) if state else ""
+    execution = _execution.settings(resolved)
+    if execution is not None and not (isinstance(execution, dict) and execution.get("cache") is True):
+        # Off unless the repo opts in (`gate.execution.cache: true`): the tree state, command and env
+        # cannot attest ignored inputs, wrapped toolchains or external services by themselves.
+        cache = False
+    versions = {}  # the `gate.cacheInputs.versions` output, once per gate
 
-    def lookup(slot, command):
-        k = cache_key(slot, command)
+    def identity(slot, command, configured):
+        """Beyond the tree, command and env, in a repo that opted in: the engine, the tools the command
+        starts, and its declared `gate.cacheInputs` (ignored files, version commands' output)."""
+        if execution is None:
+            return ""
+        try:
+            name = (_execution.affected_slot(execution, (resolved or {}).get("commands") or {}, configured)
+                    if slot == "test" else slot)
+            admitted = _execution.admission(execution, name)
+        except ValueError:
+            return None  # an invalid declaration is never answered from the cache
+        if "fingerprint" not in versions:
+            versions["fingerprint"] = _cache.version_fingerprint(resolved, root, env)
+        inputs = _cache.declared_inputs_fingerprint(resolved, root)
+        if versions["fingerprint"] is None or inputs is None:
+            return None  # a declared input Rein could not read: never answered from the cache
+        return "%s\n%s\n%s\n%s" % (_cache.engine_identity(admitted, root, env),
+                                     _cache.tool_fingerprint(command, env, root), inputs, versions["fingerprint"])
+
+    def cache_key(slot, command, configured=None):
+        state = _cache.tree_state(root)  # per slot: an earlier slot may have written files
+        extra = identity(slot, command, configured if configured is not None else command)
+        if not state or extra is None:
+            return ""
+        keyed = command + ("\n# gate.prepare: " + prepare if prepare else "")
+        if extra:
+            keyed += "\n# execution: " + extra
+        return _cache.key(root, state, slot, keyed, env or {})
+
+    def storable(slot, configured, entry):
+        """Why a pass may not be stored ("" when it may): a governed slot needs the engine's word."""
+        if execution is None:
+            return ""
+        try:
+            name = (_execution.affected_slot(execution, (resolved or {}).get("commands") or {}, configured)
+                    if slot == "test" else slot)
+            governed = bool(_execution.mode_for(execution, name))
+        except ValueError:
+            return "invalid gate.execution"
+        return _cache.storable_execution_pass(entry) if governed else ""
+
+    def lookup(slot, command, configured=None):
+        k = cache_key(slot, command, configured)
         hit = _cache.get(root, k) if k else None
         if hit is not None:
             hit.pop("storedAt", None)
         return k, hit
-
-    execution = _execution.settings(resolved)
-    if execution is not None:
-        # Legacy cache fingerprints the working tree and declared env, but
-        # cannot attest toolchain, ignored inputs, or external test services.
-        cache = False
 
     def invoke(slot, command, configured, budget):
         extra = {}
@@ -195,7 +232,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
 
     pending = list(steps)
     if prepare:
-        hits = {s: lookup(s, c)[1] for s, c, _k in steps} if cache else {}
+        hits = {s: lookup(s, c, k)[1] for s, c, k in steps} if cache else {}
         if steps and cache and all(h is not None for h in hits.values()):
             for slot, hit in hits.items():
                 results[slot] = {**hit, "cached": True}
@@ -213,7 +250,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             continue
         k = ""
         if cache and not unprepared:
-            k, hit = lookup(slot, command)
+            k, hit = lookup(slot, command, configured)
             if hit is not None:
                 results[slot] = {**hit, "cached": True}
                 continue
@@ -230,8 +267,11 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             if fail_fast:
                 stopped_by = slot
         else:
-            if k:
+            refused = storable(slot, configured, entry) if k else ""
+            if k and not refused:
                 _cache.put(root, k, entry)
+            elif k:
+                entry["cacheRefused"] = refused
             if history_repo and not entry.get("reusedEvidence"):
                 _cache.record_pass(history_repo, slot, configured, entry.get("runMs", res.elapsed_ms) / 1000.0)
         results[slot] = entry

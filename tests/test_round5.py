@@ -497,7 +497,9 @@ class FixTaskBrief(ShipCase):
         [spec] = [t["spec"] for t in fake.tasks.values() if t["title"].startswith("T001")]
         self.assertIn("pnpm exec ng test --watch=false", spec)
         self.assertIn("Verification command exactly as given", spec)
-        self.assertIn("when that is itself the whole suite", spec)
+        # One rule for a whole-suite Verification, said once: the driver runs it, the worker does not.
+        self.assertIn("The driver runs the task's Verification command itself, as the acceptance check", spec)
+        self.assertIn("do not run it again in full when it is the whole suite", spec)
         # no sentence forbids the suite without the exception that covers the Verification
         self.assertNotRegex(spec, r"Do not run the project's full test suite\.")
 
@@ -509,7 +511,7 @@ class FixTaskBrief(ShipCase):
         spec = ship.build_task_spec(task, {"tasks": []})
         self.assertIn("exactly as given", spec)
         self.assertIn("Verification command: `pnpm exec ng test --watch=false` (the repo's full test suite)", spec)
-        self.assertIn("when that is itself the whole suite", spec)
+        self.assertIn("do not run it again in full when it is the whole suite", spec)
 
 
 class SyntheticTaskDecisions(unittest.TestCase):
