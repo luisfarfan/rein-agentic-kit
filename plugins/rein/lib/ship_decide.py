@@ -766,11 +766,13 @@ def _schedule(wait: dict, now: float, cfg: ShipConfig) -> str:
     return ""
 
 
-def _exhausted_question(what: str, wait: dict, cfg: ShipConfig, why: str) -> str:
+def _exhausted_question(what: str, wait: dict, cfg: ShipConfig, why: str, skip: bool = True) -> str:
     return ("%s found no execution capacity %s: %s, %d automatic run(s) since it started waiting. Retry "
-            "(wait again, %g more minutes, starting with a run now) or skip?"
+            "(wait again, %g more minutes, starting with a run now)%s"
             % (what, why, wait.get("reason") or "no capacity", int(wait.get("attempts") or 0),
-               cfg.admission_wait_minutes))
+               cfg.admission_wait_minutes,
+               " or skip (the task fails)?" if skip else
+               ". The full gate is not skipped for capacity: the audit needs it."))
 
 
 def _wait_clock(state: ShipState, now: float, cfg: ShipConfig, actions: list) -> None:
@@ -783,12 +785,14 @@ def _wait_clock(state: ShipState, now: float, cfg: ShipConfig, actions: list) ->
         step = _schedule(wait, now, cfg)
         if step == "exhausted":
             task.status = "gated"
+            wait["gate"] = "admission"  # a lost owner gate is restored as this wait (requeue_orphans)
             _open(state, actions, task.id, _exhausted_question(
                 "The check for task %s" % task.id, wait, cfg,
                 "within ship.admissionWaitMinutes (%g)" % cfg.admission_wait_minutes), ["retry", "skip"], "admission")
         elif step == "scheduled":
             actions.append(Say("%s %s" % (task.id, wait_status(wait, now, cfg.admission_wait_minutes))))
         elif step == "due":
+            wait.pop("gate", None)
             task.status, task.started_at = "gating", 0.0
             actions.append(Say("%s: capacity retry %d of the same gate (no new worker, no retry spent)"
                                % (task.id, int(wait.get("attempts") or 0) + 1)))
@@ -802,7 +806,8 @@ def _wait_clock(state: ShipState, now: float, cfg: ShipConfig, actions: list) ->
             state.repo_gates[repo] = "admission"
             _open(state, actions, None, _exhausted_question(
                 "The full gate of %s" % repo, wait, cfg,
-                "within ship.admissionWaitMinutes (%g)" % cfg.admission_wait_minutes), ["retry", "skip"], "admission")
+                "within ship.admissionWaitMinutes (%g)" % cfg.admission_wait_minutes, skip=False), ["retry"],
+                "admission")
             state.pending_gates[-1].update(repo=repo, recheck=list(wait.get("recheck") or ()))
         elif step == "scheduled":
             actions.append(Say("%s full gate %s" % (repo, wait_status(wait, now, cfg.admission_wait_minutes))))
@@ -818,8 +823,9 @@ def _on_wait_cancelled(state: ShipState, event: WaitCancelled, cfg: ShipConfig, 
         if task.status != WAITING or (event.task_id and task.id != event.task_id) or event.repo:
             continue
         task.status = "gated"
+        task.admission_wait = dict(task.admission_wait or {}, gate="admission")
         _open(state, actions, task.id, _exhausted_question(
-            "The check for task %s" % task.id, task.admission_wait or {}, cfg,
+            "The check for task %s" % task.id, task.admission_wait, cfg,
             "and the owner stopped the automatic wait"), ["retry", "skip"], "admission")
     for repo, status in list(state.repo_gates.items()):
         if status != WAITING or (event.repo and repo != event.repo) or event.task_id:
@@ -827,8 +833,8 @@ def _on_wait_cancelled(state: ShipState, event: WaitCancelled, cfg: ShipConfig, 
         wait = state.repo_waits.get(repo) or {}
         state.repo_gates[repo] = "admission"
         _open(state, actions, None, _exhausted_question(
-            "The full gate of %s" % repo, wait, cfg, "and the owner stopped the automatic wait"),
-            ["retry", "skip"], "admission")
+            "The full gate of %s" % repo, wait, cfg, "and the owner stopped the automatic wait", skip=False),
+            ["retry"], "admission")
         state.pending_gates[-1].update(repo=repo, recheck=list(wait.get("recheck") or ()))
 
 
@@ -1175,6 +1181,8 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
         return
     if allowed is None and kind != "question":
         return
+    if kind == "admission" and gate.get("repo") and resolution != "retry":
+        return  # a repo's full gate is never skipped for capacity: only retry (it waits again)
     del state.gates[event.gate_id]
     if not gate.get("auto"):  # Rein's own probe retry is not a decision the owner made
         state.owner_decisions.append({"gate": event.gate_id, "kind": kind, "task_id": gate.get("task_id"),
@@ -1239,7 +1247,8 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
         _settle(state, actions)
     elif kind == "admission":
         # The automatic wait ran out (or the owner stopped it): retry waits again with a fresh budget,
-        # starting with a run now; skip fails the task, or skips the repo gate.
+        # starting with a run now; skip fails the task. A repo's full gate only retries (never skipped
+        # for capacity: the audit would start without the full suite).
         if task is not None and task.status == "gated":
             if resolution == "skip":
                 task.admission_wait = {}
@@ -1247,23 +1256,15 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
                 task.status = "failed"
                 _settle(state, actions)
             else:
-                task.admission_wait = {"attempts": 0, "since": 0.0, "next_at": 0.0,
-                                       "inputs": dict((task.admission_wait or {}).get("inputs") or {})}
+                task.admission_wait = {}  # a fresh wait, with a fresh budget, if it meets no capacity again
                 task.status, task.started_at = "gating", 0.0
                 actions.append(RunGate(task.id, task.type != "verification"))
         elif gate.get("repo") and state.repo_gates.get(gate["repo"]) == "admission":
             repo = gate["repo"]
-            if resolution == "skip":
-                state.repo_waits.pop(repo, None)
-                state.repo_gates[repo] = "skipped"
-                _after_repo_gates(state, actions)
-            else:
-                old = state.repo_waits.get(repo) or {}
-                state.repo_waits[repo] = {"attempts": 0, "since": 0.0, "next_at": 0.0,
-                                          "recheck": list(gate.get("recheck") or old.get("recheck") or ()),
-                                          "inputs": dict(old.get("inputs") or {})}
-                state.repo_gates[repo] = "running"
-                actions.append(RunRepoGate(repo, tuple(gate.get("recheck") or old.get("recheck") or ())))
+            old = state.repo_waits.get(repo) or {}
+            state.repo_waits[repo] = {}  # a fresh wait if it meets no capacity again
+            state.repo_gates[repo] = "running"
+            actions.append(RunRepoGate(repo, tuple(gate.get("recheck") or old.get("recheck") or ())))
     elif kind in ("retry_exhausted", "setup"):
         if task is not None:
             _release_held(task, actions)

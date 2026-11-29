@@ -2511,11 +2511,12 @@ class _Driver:
         covered = {g.get("task_id") for g in list(self.state.gates.values()) + self.state.pending_gates}
         for t in self.state.tasks.values():
             if t.status == "gated" and t.id not in covered:
-                if getattr(t, "admission_wait", None):
+                if (getattr(t, "admission_wait", None) or {}).get("gate") == "admission":
                     # It was waiting for execution capacity (its owner gate was lost): a wait again, never
                     # a "timeout" whose retry would start a new implementer. The clock re-checks the budget.
                     t.status = sd.WAITING
-                    t.admission_wait = dict(t.admission_wait, next_at=0.0)
+                    t.admission_wait = {k: v for k, v in t.admission_wait.items() if k != "gate"}
+                    t.admission_wait["next_at"] = 0.0
                     self.say("%s: restored its capacity wait (no new worker)" % t.id)
                     continue
                 if t.dispatch_id:

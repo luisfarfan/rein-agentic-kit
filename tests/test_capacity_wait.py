@@ -93,7 +93,8 @@ class RestoredAfterRestart(unittest.TestCase):
         st = ss.ShipState(change="c", plan_path="")
         st.tasks["T1"] = ss.TaskState(id="T1", repo="a", deps=[], human_review=False, verification="", type="",
                                       status="gated", dispatch_id="d1", attempts=1,
-                                      admission_wait={"attempts": 4, "since": 100.0, "next_at": 0.0, "reason": "q"})
+                                      admission_wait={"attempts": 4, "since": 100.0, "next_at": 0.0, "reason": "q",
+                                                      "gate": "admission"})
         st.phase, st.repo_gates, st.repo_waits = "running", {}, {}
         drv = self.driver(st)
         drv.requeue_orphans()
@@ -103,6 +104,16 @@ class RestoredAfterRestart(unittest.TestCase):
         self.assertIn("restored its capacity wait", drv.said[0])
         # The wait keeps its history (budget since its start), and only its next run is rescheduled.
         self.assertEqual((t.admission_wait["since"], t.admission_wait["attempts"]), (100.0, 4))
+
+    def test_a_lost_timeout_after_a_capacity_rerun_still_asks_as_a_timeout(self):
+        # A re-run that then timed out: its wait was not an owner gate, so the lost gate is a timeout.
+        st = ss.ShipState(change="c", plan_path="")
+        st.tasks["T1"] = ss.TaskState(id="T1", repo="a", deps=[], human_review=False, verification="", type="",
+                                      status="gated", dispatch_id="d1",
+                                      admission_wait={"attempts": 2, "since": 100.0, "next_at": 0.0})
+        drv = self.driver(st)
+        drv.requeue_orphans()
+        self.assertEqual([g["kind"] for g in drv.state.pending_gates], ["timeout"])
 
     def test_a_lost_repo_admission_gate_waits_again(self):
         st = ss.ShipState(change="c", plan_path="", phase="verifying", repo_gates={"a": "admission"},

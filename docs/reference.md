@@ -52,7 +52,8 @@ rein ship <change> --status [--root <plan repo>]
                  # no driver runs it. The driver's end and `rein watch`'s FINISHED say the same.
 rein ship <change> --stop-wait [--task <id> | --repo <name>] [--root <plan repo>]
                  # stop the automatic capacity waits of a running driver (all, one task's, or one
-                 # repo's full gate): each becomes an `admission` gate (retry | skip) at once.
+                 # repo's full gate): each becomes an `admission` gate at once (a task's: retry |
+                 # skip; a repo full gate's: retry only).
 rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
                  # No text: list the owner gates a running ship is waiting on (question,
                  # options). With text: resolve one (option gates take one of their options,
@@ -674,7 +675,7 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | `audit_exhausted` | blocking findings after `maxAuditRounds` | `fix` · `accept` · `reject` |
 | `audit_timeout` · `audit_failed` | the audit timed out / could not run | `retry` · `skip` / `retry-audit` · `accept` · `reject` |
 | `audit_guard` | the auditor edited protected config or wrote outside its worktree; its verdict is held | `retry-audit` · `accept` · `reject` |
-| `admission` | a gate the execution engine did not admit kept waiting past `admissionWaitMinutes`, or you ran `rein ship <change> --stop-wait` (until then it is a status, not a question) | `retry` (wait again, a run now) · `skip` |
+| `admission` | a gate the execution engine did not admit kept waiting past `admissionWaitMinutes`, or you ran `rein ship <change> --stop-wait` (until then it is a status, not a question) | task: `retry` (wait again, a run now) · `skip` (the task fails); a repo's full gate: `retry` only (never skipped for capacity: the audit needs it) |
 | `brake` | no eligible provider has verified capacity: a configured percentage limit, unknown usage or an unusable observation (also applies to `--agent` overrides) | `retry` · `pause` |
 
 **After a held audit verdict.** In `rein ship`, `audit_guard` keeps the verdict Rein did not take:

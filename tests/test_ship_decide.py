@@ -1371,7 +1371,8 @@ class AdmissionWaiting(unittest.TestCase):
         retried, actions = sd.decide(state, sd.GateResolved("g", "retry"), cfg)
         self.assertEqual(actions, [sd.RunGate("1", True)])
         self.assertEqual((retried.tasks["1"].status, retried.tasks["1"].attempts), ("gating", 1))
-        self.assertEqual(retried.tasks["1"].admission_wait["attempts"], 0)
+        # Reset: a later lost timeout or question of this task is never mistaken for a capacity wait.
+        self.assertEqual(retried.tasks["1"].admission_wait, {})
         skipped, actions = sd.decide(state, sd.GateResolved("g", "skip"), cfg)
         self.assertEqual(skipped.tasks["1"].status, "failed")
         self.assertIn(sd.Release("d1"), actions)
@@ -1435,19 +1436,31 @@ class AdmissionWaiting(unittest.TestCase):
         self.assertEqual(state.repo_gates, {"a": "running"})
         self.assertEqual(state.repo_gate_reds, {"a": "original test failure"})
 
-    def test_repo_gate_budget_exhaustion_and_skip(self):
+    def test_a_repo_gate_out_of_capacity_only_retries(self):
         cfg = sd.ShipConfig(admission_wait_minutes=1)
         state = ship(task("1", status="done"), phase="verifying", repo_gates={"a": "waiting"},
-                     repo_waits={"a": {"attempts": 2, "since": NOW - 120, "next_at": 0.0, "reason": "q"}},
+                     repo_waits={"a": {"attempts": 2, "since": NOW - 120, "next_at": 0.0, "reason": "q",
+                                       "recheck": ["t::x"]}},
                      worktrees={"a": "wt"})
         state, actions = tick(state, cfg=cfg)
         self.assertEqual(state.repo_gates, {"a": "admission"})
         gate = state.pending_gates.pop()
-        self.assertEqual((gate["kind"], gate["repo"]), ("admission", "a"))
+        self.assertEqual((gate["kind"], gate["repo"], gate["options"]), ("admission", "a", ["retry"]))
+        self.assertIn("not skipped for capacity", gate["question"])
         state.gates["g"] = gate
-        state, actions = sd.decide(state, sd.GateResolved("g", "skip"), cfg)
-        self.assertEqual(state.repo_gates, {"a": "skipped"})
-        self.assertIn(sd.ComputeChanges(), actions)
+        refused, actions = sd.decide(state, sd.GateResolved("g", "skip"), cfg)
+        self.assertEqual((refused.repo_gates, actions), ({"a": "admission"}, []))
+        self.assertIn("g", refused.gates, "a skip is refused: the audit never starts without the full suite")
+        retried, actions = sd.decide(state, sd.GateResolved("g", "retry"), cfg)
+        self.assertEqual(actions, [sd.RunRepoGate("a", ("t::x",))])
+        self.assertEqual((retried.repo_gates, retried.repo_waits), ({"a": "running"}, {"a": {}}))
+
+    def test_a_stopped_repo_wait_only_retries(self):
+        state = ship(phase="verifying", repo_gates={"a": "waiting"}, repo_waits={"a": {"attempts": 1}})
+        state, actions = sd.decide(state, sd.WaitCancelled(repo="a"), CFG)
+        [gate] = [a for a in actions if isinstance(a, sd.OpenGate)]
+        self.assertEqual(gate.options, ["retry"])
+
 
 
 if __name__ == "__main__":
