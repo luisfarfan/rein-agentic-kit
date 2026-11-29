@@ -310,6 +310,21 @@ class QuickLaneTests(unittest.TestCase):
             "--linear-issue", "ENG-1", "--json",
         ])
 
+    def test_an_orca_without_surface_launches_without_it(self):
+        calls = []
+
+        class Older(orca_client.OrcaClient):
+            def _call(self, *args, timeout=None):
+                calls.append(list(args))
+                if "--surface" in args:
+                    raise orca_client.OrcaError("usage", "unknown option --surface")
+                return {"outcome": {"kind": "terminal", "handle": "t1"}}
+
+        client = Older.__new__(Older)
+        self.assertEqual(client.agent_launch("path:/w", "claude", "haiku", "go")["outcome"]["handle"], "t1")
+        self.assertNotIn("--surface", calls[-1])
+        self.assertEqual(len(calls), 2)
+
     def test_agent_launch_argv(self):
         fake = _Fake()
         _client(fake).agent_launch("path:/w", "claude", "haiku", "go")

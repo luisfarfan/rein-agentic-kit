@@ -271,12 +271,26 @@ class OrcaClient:
         ]
         if linear:
             args += ["--linear-issue", linear]
-        return self._call(*args, timeout=LONG_TIMEOUT)
+        return self._with_surface(args, timeout=LONG_TIMEOUT)
 
     def agent_launch(self, worktree: str, agent: str, model: str, prompt: str) -> dict:
         """Start a fresh agent in an existing worktree (`worktree` is a selector)."""
-        return self._call("agent", "launch", "--worktree", worktree, "--agent", agent,
-                          "--model", model, "--prompt", prompt, "--surface", "terminal", "--focus")
+        return self._with_surface(["agent", "launch", "--worktree", worktree, "--agent", agent,
+                                   "--model", model, "--prompt", prompt, "--surface", "terminal", "--focus"])
+
+    def _with_surface(self, args: list, timeout: Optional[float] = None) -> dict:
+        """Launch with `--surface terminal`; an Orca without that option launches as before.
+
+        Orca rejects an unknown option before it creates anything, so the retry
+        cannot start a second agent.
+        """
+        try:
+            return self._call(*args, timeout=timeout)
+        except OrcaError as exc:
+            if "--surface" not in exc.message:
+                raise
+        index = args.index("--surface")
+        return self._call(*args[:index], *args[index + 2:], timeout=timeout)
 
     def worktree_list(self, repo: str = "") -> dict:
         args = ["worktree", "list"]

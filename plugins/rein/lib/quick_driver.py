@@ -54,23 +54,30 @@ DEFAULT_MODELS = quota.DEFAULT_MODELS
 
 
 def track_new_files(workspace: str, changed: list) -> list:
-    """Mark the change's untracked files intent-to-add; returns them. Best effort.
+    """Mark the change's untracked files intent-to-add for the gate; returns them. Best effort.
 
-    `git add -N` records only the path: the content stays unstaged, and the
-    commit `rein quick done` makes still includes the file as before.
+    `git add -N` records only the path. `untrack_new_files` removes the marks again,
+    so the agent's own staging and commit see the checkout exactly as before.
     """
     if not changed:
         return []
+    git = ["git", "--literal-pathspecs", "-C", workspace]
     try:
-        listed = subprocess.run(
-            ["git", "-C", workspace, "ls-files", "--others", "--exclude-standard", "-z", "--", *changed],
-            capture_output=True, timeout=30, check=True).stdout
+        listed = subprocess.run([*git, "ls-files", "--others", "--exclude-standard", "-z", "--", *changed],
+                                capture_output=True, timeout=30, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     new = [os.fsdecode(name) for name in listed.split(b"\0") if name]
-    if new:
-        subprocess.run(["git", "-C", workspace, "add", "-N", "--", *new], capture_output=True, timeout=30)
+    if new and subprocess.run([*git, "add", "-N", "--", *new], capture_output=True, timeout=30).returncode:
+        return []
     return new
+
+
+def untrack_new_files(workspace: str, marked: list) -> None:
+    """Undo `track_new_files`: the files become untracked again, their content untouched."""
+    if marked:
+        subprocess.run(["git", "--literal-pathspecs", "-C", workspace, "reset", "-q", "--", *marked],
+                       capture_output=True, timeout=30)
 
 def run_git(path: str, *args: str) -> tuple:
     """`(returncode, stdout)` of `git -C path args`; `(127, "")` when git cannot run."""
@@ -850,11 +857,6 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
             say("nothing changed since the task started")
         return code
 
-    # New files are usually the change itself (a new test is the commonest quick task).
-    # Mark them intent-to-add so impact planners that refuse untracked inputs, such as
-    # proxima-api's Fast CI plan, still choose the scoped lane instead of a full selection.
-    track_new_files(workspace, changed)
-
     # 3. Light gate: lint, typecheck and the tests the change reaches (gate_run's task tier,
     # the same as a ship task), cheap first and stopping at the first that fails. A change
     # that goes to the audit runs the full suite instead of the affected tests.
@@ -874,20 +876,27 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     needs_review = risky or bool(handoff)
     approved = needs_review and _approval_stands(workspace, change, changed, cfg, require_all=bool(handoff))
     pending = needs_review and not approved and rounds < AUDIT_MAX_ROUNDS
-    planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
-    steps, skipped = list(planned["steps"]), dict(planned["skipped"])
-    full_suite = risky and pending and bool(commands.get("test"))
-    if full_suite:
-        steps = [st for st in steps if st[0] != "test"] + [("test", commands["test"], commands["test"])]
-        skipped.pop("test", None)
-    history = repo if _gate_cache.is_git(workspace) else ""
+    # New files are usually the change itself (a new test is the commonest quick task).
+    # Impact planners that refuse untracked inputs, such as proxima-api's Fast CI plan,
+    # would otherwise fall back to a full selection. The marks last only for the gate.
+    marked = track_new_files(workspace, changed)
+    try:
+        planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
+        steps, skipped = list(planned["steps"]), dict(planned["skipped"])
+        full_suite = risky and pending and bool(commands.get("test"))
+        if full_suite:
+            steps = [st for st in steps if st[0] != "test"] + [("test", commands["test"], commands["test"])]
+            skipped.pop("test", None)
+        history = repo if _gate_cache.is_git(workspace) else ""
 
-    def budget(slot, configured):
-        return _gate_run.step_budget(history, slot, configured, commands, cfg.gate_timeout_seconds)
-    report = _gate_run.run_steps(workspace, steps, budget, env=gate_vars or None, run=run, cache=True,
-                                 history_repo=history, skipped=skipped,
-                                 prepare=_gate_env.prepare_command(resolved, workspace, repo),
-                                 resolved=resolved)
+        def budget(slot, configured):
+            return _gate_run.step_budget(history, slot, configured, commands, cfg.gate_timeout_seconds)
+        report = _gate_run.run_steps(workspace, steps, budget, env=gate_vars or None, run=run, cache=True,
+                                     history_repo=history, skipped=skipped,
+                                     prepare=_gate_env.prepare_command(resolved, workspace, repo),
+                                     resolved=resolved)
+    finally:
+        untrack_new_files(workspace, marked)
     if _execution.admission_waiting(report["results"].values()):
         _gate_log.append(_gate_log.root_log_path(workspace), dict(
             _gate_log.summarize(report), kind="quick", repo=repo, base=record["base_sha"],

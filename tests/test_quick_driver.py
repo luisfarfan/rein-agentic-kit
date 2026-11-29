@@ -1430,21 +1430,25 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
         self.assertEqual(self.record(self.main)["base"], "develop")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 
 class TrackNewFilesTests(unittest.TestCase):
-    def test_new_change_files_become_intent_to_add_and_others_stay_untracked(self):
+    def test_new_files_are_marked_for_the_gate_and_unmarked_after(self):
         import subprocess as sp
         with tempfile.TemporaryDirectory() as root:
             sp.run(["git", "init", "-q", root], check=True)
-            for name in ("new_test.py", "scratch.txt"):
+            for name in ("new_test.py", "notes[1].txt"):
                 with open(os.path.join(root, name), "w") as handle:
                     handle.write("x\n")
-            self.assertEqual(quick_driver.track_new_files(root, ["new_test.py"]), ["new_test.py"])
+            marked = quick_driver.track_new_files(root, ["new_test.py", "notes[1].txt"])
+            self.assertEqual(sorted(marked), ["new_test.py", "notes[1].txt"])
             status = sp.run(["git", "-C", root, "status", "--porcelain"], capture_output=True, text=True).stdout
             self.assertIn(" A new_test.py", status)
-            self.assertIn("?? scratch.txt", status)
+            quick_driver.untrack_new_files(root, marked)
+            status = sp.run(["git", "-C", root, "status", "--porcelain"], capture_output=True, text=True).stdout
+            self.assertIn("?? new_test.py", status)
             self.assertEqual(quick_driver.track_new_files(root, []), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
