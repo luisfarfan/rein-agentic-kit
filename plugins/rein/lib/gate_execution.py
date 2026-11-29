@@ -193,3 +193,12 @@ def read_report(path: Path, status: int) -> dict:
 
 def admission_waiting(slots) -> bool:
     return any(slot.get("executionState") == "queue_timeout" for slot in slots)
+
+
+def queue_detail(slots) -> str:
+    """`queue_timeout after Ns in <slot>` for the first slot the engine did not admit; "" when none."""
+    for slot in slots or ():
+        if isinstance(slot, dict) and slot.get("executionState") == "queue_timeout":
+            seconds = (slot.get("queueMs") or 0) / 1000.0
+            return "queue_timeout after %gs in %s" % (round(seconds, 1), slot.get("slot") or "a check")
+    return ""

@@ -80,6 +80,9 @@ class TaskState:
     unblock_terminal: str = ""
     # Starts Orca aborted on that dialog (spaces the probes out).
     probes: int = 0
+    # The automatic wait of this task's gate for execution capacity (status "waiting"): `since`,
+    # `attempts`, `next_at`, `reason` and the `inputs` (head, tree) it started on. Survives restarts.
+    admission_wait: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -150,6 +153,9 @@ class ShipState:
     # A red full gate whose failing tests are being run alone (RunRepoGate.recheck): kept until
     # the recheck says FAIL or INCONCLUSIVE, the gate passes, or a fix task takes it.
     repo_gate_reds: dict = field(default_factory=dict)
+    # `{repo: wait}` of each full gate waiting for execution capacity (repo_gates "waiting"), as
+    # TaskState.admission_wait, plus the `recheck` it re-runs.
+    repo_waits: dict = field(default_factory=dict)
     # Every gate the owner resolved: `{gate, kind, task_id, question, answer}`. The auditor reads
     # them as binding, so it never asks the owner again what they already decided.
     owner_decisions: list = field(default_factory=list)
@@ -176,6 +182,11 @@ def answers_dir(repo_root: str, change: str) -> str:
 
 def _answer_file(repo_root: str, change: str, gate_id: str) -> str:
     return os.path.join(answers_dir(repo_root, change), re.sub(r"[^A-Za-z0-9._-]", "_", gate_id) + ".json")
+
+
+# The queued control that stops automatic capacity waits (`rein ship <change> --stop-wait`): its
+# resolution is "task:<id>", "repo:<name>" or "all". Not an Orca gate: the driver applies it.
+STOP_WAIT = "stop-wait"
 
 
 def write_answer(repo_root: str, change: str, gate_id: str, resolution: str, now: float) -> str:

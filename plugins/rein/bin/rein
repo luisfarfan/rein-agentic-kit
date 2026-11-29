@@ -68,6 +68,8 @@ Subcommands:
                       its .rein/ state on reboot: ship refuses it unless --allow-temp-root;
                       quick and plan-check warn.
                       --detach opens a new Orca tab that runs the loop, then returns
+                      --stop-wait [--task <id> | --repo <name>]: stop the automatic
+                      capacity waits of a running driver; each becomes an admission gate
                       exit 0 shipped and approved / 1 failed tasks or rejected audit /
                       2 usage / 126 preflight or environment. Never pushes or merges
   rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
@@ -1100,7 +1102,12 @@ def cmd_ship(argv: list[str]) -> int:
     Put the change name first: `_positional` treats the word after a bare flag
     as that flag's value, so `--dry-run <change>` is filtered out below.
     """
-    change = _positional([a for a in argv if a not in ("--dry-run", "--detach", "--allow-temp-root")])
+    change = _positional([a for a in argv if a not in ("--dry-run", "--detach", "--allow-temp-root", "--stop-wait")])
+    if "--stop-wait" in argv:
+        if not change or _flag_missing_value(argv, ("--task", "--repo")) or (_opt(argv, "task") and _opt(argv, "repo")):
+            print("usage: rein ship <change> --stop-wait [--task <id> | --repo <name>] [--root <plan repo>]")
+            return 2
+        return _ship.stop_wait(_opt(argv, "root", "."), change, task=_opt(argv, "task"), repo=_opt(argv, "repo"))
     agent, model = _opt(argv, "agent"), _opt(argv, "model")
     detach = "--detach" in argv
     usage = ("usage: rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] "

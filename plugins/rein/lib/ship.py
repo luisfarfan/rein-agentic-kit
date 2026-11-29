@@ -28,6 +28,7 @@ import affected as _affected
 import detect as _detect
 import failure_triage as _triage
 import gate as _gate
+import gate_cache as _gate_cache
 import gate_env as _gate_env
 import gate_execution as _execution
 import gate_log as _gate_log
@@ -531,6 +532,25 @@ def failure_detail(out: str) -> str:
         ran = ", ".join("%s [%s]" % (k, (v or {}).get("outcome")) for k, v in sorted(results.items()))
         return "the gate was not green but reported no failing check (%s)" % (ran or "nothing ran")
     return _fit_blocks(blocks, _FAILURE_CAP)
+
+
+def wait_snapshot(path: str) -> dict:
+    """What a capacity wait starts on: the worktree's HEAD and tree state (gate_cache.tree_state)."""
+    return {"head": head_sha(path), "tree": _gate_cache.tree_state(path)}
+
+
+def revalidate_wait(path: str, recorded: dict) -> str:
+    """Before an automatic re-run of a waiting gate: "" when there was no wait, else whether the
+    worktree is still what the wait started on. A change is not refused: the gate judges the current
+    state, and the log says so."""
+    if not recorded:
+        return ""
+    now = wait_snapshot(path)
+    if now == {k: recorded.get(k, "") for k in now}:
+        return "inputs unchanged since the capacity wait started (head %s)" % (now["head"][:12] or "?")
+    return ("inputs changed since the capacity wait started (head %s -> %s, tree %s); the gate re-runs "
+            "on the current state" % ((recorded.get("head") or "?")[:12], (now["head"] or "?")[:12],
+                                      "changed" if now["tree"] != recorded.get("tree") else "same"))
 
 
 class GateCancelled(Exception):
@@ -1053,6 +1073,8 @@ class _Driver:
             self.say("braked: %s" % a.reason)
         elif isinstance(a, sd.Finish):
             self.finished = True
+        elif isinstance(a, sd.Say):
+            self.say(a.text)
         return None
 
     def resend_brief(self, a) -> None:
@@ -1679,6 +1701,7 @@ class _Driver:
         root, say = getattr(self, "root", ""), self.say
         log, change = self.gate_log_path(), getattr(self, "change", "")
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
+        wait_inputs = dict(((getattr(self.state, "repo_waits", None) or {}).get(repo) or {}).get("inputs") or {})
         options = {"tier": "full"}
         if not recheck:
             base = _ready.base_commit(path, self.base_ref(repo))
@@ -1694,12 +1717,16 @@ class _Driver:
         def job(cancel=None):
             if not path:
                 return sd.RepoGateVerdict(repo, 126, "no worktree is recorded for %s" % repo, recheck)
+            revalidated = revalidate_wait(path, wait_inputs)
+            if revalidated:
+                say("%s full gate: %s" % (repo, revalidated))
             if recheck:
                 code, text = call_with(recheck_alone, recheck, path, timeout, env, cancel=cancel)
                 say("%s failing tests run alone: %s" % (repo, {0: "all pass", 1: "some still fail"}.get(
                     code, "could not run")))
                 waiting = code == _execution.QUEUE_EXIT
-                return sd.RepoGateVerdict(repo, 126 if waiting else code, text, recheck, waiting)
+                return sd.RepoGateVerdict(repo, 126 if waiting else code, text, recheck, waiting,
+                                          inputs=wait_snapshot(path) if waiting else {})
             try:
                 code, out = call_with(runner, path, True, timeout, repo=repo, env_root=root,
                                       cancel=cancel, **options)
@@ -1707,14 +1734,20 @@ class _Driver:
                 code, out = 126, "gate could not run: %s" % exc
             say("%s %s gate exit %s" % (repo, options["tier"], code))
             summary = _gate_log.summarize(out)
+            waiting = code == 126 and _execution.admission_waiting(summary["slots"])
             if log:
                 entry = dict(summary, kind="repo", change=change, repo=repo, worktree=path, exit=code)
                 entry.setdefault("tier", options["tier"])
                 if not entry["slots"] and code:
                     entry["error"] = (out or "")[-300:]
+                if revalidated:
+                    entry["waitInputs"] = revalidated
+                if waiting:
+                    entry["admission"] = _execution.queue_detail(summary["slots"])
                 _gate_log.append(log, entry)
-            return sd.RepoGateVerdict(repo, code, failure_detail(out) if code else "",
-                                      admission_waiting=code == 126 and _execution.admission_waiting(summary["slots"]))
+            reason = _execution.queue_detail(summary["slots"]) if waiting else (failure_detail(out) if code else "")
+            return sd.RepoGateVerdict(repo, code, reason, admission_waiting=waiting,
+                                      inputs=wait_snapshot(path) if waiting else {})
         return job
 
     def run_repo_gate(self, a):
@@ -1746,11 +1779,15 @@ class _Driver:
         plan_file = getattr(self.state, "plan_path", "")
         launch_head = getattr(task, "launch_head", "")
         inherited = self.root_protected()
+        wait_inputs = dict((getattr(task, "admission_wait", None) or {}).get("inputs") or {})
 
         def job(cancel=None):
             held, flagged = [], False
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
+            revalidated = revalidate_wait(path, wait_inputs)
+            if revalidated:
+                say("%s gate: %s" % (task_id, revalidated))
             try:
                 code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
                                       cancel=cancel, **tier)
@@ -1761,6 +1798,8 @@ class _Driver:
             entry = dict(_gate_log.summarize(out), kind="task", change=change, task=task_id, repo=repo,
                          dispatch=dispatch_id, worktree=path, gateExit=code)
             entry.setdefault("tier", tier.get("tier") or "default")
+            if revalidated:
+                entry["waitInputs"] = revalidated
             waiting = code == 126 and _execution.admission_waiting(entry["slots"])
             if not entry["slots"] and code:
                 entry["error"] = (out or "")[-300:]
@@ -1799,6 +1838,8 @@ class _Driver:
                     if code == 0:
                         waiting = vcode == _execution.QUEUE_EXIT
                         code, detail = 126, block[:_FAILURE_CAP]
+                        if waiting:
+                            detail = _execution.queue_detail([dict(verification_execution, slot="verification")])
                     else:
                         detail = _fit_blocks([("gate", detail.split("\n")),
                                               (block.split("\n", 1)[0], block.split("\n")[1:])], _FAILURE_CAP)
@@ -1859,11 +1900,15 @@ class _Driver:
                         code, detail = 1, _fit_blocks([(head, lines)], _FAILURE_CAP)
                     else:
                         detail = _fit_blocks([(head, lines), ("gate", detail.split("\n"))], _FAILURE_CAP)
+            if waiting and code == 126 and entry["slots"] and _execution.admission_waiting(entry["slots"]):
+                detail = _execution.queue_detail(entry["slots"])
+            if waiting:
+                entry["admission"] = detail[:300]
             if log:
                 _gate_log.append(log, dict(entry, exit=code))
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
-                                  admission_waiting=waiting)
+                                  admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {})
         return job
 
     def run_gate(self, a):
@@ -2025,6 +2070,12 @@ class _Driver:
     def apply_answers(self):
         """Resolve, as the coordinator, the gates the owner answered through `rein answer` (the mailbox)."""
         answers = ss.read_answers(self.root, self.change)
+        for a in [a for a in answers if a["gate"] == ss.STOP_WAIT]:
+            ss.drop_answer(self.root, self.change, a["gate"])
+            kind, _, name = a["resolution"].partition(":")
+            self.say("the owner stopped the automatic capacity wait (%s)" % (a["resolution"] or "all"))
+            self.feed(sd.WaitCancelled(task_id=name if kind == "task" else "", repo=name if kind == "repo" else ""))
+        answers = [a for a in answers if a["gate"] != ss.STOP_WAIT]
         if not answers:
             return
         try:
@@ -2174,7 +2225,7 @@ class _Driver:
             self.feed(event)
         # After the feed above: a recovered task's worker is held by `gating`, or already released.
         held = {t.dispatch_id for t in self.state.tasks.values()
-                if t.dispatch_id and t.status in ("running", "gating", "gated")}
+                if t.dispatch_id and t.status in ("running", "gating", "gated", sd.WAITING)}
         for row in rows:
             action = (row.get("projection") or {}).get("nextAction")
             kind = action.get("kind") if isinstance(action, dict) else ""
@@ -2222,6 +2273,13 @@ class _Driver:
         covered = {g.get("task_id") for g in list(self.state.gates.values()) + self.state.pending_gates}
         for t in self.state.tasks.values():
             if t.status == "gated" and t.id not in covered:
+                if getattr(t, "admission_wait", None):
+                    # It was waiting for execution capacity (its owner gate was lost): a wait again, never
+                    # a "timeout" whose retry would start a new implementer. The clock re-checks the budget.
+                    t.status = sd.WAITING
+                    t.admission_wait = dict(t.admission_wait, next_at=0.0)
+                    self.say("%s: restored its capacity wait (no new worker)" % t.id)
+                    continue
                 if t.dispatch_id:
                     # A worker may still be running (a lost timeout or question): retry/skip must
                     # stop it and see proof of exit, exactly like a timeout gate.
@@ -2235,6 +2293,11 @@ class _Driver:
                     question = "Task %s was waiting on a decision that was lost. Retry it, or skip it?" % t.id
                 self.state.pending_gates.append({
                     "task_id": t.id, "kind": kind, "message_id": "", "options": options, "question": question})
+        for repo, status in list(self.state.repo_gates.items()):
+            if status == "admission" and not any(g.get("kind") == "admission" and g.get("repo") == repo
+                                                 for g in list(self.state.gates.values()) + self.state.pending_gates):
+                self.state.repo_gates[repo] = sd.WAITING  # its owner gate was lost: wait again
+                self.state.repo_waits[repo] = dict(self.state.repo_waits.get(repo) or {}, next_at=0.0)
         if self.state.phase == "braked" and not any(
                 g.get("kind") == "brake" for g in list(self.state.gates.values()) + self.state.pending_gates):
             self.state.pending_gates.append({
@@ -2418,6 +2481,20 @@ class _Driver:
                 print(_tr.render_text(summary, recorded), flush=True)
             except Exception as exc:
                 self.say("tokens: report for %s failed: %s" % (path, exc))
+
+
+def stop_wait(root: str, change: str, task: str = "", repo: str = "", now: Callable[[], float] = time.time) -> int:
+    """`rein ship <change> --stop-wait [--task T | --repo R]`: queue the control that stops the
+    automatic capacity waits of a running driver; each one it names becomes the owner's admission
+    gate (retry | skip), with what the wait saw."""
+    root = os.path.abspath(root)
+    if not os.path.exists(ss.state_path(root, change)):
+        print("ship: no ship run for %r under %s" % (change, root))
+        return 1
+    resolution = "task:%s" % task if task else ("repo:%s" % repo if repo else "all")
+    ss.write_answer(root, change, ss.STOP_WAIT, resolution, now())
+    print("ship: queued: the driver stops the automatic capacity wait (%s) and asks you instead" % resolution)
+    return 0
 
 
 def ship_tab_title(change: str) -> str:

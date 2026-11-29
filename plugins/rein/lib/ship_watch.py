@@ -237,6 +237,8 @@ def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
             if remaining <= 0 and dead_polls == 0:
                 print("WAITING %s: no unqueued, non-skipped question or completion observed (phase %s); "
                       "continue waiting in this agent turn" % (change, phase), flush=True)
+                for line in sa.wait_lines(sa._read_state(state_file) or {}, time.time()):
+                    print(line, flush=True)  # automatic waits: status, never a question to answer
                 return 0
             sleep(min(WATCH_POLL_SECONDS, remaining) if remaining > 0 else WATCH_POLL_SECONDS)
         else:

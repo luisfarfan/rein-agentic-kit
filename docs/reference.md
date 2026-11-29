@@ -31,6 +31,13 @@ rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run 
                  # Rings the terminal bell when a gate opens and when the run ends, so Orca
                  # notifies you from a background tab. If Orca restarts mid-run (an update),
                  # it waits up to 10 minutes for Orca and resumes by itself, up to 3 times.
+                 # A gate the project's execution engine did not admit (gate.execution queue
+                 # timeout) waits and re-runs by itself: same worker attempt, no retry spent,
+                 # 30 s doubling to 5 min, within ship.admissionWaitMinutes; then an `admission`
+                 # gate asks you with the diagnostic. The wait survives a driver restart.
+rein ship <change> --stop-wait [--task <id> | --repo <name>] [--root <plan repo>]
+                 # stop the automatic capacity waits of a running driver (all, one task's, or one
+                 # repo's full gate): each becomes an `admission` gate (retry | skip) at once.
 rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
                  # No text: list the owner gates a running ship is waiting on (question,
                  # options). With text: resolve one (option gates take one of their options,
@@ -39,13 +46,15 @@ rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
                  # .rein/ship/<change>.answers/ and the driver applies it within ~15 s.
                  # Exit: 0 ok (listing with nothing pending prints `no questions pending` and is still 0) ·
                  # 1 Orca error, or text given with no question pending · 2 usage (ambiguous or invalid)
+                 # A listing also prints `status:` lines for automatic capacity waits: not questions.
 rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip <id,id>]
                  # block until the run needs you: prints PENDING <gate> for every open gate
                  # on its first poll, then QUESTION <gate> (full text, options) for new ones,
                  # FINISHED (audit result, task statuses) or STOPPED (driver not running), then
                  # exits 0. The caller must collect its output; a background process does not
                  # resume an ended agent turn. Nothing is hidden across restarts.
-                 # --timeout (0 < seconds <= 300): WAITING/exit 0 after that polling window.
+                 # --timeout (0 < seconds <= 300): WAITING/exit 0 after that polling window,
+                 # followed by a `status:` line per automatic capacity wait (nothing to answer).
                  # Ship uses 60, then immediately renews the wait within the same agent turn.
                  # An in-flight Orca/process probe retains its existing subprocess timeout.
                  # An unresolved driver-liveness grace finishes before WAITING, even beyond
@@ -227,6 +236,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.maxRetries` | `2` | Fresh workers a red task gets before the owner is asked (`retry_exhausted`). A worker that fails exactly as the one before it (same failure once ids, shas, timings and temp paths are set aside) asks at once: another worker would meet it again, e.g. the guard's "wrote outside its worktree" about a commit in another checkout. The question says what a worker cannot do (`rein accept-outside` …); the text a retry is given has no colour codes |
 | `ship.maxAuditRounds` | `2` | Audit + fix rounds. When it runs out with blocking findings the gate offers `fix` (one more round), `accept` or `reject` |
 | `ship.taskTimeoutMinutes` | `45` | Wall time per task (its gating included) before a `timeout` gate opens |
+| `ship.admissionWaitMinutes` | `120` | How long a task or repo gate the execution engine did not admit (queue timeout, exit 75) keeps re-running by itself (30 s doubling to 5 min, same worker attempt, no retry spent, no worker slot held) before an `admission` gate asks you with the diagnostic; `0` = ask at once |
 | `ship.stallMinutes` | `10` | A worker or quick agent with no sign of work (no commit, edit or question) that long after launch asks the owner; `0` = never |
 | `ship.trustProbeSeconds` | `30` | Startup dialogs, below. Must be positive: `0` or a bad value keeps the default |
 | `ship.launchProfile` | `default` | `lean`: before a Claude **implementer** starts in an existing worktree, Rein puts a `.claude/settings.local.json` there that turns your user plugins off and denies the tools a worker never uses (Agent, Artifact, Workflow, Skill …; never ToolSearch). Measured: 59.0k → 21.2k tokens of startup context, re-read on every turn. Only where git ignores the file; the owner's own file is put back before the audit (auditors always run on the default) and when the run stops. The first worker of a repo starts on the default (Orca creates its worktree at launch). Check it with `rein benchmark startup` |
@@ -606,6 +616,7 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | `audit_exhausted` | blocking findings after `maxAuditRounds` | `fix` · `accept` · `reject` |
 | `audit_timeout` · `audit_failed` | the audit timed out / could not run | `retry` · `skip` / `retry-audit` · `accept` · `reject` |
 | `audit_guard` | the auditor edited protected config or wrote outside its worktree; its verdict is held | `retry-audit` · `accept` · `reject` |
+| `admission` | a gate the execution engine did not admit kept waiting past `admissionWaitMinutes`, or you ran `rein ship <change> --stop-wait` (until then it is a status, not a question) | `retry` (wait again, a run now) · `skip` |
 | `brake` | no eligible provider has verified capacity: a configured percentage limit, unknown usage or an unusable observation (also applies to `--agent` overrides) | `retry` · `pause` |
 
 **After a held audit verdict.** In `rein ship`, `audit_guard` keeps the verdict Rein did not take:
