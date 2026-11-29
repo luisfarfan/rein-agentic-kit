@@ -13,7 +13,8 @@ class IntegrationReadyTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(folder.name) / "worktree"
+        self.root.mkdir()
         self.hook = self.root / "scripts/queue.sh"
         self.hook.parent.mkdir()
         self.hook.write_text('case "$1" in eligible) exit 0 ;; *) exit 75 ;; esac\n')
@@ -24,9 +25,21 @@ class IntegrationReadyTest(unittest.TestCase):
         self.git("add", ".")
         self.git("-c", "user.name=Tester", "-c", "user.email=tester@example.com",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "Base")
+        origin = Path(folder.name) / "origin.git"
+        self.git("init", "--bare", "-q", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+    def test_unpublished_base_cannot_authorize_scoped_gates(self):
+        with self.hook.open("a") as hook:
+            hook.write("# Unpublished hook\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=Tester", "-c", "user.email=tester@example.com",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "Local base")
+        self.assertEqual(integration_ready.resolve(self.root, "HEAD"), ())
 
     def test_only_the_exact_base_hook_can_choose_scoped_gates(self):
         resolve = integration_ready.resolve

@@ -4,6 +4,8 @@ import json
 import subprocess
 from pathlib import Path
 
+INTEGRATION_BRANCH = "refs/heads/develop"
+
 
 def base_commit(root, ref):
     if not root or not ref:
@@ -15,6 +17,20 @@ def base_commit(root, ref):
         ).strip()
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def integrated(root, base):
+    tip = subprocess.check_output(
+        ["git", "--no-replace-objects", "ls-remote", "--refs", "origin", INTEGRATION_BRANCH],
+        cwd=root, stderr=subprocess.DEVNULL, timeout=10, text=True,
+    ).split()
+    if len(tip) != 2 or tip[1] != INTEGRATION_BRANCH or base_commit(root, tip[0]) != tip[0]:
+        return False
+    result = subprocess.run(
+        ["git", "--no-replace-objects", "merge-base", "--is-ancestor", base, tip[0]],
+        cwd=root, stderr=subprocess.DEVNULL, timeout=10,
+    )
+    return result.returncode == 0
 
 
 def unchanged_file(root, base, name):
@@ -57,6 +73,8 @@ def resolve(root, base):
             return ()
         scripts = [word for word in command if "/" in word]
         if not scripts or any(unchanged_file(root, base, word) is None for word in scripts):
+            return ()
+        if not integrated(root, base):
             return ()
         check = subprocess.run([*command, "eligible", base], cwd=root, timeout=30,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
