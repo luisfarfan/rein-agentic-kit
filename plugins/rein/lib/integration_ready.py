@@ -8,6 +8,7 @@ way it is unavailable comes back with its reason, so no caller falls back in sil
 """
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -146,6 +147,58 @@ def resolve(root, base):
         return tuple(command), ""
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
         return (), "the handoff check failed: %s: %s" % (type(error).__name__, _tail(error))
+
+
+def status(root, base, change):
+    """`(payload, branch, reason)`: what `<prefix> status <change>` says of a handed-off change (one
+    JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
+    `(None, branch, why not)`; exit 78 is "unsupported", for the caller's fallback."""
+    try:
+        command, branch, _sha, why = _handoff(root, base)
+        if not command:
+            return None, branch, why
+        result = subprocess.run([*command, "status", change], cwd=Path(root).resolve(), timeout=30,
+                                capture_output=True, text=True)
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
+        return None, DEFAULT_BRANCH, "the status check failed: %s: %s" % (type(error).__name__, _tail(error))
+    if result.returncode == STATUS_UNSUPPORTED:
+        return None, branch, "the queue does not support `status` (exit 78)"
+    if result.returncode:
+        detail = _tail(result.stderr or result.stdout)
+        return None, branch, "`status` exited %d%s" % (result.returncode, ": " + detail if detail else "")
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        return None, branch, "`status` printed no JSON object: %s" % _tail(result.stdout)
+    if not isinstance(payload, dict) or payload.get("state") not in STATUS_STATES + ("published",):
+        return None, branch, "`status` printed an unknown state: %s" % _tail(json.dumps(payload)[:300])
+    return payload, branch, ""
+
+
+def fetch(root, branch=DEFAULT_BRANCH):
+    """Bring origin/<branch> up to date for an ancestry proof; never prompts. "" or why it failed."""
+    try:
+        result = subprocess.run(["git", "fetch", "--quiet", "origin", "--", branch], cwd=root, timeout=60,
+                                capture_output=True, text=True, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError) as error:
+        return "git fetch failed: %s" % _tail(error)
+    return "" if result.returncode == 0 else "git fetch failed: %s" % _tail(result.stderr or result.stdout)
+
+
+def contains(root, head, branch=DEFAULT_BRANCH):
+    """`(True | False | None, why)`: whether the commit `head` is in origin/<branch> (None = unknown)."""
+    if not root or not head:
+        return None, "no checkout or commit to check"
+    try:
+        failed = fetch(root, branch)
+        tip = remote_tip(root, branch)
+        if not tip:
+            return None, "origin/%s is not known here%s" % (branch, " (%s)" % failed if failed else "")
+        if is_ancestor(root, head, tip):
+            return True, "%s is in origin/%s (%s)" % (head[:12], branch, tip[:12])
+        return False, "%s is not in origin/%s (%s)" % (head[:12], branch, tip[:12])
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return None, "the ancestry check failed: %s" % _tail(error)
 
 
 def enqueue(root, base, change, review_root, say):

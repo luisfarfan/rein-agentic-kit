@@ -25,6 +25,7 @@ import time
 from typing import Callable
 
 import affected as _affected
+import delivery as _delivery
 import detect as _detect
 import failure_triage as _triage
 import gate as _gate
@@ -43,6 +44,7 @@ import quota
 import roles as _roles
 import ship_decide as sd
 import ship_state as ss
+import ship_watch as _watch
 import startup_dialog as _dialog
 import token_report as _tr
 import verify as _verify
@@ -2680,21 +2682,33 @@ class _Driver:
         except Exception as exc:  # best effort, never crash a finished run
             self.say("usage report unavailable: %s" % exc)
         self.token_report(delta)
+        pending = []
         if ok:
             bindings = getattr(self.state, "integration_bases", {})
-            pending = []
             for repo, path in self.state.worktree_paths.items():
+                self.state.delivery_heads[repo] = head_sha(path) if os.path.isdir(path) else ""
+                self.state.delivery_repos[repo] = {"state": "reviewed", "detail": "approved; no integration handoff"}
                 base = bindings.get(repo)
                 if not base:
                     continue
                 review_root = self.state.audit_root or path
                 # Every repo is handed off and reported, even after one that could not be.
-                if not _ready.enqueue(path, base, self.change, review_root,
-                                      lambda text, repo=repo: self.say("%s: %s" % (repo, text))):
+                if _ready.enqueue(path, base, self.change, review_root,
+                                  lambda text, repo=repo: self.say("%s: %s" % (repo, text))):
+                    self.state.delivery_repos[repo] = {"state": "queued", "detail": "queued at base %s" % base[:12]}
+                else:
+                    self.state.delivery_repos[repo]["detail"] = "approved; the integration handoff is pending"
                     pending.append(repo)
-            if pending:
-                self.say("integration handoff pending for %s; the rest were handed off" % ", ".join(pending))
-                return 126
+            states = [r["state"] for r in self.state.delivery_repos.values()]
+            self.state.delivery = _delivery.least(states) or self.state.delivery
+            self.save()
+        if self.state.delivery:
+            self.say("delivery: %s%s" % (_delivery.label(self.state.delivery),
+                                         "; `rein ship %s --status` refreshes it" % self.change
+                                         if _delivery.rank(self.state.delivery) < _delivery.rank("integrated") else ""))
+        if pending:
+            self.say("integration handoff pending for %s; the rest were handed off" % ", ".join(pending))
+            return 126
         return 0 if ok else 1
 
     def token_report(self, delta=None):
@@ -2727,6 +2741,56 @@ def stop_wait(root: str, change: str, task: str = "", repo: str = "", now: Calla
     resolution = "task:%s" % task if task else ("repo:%s" % repo if repo else "all")
     ss.write_answer(root, change, ss.STOP_WAIT, resolution, now())
     print("ship: queued: the driver stops the automatic capacity wait (%s) and asks you instead" % resolution)
+    return 0
+
+
+def delivery_status(root: str, change: str, client=None, driver_alive=None) -> int:
+    """`rein ship <change> --status`: where the change is now (delivery.py), per repo. Asks the
+    project's queue (`<integrationReady> status <change>`), else proves integration by ancestry in
+    origin/<integration branch>; never calls an approval or a queue entry integrated. The ship state
+    is updated only when no driver runs it."""
+    root = os.path.abspath(root)
+    path = ss.state_path(root, change)
+    try:
+        state = ss.load(path)
+    except ss.ShipStateCorrupt as exc:
+        print("ship: %s" % exc)
+        return 1
+    if state is None:
+        print("ship: no ship run for %r under %s" % (change, root))
+        return 1
+    checkouts = {}
+    if client is not None:
+        try:
+            checkouts = {r.get("displayName"): str(r.get("path") or "")
+                         for r in client.repo_list().get("repos") or [] if isinstance(r, dict)}
+        except OrcaError:
+            checkouts = {}
+    approved = state.audit_result == "approved"
+    floor = state.delivery or ("implemented" if sd._all_done(state) else "")
+    lines = []
+    for repo, wt in sorted(state.worktree_paths.items()):
+        here = wt if wt and os.path.isdir(wt) else checkouts.get(repo, "")
+        head = head_sha(wt) if wt and os.path.isdir(wt) else state.delivery_heads.get(repo, "")
+        repo_floor = (state.delivery_repos.get(repo) or {}).get("state") or floor
+        if not here or not head:
+            lines.append((repo, repo_floor, "no checkout or commit to check (the worktree is gone and Orca "
+                                            "names no checkout)"))
+            continue
+        base = state.integration_bases.get(repo, "") if approved else ""
+        found, detail = _delivery.repo_delivery(here, head, base, change, repo_floor)
+        lines.append((repo, found, detail))
+    overall = _delivery.least([s for _r, s, _d in lines]) or floor
+    note = "" if approved or _delivery.rank(overall) < _delivery.rank("integrated") else         " (audit %s)" % (state.audit_result or "not approved")
+    print("delivery %s: %s%s" % (change, _delivery.label(overall), note))
+    for repo, found, detail in lines:
+        print("  %s: %s -- %s" % (repo, found or "unknown", detail))
+    alive = driver_alive if driver_alive is not None else (lambda c: _watch.driver_alive(c, root=root))
+    if state.phase == "done" and not alive(change):
+        state.delivery = overall
+        for repo, found, detail in lines:
+            state.delivery_repos[repo] = {"state": found, "detail": detail[:300]}
+        ss.save(state, path)
     return 0
 
 

@@ -16,6 +16,7 @@ import subprocess
 import time
 from typing import Callable, Optional
 
+import delivery as _delivery
 import ship_answer as sa
 import ship_state as ss
 from orca_client import OrcaClient, OrcaError
@@ -171,7 +172,9 @@ def _poll(root: str, change: str, client: OrcaClient, printed: set, first: bool)
     if state is not None and phase == "done":
         tasks = state.get("tasks") if isinstance(state.get("tasks"), dict) else {}
         line = ", ".join("%s %s" % (tid, (t or {}).get("status", "?")) for tid, t in sorted(tasks.items()))
-        print("FINISHED %s: audit %s" % (change, state.get("audit_result") or "none"))
+        delivered = str(state.get("delivery") or "")
+        print("FINISHED %s: audit %s%s" % (change, state.get("audit_result") or "none",
+                                          "; delivery %s" % _delivery.label(delivered) if delivered else ""))
         print("tasks: %s" % (line or "none"))
         return 0, phase
     if state is not None:

@@ -64,7 +64,8 @@ unattended monitoring. REIN does not install an automation or inject terminal in
   `status:` lines after it (a gate waiting for execution capacity, re-run by the driver
   itself) are progress to report, never a question to relay or answer.
   Unknown phase after an Orca error is uncertainty, not evidence that nothing is pending.
-- `FINISHED`: report tasks and audit honestly, then end supervision. It does not
+- `FINISHED`: report tasks, audit and delivery honestly (`delivery queued (not integrated yet)`
+  is not integrated; `rein ship <change> --status` refreshes it), then end supervision. It does not
   authorize pushing or cleanup. `STOPPED`: explain the stopped driver and obtain
   the owner's resume decision; never start a duplicate driver automatically.
 

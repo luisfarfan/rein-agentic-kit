@@ -164,6 +164,12 @@ class ShipState:
     repo_waits: dict = field(default_factory=dict)
     # Why ready tasks are held back: "<ids> waiting for a host worker slot (n/N in use by: ...)"; "" none.
     host_wait: str = ""
+    # Where the change is (delivery.py): implemented -> reviewed -> queued -> verifying -> integrated
+    # -> published; "" before every task is done. `delivery_repos` = {repo: {"state", "detail"}};
+    # `delivery_heads` = {repo: the worktree HEAD at the end}, the commits an ancestry proof checks.
+    delivery: str = ""
+    delivery_repos: dict = field(default_factory=dict)
+    delivery_heads: dict = field(default_factory=dict)
     # Every gate the owner resolved: `{gate, kind, task_id, question, answer}`. The auditor reads
     # them as binding, so it never asks the owner again what they already decided.
     owner_decisions: list = field(default_factory=list)

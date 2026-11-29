@@ -576,6 +576,8 @@ def _verify_repos(state: ShipState, actions: list) -> None:
     The full suite is the authoritative gate; a task's own gate only ran the tests its
     change reaches. A repo whose code did not change since its last pass costs nothing
     (the gate cache). No worktree means nothing was built here: straight to the audit."""
+    if not state.delivery:
+        state.delivery = "implemented"  # every task is done (delivery.py)
     repos = list(state.worktrees)
     if not repos:
         _start_audit(state, actions)
@@ -1381,6 +1383,8 @@ def _end_audit(state: ShipState, actions: list, result: str) -> None:
         actions.append(Release(state.audit_dispatch))
         state.audit_dispatch = ""
     state.audit_result = result
+    if result == "approved" and state.delivery in ("", "implemented"):
+        state.delivery = "reviewed"  # approved is not queued, let alone integrated
     state.phase = "done"
     actions.append(Finish())
 

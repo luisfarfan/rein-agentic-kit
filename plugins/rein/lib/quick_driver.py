@@ -30,6 +30,7 @@ try:
 except ImportError:  # not POSIX: no lock between processes, only the atomic replace
     fcntl = None
 
+import delivery as _delivery
 import detect as _detect
 import gate as _gate
 import gate_cache as _gate_cache
@@ -805,6 +806,25 @@ def _outside_verdict(record: dict, accept_outside: bool, say, accept=None, unmat
     return problems, pending, accepted, broken
 
 
+def _deliver(workspace: str, state: str, say: Callable[[str], None]) -> None:
+    """Record and say where the quick change is (delivery.py); a record that cannot be written
+    is said, never a failure of the verdict."""
+    try:
+        update_record(workspace, lambda live: live.update(delivery=state))
+    except OSError as error:
+        say("could not record the delivery state: %s" % error)
+    say("delivery: %s" % _delivery.label(state))
+
+
+def _hand_off(workspace: str, base: str, change: str, say: Callable[[str], None]) -> int:
+    """After an approval: queue it when there is a handoff; `queued` only once the queue took it."""
+    if not _ready.enqueue(workspace, base, change, workspace, say):
+        _deliver(workspace, "reviewed", say)
+        return 126
+    _deliver(workspace, "queued" if base else "reviewed", say)
+    return 0
+
+
 def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
                clock: Callable[[], float] = time.time, env: dict = os.environ,
                say: Callable[[str], None] = print, accept_outside: bool = False,
@@ -966,6 +986,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
 
     # 4. Audit when risk or an integration handoff requires independent approval.
     if not needs_review:
+        _deliver(workspace, "implemented", say)
         return 0
     if handoff and not record.get("integration_handoff"):
         try:
@@ -977,7 +998,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
             return 126
     if approved:  # an APPROVED review that still matches the files: nothing to launch
         say("auditoría vigente: aprobada")
-        return 0 if _ready.enqueue(workspace, handoff_base, change, workspace, say) else 126
+        return _hand_off(workspace, handoff_base, change, say)
     if rounds >= AUDIT_MAX_ROUNDS:
         say("dos rondas de auditoría: decide tú. Último resultado:")
         for line in _last_blocking(workspace, record, change):
@@ -995,9 +1016,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         options = {"task_base": handoff_base} if handoff_base else {}
         status = _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
                         brake_percent=cfg.brake_percent, **options)
-        if status == 0 and not _ready.enqueue(workspace, handoff_base, change, workspace, say):
-            return 126
-        return status
+        return _hand_off(workspace, handoff_base, change, say) if status == 0 else status
     except OrcaError as error:
         return _failed(say, error)
     except OSError as error:

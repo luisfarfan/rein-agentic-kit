@@ -43,6 +43,13 @@ rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run 
                  # timeout) waits and re-runs by itself: same worker attempt, no retry spent,
                  # 30 s doubling to 5 min, within ship.admissionWaitMinutes; then an `admission`
                  # gate asks you with the diagnostic. The wait survives a driver restart.
+rein ship <change> --status [--root <plan repo>]
+                 # where the change is: implemented → reviewed → queued → verifying → integrated
+                 # (→ published, only when the project's queue reports it), per repo and overall
+                 # (the least advanced repo). Asks `<gate.integrationReady> status <change>`; when the
+                 # queue cannot say (exit 78) or there was no handoff, only the change's commits being
+                 # in origin/<gate.integrationBranch> prove `integrated`. Updates the ship state when
+                 # no driver runs it. The driver's end and `rein watch`'s FINISHED say the same.
 rein ship <change> --stop-wait [--task <id> | --repo <name>] [--root <plan repo>]
                  # stop the automatic capacity waits of a running driver (all, one task's, or one
                  # repo's full gate): each becomes an `admission` gate (retry | skip) at once.
@@ -410,6 +417,16 @@ queues it. When the handoff is unavailable, the driver says why (not configured,
 or the config changed since the base, the base not yet published, `eligible` refused with its output
 tail) and runs the full gate itself; in `finish`, every repo is handed off and reported, even after
 one that could not be.
+
+`<prefix> status <change>` (optional) prints one JSON object: `{"change", "state": waiting | held |
+verifying | integrated | failed | stalled | unknown, "base", "candidate", "run", "diagnostic",
+"queued_at", "published_at"}`; exit 78 means the verb is unsupported. It feeds the **delivery** state
+(`implemented → reviewed → queued → verifying → integrated → published`) that `rein ship <change>
+--status`, the driver's end, `rein watch` and `rein quick done` report: approved is `reviewed`, a queue
+entry is `queued`, and nothing is `integrated` without the queue's word or the ancestry proof. `rein
+done` already removes a worktree only once its commits are in `origin/<base>`. Rein has no dependency
+between changes (plans' `Depends on:` are within one plan), so a change that needs another's code in
+the integration branch waits for that change's `integrated`, by the owner.
 
 **`gate.affected`** maps a change to tests:
 
