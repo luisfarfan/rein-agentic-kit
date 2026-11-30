@@ -1,6 +1,6 @@
 """Python 3.9 is a supported floor, and it broke silently for eight changes.
 
-CI ran 3.9 and 3.12, and now runs only 3.12: this static check is what is left for 3.9. While the runner was blocked on billing, the floor was
+CI runs 3.9 and 3.12. While the runner was blocked on billing, the floor was
 checked by hand -- once -- and reported clean. It was clean when it ran, and
 then `tests/test_run_duration.py` shipped `ts: str | None = None` in a
 function signature with no `from __future__ import annotations`, and 3.9

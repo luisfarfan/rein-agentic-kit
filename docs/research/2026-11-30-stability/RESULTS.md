@@ -3,6 +3,8 @@
 Aggregates only, from one machine. **Tokens processed are not quota or billing.** Nothing here supports a
 saving, speed or quality claim.
 
+**Corrected in 2.3.1:** the verification figures below are too low. See the [new measures and adoption steps](2.3.1.md).
+
 ## Defects in 2.2.0, reproduced and fixed
 
 The same inputs, run on the 2.2.0 code and on this release:

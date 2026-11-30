@@ -998,8 +998,9 @@ _MODEL = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-\d+)*")
 
 
 def _public_model(model: str) -> str:
-    """A known model's short name, else "other": a deployment name or ARN may hold an account id."""
-    return _short_model(model) if _MODEL.fullmatch(model) else "other"
+    """A known model's short name, "unknown" when the record has none, else "other": a deployment
+    name or ARN may hold an account id."""
+    return _short_model(model) if _MODEL.fullmatch(model) else "unknown" if model == "unknown" else "other"
 
 
 def _median(values: list) -> int:
@@ -1102,16 +1103,14 @@ def sessions_report(days: float = 30, projects_dir: str | None = None, now: date
             continue
         cat = scan["category"]
         stats = _ur.file_stats(msgs, scan["compact_seqs"])
-        if scan["main"]:
-            usage.add_main(cat, msgs, stats, scan["first_len"], new_commands)
-        else:
-            raw = [m.model for m in msgs]
-            observed = max(set(raw), key=raw.count)
-            usage.add_sub(msgs, stats, _ur.read_sidecar(scan["path"]), _public_model(observed), observed)
-        cats[cat].add_file(msgs)
         by_model: dict = defaultdict(list)
         for m in msgs:
             by_model[_public_model(m.model)].append(m)
+        if scan["main"]:
+            usage.add_main(cat, msgs, stats, scan["first_len"], new_commands)
+        else:
+            usage.add_sub(msgs, stats, _ur.read_sidecar(scan["path"]), by_model)
+        cats[cat].add_file(msgs)
         for model, group in by_model.items():
             models.setdefault((cat, model), _Bucket()).add_file(group)
         if not scan["main"]:
