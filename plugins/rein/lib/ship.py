@@ -518,15 +518,14 @@ def _red_results(results: dict) -> list:
                      and not (res.get("errorLines") or res.get("outputHead")))]
 
 
-def red_checks(out: str) -> list:
-    """The failure_triage.check_kind of every red slot of a `rein gate --json` report; [] when it
-    does not parse."""
+def red_checks(out: str):
+    """The failure_triage.check_kind of every red slot of a `rein gate --json` report ([] when none
+    is red); None when the report does not parse."""
     try:
-        return [_triage.check_kind(slot, str(res.get("outcome")), "\n".join(
-                    str(x) for x in [*(res.get("errorLines") or []), *(res.get("outputHead") or [])]))
+        return [_triage.check_kind(slot, str(res.get("outcome")), res.get("errorLines"), res.get("outputHead"))
                 for slot, res in _red_results(json.loads(out or "")["report"]["results"])]
     except (ValueError, KeyError, TypeError, AttributeError):
-        return []
+        return None
 
 
 def failure_detail(out: str) -> str:
@@ -756,7 +755,7 @@ def run_task_verification(command: str, path: str, timeout: float, env: dict = N
                           execution: object = None, execution_slot: str = "verification", cancel=None,
                           execution_report: dict | None = None, result: dict | None = None) -> tuple:
     """Run Verification in its worktree using the gate's result and exit contract.
-    `result["outcome"]` gets its structured outcome.
+    `result` gets its structured outcome and the same evidence a gate slot reports.
 
     Exit 75 means admission expired before the command started.
     """
@@ -765,11 +764,14 @@ def run_task_verification(command: str, path: str, timeout: float, env: dict = N
     if execution_report is not None:
         execution_report.update(res.execution)
     if result is not None:
-        result["outcome"] = res.outcome
+        result.update(outcome=res.outcome, errorLines=_verify.failure_lines(res.output or ""),
+                      outputHead=list(res.output_head or []))
     if res.execution.get("executionState") == "queue_timeout":
         return _execution.QUEUE_EXIT, res.error
     if res.outcome == _verify.OUTCOME_OK:
         if _verify._looks_like_synthetic_target_noise("\n".join(res.output_head)):
+            if result is not None:
+                result["outcome"] = "proves_nothing"
             return 1, "the verification selected no tests"
         return 0, ""
     if res.outcome == _verify.OUTCOME_NOT_INVOCABLE:
@@ -778,6 +780,8 @@ def run_task_verification(command: str, path: str, timeout: float, env: dict = N
     if res.outcome == _verify.OUTCOME_TIMEOUT:
         lines = ["timed out after %gs" % timeout] + lines
     elif "pytest" in command and res.exit_code == 5:
+        if result is not None:
+            result["outcome"] = "proves_nothing"
         lines = ["pytest selected no tests (exit 5): this verification confirms nothing"] + lines
     return 1, "\n".join(lines)
 
@@ -1633,7 +1637,7 @@ class _Driver:
         task.starting, task.dispatch_id, task.status = "", str(row["dispatchId"]), "running"
         self._record_worktree(task.repo, self._row_worktree(row))
         if agent:  # what runs, not what a later request asked for
-            task.agent, task.model = agent, model or task.model
+            task.agent, task.model = agent, model  # "" when Orca does not say which model
         if task.agent and task.agent not in self.state.launched_agents:
             self.state.launched_agents.append(task.agent)
         refused = self.mark_refused(task, agent, model)
@@ -2238,8 +2242,10 @@ class _Driver:
                     say("%s verification could not run ($ %s): %s; the gate alone decides"
                         % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                 elif vcode != 0:
-                    timed_out = vresult.get("outcome") == _verify.OUTCOME_TIMEOUT
-                    vchecks = [_triage.check_kind("verification", "timeout" if timed_out else "failed", vtext)]
+                    if reused is None:  # a reused step is already among the gate's own checks
+                        vchecks = [_triage.check_kind(
+                            "verification", vresult.get("outcome") or "failed",
+                            vresult.get("errorLines", [vtext]), vresult.get("outputHead"))]
                     block = _verification_block(command, vcode, vtext)
                     if code == 0:
                         code, detail = vcode, block[:_FAILURE_CAP]
@@ -2293,6 +2299,9 @@ class _Driver:
                         code, detail = 1, _fit_blocks([(head, lines)], _FAILURE_CAP)
                     else:
                         detail = _fit_blocks([(head, lines), ("gate", detail.split("\n"))], _FAILURE_CAP)
+            checks = red_checks(out) if code else None
+            if code and (checks is not None or vchecks or policy):
+                checks = (checks or []) + vchecks + policy
             if waiting and code == 126 and entry["slots"] and _execution.admission_waiting(entry["slots"]):
                 detail = _execution.queue_detail(entry["slots"])
             if waiting:
@@ -2302,7 +2311,7 @@ class _Driver:
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
-                                  checks=(red_checks(out) + vchecks + policy) if code else [])
+                                  checks=checks)
         return job
 
     def run_gate(self, a):

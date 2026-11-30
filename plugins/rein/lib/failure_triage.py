@@ -82,33 +82,39 @@ def red_slots(text: str) -> set:
     return set(_RED_SLOT.findall(clean(text)))
 
 
-def check_kind(slot: str, outcome: str, text: str) -> str:
+def check_kind(slot: str, outcome: str, error_lines, output_head=()) -> str:
     """code | infra | unclear | blocked | timeout | unproven: what one red check says.
 
-    `slot` and `outcome` come from the structured result. `text` is the command's own output:
-    it can only show an environment failure inside that check, never stand for another one."""
+    Every argument comes from that check's structured result, so its output can only show an
+    environment failure inside it, never stand for another check. An environment failure that
+    only the first lines show may be startup noise: unclear, so the owner is asked."""
     if outcome != "failed":
         return {"timeout": "timeout", "not_invocable": "blocked", "inconclusive": "blocked"}.get(outcome, "unproven")
-    body = clean(text)
-    if slot in ("lint", "typecheck", "build") or not _INFRA.search(body):
+    errors, head = (clean("\n".join(str(x) for x in lines or ())) for lines in (error_lines, output_head))
+    body = errors if errors.strip() else head
+    if slot in ("lint", "typecheck", "build"):
         return "code"
+    if not _INFRA.search(body):
+        return "unclear" if _INFRA.search(head) else "code"
     rest = "\n".join(line for line in body.splitlines() if not _INFRA.search(line))
     return "unclear" if _ERROR.search(rest) else "infra"
 
 
-def is_blocked(reason: str, checks=()) -> bool:
+def is_blocked(reason: str, checks=None) -> bool:
     """No check proved the code red and at least one could not judge it: the owner is asked.
 
     `checks` are the `check_kind`s of the verdict, plus "policy" when the guard rejected the
-    change. A timeout or a check that proved nothing stays red, as `rein gate` decides. With no
-    structured result (a crash, an unreadable report) only the text is left."""
-    if not checks:
+    change. Only a verdict with no structured result at all (None: a crash, an unreadable report)
+    is judged by its text. A Verification that timed out or proved nothing stays red; a gate slot
+    that timed out is a setup problem (exit 126), which asks the owner anyway."""
+    if checks is None:
         return kind(reason) == "infra" and "Rein's guard rejected" not in clean(reason)
     return not {"policy", "code"} & set(checks) and bool({"infra", "unclear", "blocked"} & set(checks))
 
 
-def is_code(checks=()) -> bool:
+def is_code(checks=None) -> bool:
     """A structured result proved the code red, and the guard did not reject the change."""
+    checks = checks or ()
     return "code" in checks and "policy" not in checks
 
 

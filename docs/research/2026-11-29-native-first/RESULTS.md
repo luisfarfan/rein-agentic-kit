@@ -60,8 +60,9 @@ subagents cannot be separated reliably, so no share is given for them.
 One real Native + Delegation case is this change itself. An advanced main session directed
 it and wrote the core, a Sonnet subagent wrote the token report, and an independent
 advanced reviewer found 5 blocking defects that the author's tests had missed, then 4 more
-(mostly incomplete fixes) in the second round and 2 more in the third. Two came back
-because check results were being parsed out of text.
+(mostly incomplete fixes) in the second round 2 more in the third and 2 in the fourth. Most
+were about judging a failed check: first from text, then from different lines of the same
+output. `tests/test_check_evidence.py` now covers that path end to end on real pytest output.
 That is one case with no control.
 
 ## Limits

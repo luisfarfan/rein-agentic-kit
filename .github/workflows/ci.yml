@@ -33,3 +33,13 @@ jobs:
           printf 'REIN_TYPESCRIPT_FIXTURE=%s\n' "$RUNNER_TEMP/rein-compiler/node_modules/typescript" >> "$GITHUB_ENV"
       - name: unit tests (stdlib only — no pip install, that is the point)
         run: python3 -m unittest discover -s tests -q
+      # A developer tool, kept out of the suite's interpreter: these tests judge real pytest
+      # output and skip themselves in the stdlib-only run above.
+      - name: check evidence on real pytest output
+        if: matrix.python-version == '3.12'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pytest-env"
+          "$RUNNER_TEMP/pytest-env/bin/pip" install --quiet pytest==9.2.0
+          mkdir "$RUNNER_TEMP/pytest-bin"
+          ln -s "$RUNNER_TEMP/pytest-env/bin/pytest" "$RUNNER_TEMP/pytest-bin/pytest"
+          PATH="$RUNNER_TEMP/pytest-bin:$PATH" python3 -m unittest tests.test_check_evidence -v

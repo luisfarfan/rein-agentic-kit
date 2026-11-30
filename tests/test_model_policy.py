@@ -97,7 +97,7 @@ class Escalation(unittest.TestCase):
 
     def test_what_counts_as_a_code_failure(self):
         for checks, count in ((["code"], 1), (["infra", "code"], 1), (["code", "policy"], 0),
-                              (["timeout"], 0), ([], 0)):
+                              (["timeout"], 0), (["unproven"], 0), ([], 0)):
             new, _ = sd.decide(state_of(status="gating"),
                                sd.GateVerdict("1", 1, "test [failed] exit=1", checks=checks), self.CFG)
             self.assertEqual((new.tasks["1"].status, new.tasks["1"].code_reds), ("pending", count), checks)
@@ -174,7 +174,11 @@ class BlockedChecks(unittest.TestCase):
                 ("lint", "failed", infra, "code"), ("test", "timeout", infra, "timeout"),
                 ("test", "not_invocable", "", "blocked"), ("test", "proves_nothing", "", "unproven"),
                 ("verification", "failed", "AssertionError: request timed out after 5s", "code")):
-            self.assertEqual(triage.check_kind(slot, outcome, text), want, (slot, outcome, text))
+            self.assertEqual(triage.check_kind(slot, outcome, text.splitlines()), want, (slot, outcome, text))
+        self.assertEqual(triage.check_kind("test", "failed", ["Expected: 1"], ["redis ECONNREFUSED"]), "unclear")
+        self.assertEqual(triage.check_kind("test", "failed", [], [infra]), "infra")
+        self.assertTrue(triage.is_blocked(INFRA), "no structured result: only the text is left")
+        self.assertFalse(triage.is_blocked("render failed: Connection refused", []), "a parsed report, no red slot")
         for checks, asks in ((["infra"], True), (["infra", "timeout"], True), (["infra", "blocked"], True),
                              (["unclear"], True), (["timeout"], False), (["unproven"], False),
                              (["infra", "code"], False), (["infra", "policy"], False)):
@@ -191,11 +195,13 @@ class BlockedChecks(unittest.TestCase):
             new, [gate] = sd.decide(state_of(status="gating", dispatch_id="d1"),
                                     sd.GateVerdict("1", 1, ship.failure_detail(out), "d1", checks=checks), CFG)
             self.assertEqual((gate.kind, new.tasks["1"].code_reds), ("task_gate", 0), noise)
-        self.assertEqual(ship.red_checks("not json"), [])
+        self.assertIsNone(ship.red_checks("not json"))
 
     def test_a_verification_reports_its_structured_outcome(self):
         with tempfile.TemporaryDirectory() as root:
-            for command, timeout, want in (("sleep 5", 0.5, "timeout"), ("echo timed out after 5s; exit 2", 20, "failed")):
+            for command, timeout, want in (("sleep 5", 0.5, "timeout"), ("echo timed out after 5s; exit 2", 20, "failed"),
+                                           ("sh -c 'exit 5' pytest", 20, "proves_nothing"),
+                                           ("echo collected 0 items", 20, "proves_nothing")):
                 result = {}
                 code, _ = ship.run_task_verification(command, root, timeout, result=result)
                 self.assertEqual((code, result["outcome"]), (1, want), command)

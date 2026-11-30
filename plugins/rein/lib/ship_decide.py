@@ -204,8 +204,8 @@ class GateVerdict:
     # gate later and says whether these changed meanwhile.
     inputs: dict = field(default_factory=dict)
     # failure_triage.check_kind of every red check, from the structured results (never parsed back
-    # out of `reason`), plus "policy" when the guard rejected the change.
-    checks: list = field(default_factory=list)
+    # out of `reason`), plus "policy" when the guard rejected the change. None = no structured result.
+    checks: list | None = None
 
 
 @dataclass
@@ -1076,7 +1076,7 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         _record_agent(state, agent)
 
 
-def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, actions: list, checks=()) -> None:
+def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, actions: list, checks=None) -> None:
     task.last_failure = triage.clean(reason)[:GATE_FAILURE_CAP]
     sig = triage.signature(reason)
     repeated = bool(sig) and sig == task.failure_sig
