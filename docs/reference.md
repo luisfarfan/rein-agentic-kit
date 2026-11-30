@@ -730,7 +730,7 @@ REIN judges each red check from its structured result, and looks for environment
 
 | Verdict | Evidence | What happens |
 |---|---|---|
-| code | an unmet assertion in a test's output or, in `lint`, `typecheck` and `build`, a finding in the exact format of tsc, ruff, flake8, pylint, mypy, pyright, eslint, rustc or the Go compiler that isn't about an uninstalled dependency | a worker retries, and it counts towards `escalate` |
+| code | an unmet assertion in a test's output or, in `lint`, `typecheck` and `build`, a known tool's finding: tsc, one-line ruff, flake8, pylint, mypy or pyright, an eslint item with its rule, rustc with its code, or a common Go compile error. If any line shows a missing dependency, a tool's own configuration or crash, third-party code or another toolchain version, the whole check is `unproven` | a worker retries, and it counts towards `escalate` |
 | infra | only an environment failure (connection, port, DNS, disk, Docker), in any slot, including `build` | the check runs again once, then you're asked |
 | unclear | an environment failure beside other errors or elsewhere in the output, a killed or out-of-memory process, a missing tool (exit 127), or no output | you're asked |
 | unreadable | the gate's report can't be read, lacks a slot it says failed, or contradicts itself. The checks that can be read don't speak for it | you're asked, unless another check proves the code red |

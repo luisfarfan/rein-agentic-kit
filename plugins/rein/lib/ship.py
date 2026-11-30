@@ -1706,6 +1706,8 @@ class _Driver:
         self._record_worktree(task.repo, self._row_worktree(row))
         if agent:  # what runs, not what a later request asked for
             task.agent, task.model = agent, model  # "" when Orca does not say which model
+        elif task.requested:
+            task.agent, task.model = task.requested.partition("/")[::2]  # this start's, not a later choice's
         if task.agent and task.agent not in self.state.launched_agents:
             self.state.launched_agents.append(task.agent)
         refused = self.mark_refused(task, agent, model)
@@ -1912,7 +1914,7 @@ class _Driver:
             # Saved with the start it restricts.
             task.allowed, task.requested = [list(m) for m in a.allowed], "%s/%s" % (a.agent, a.model)
             task.strict, task.allowed = self.restriction(False, task.allowed, task.requested)
-            task.identity = ""
+            task.identity, task.escalated = "", a.escalated
             task.starting = task.orca_task_id  # persisted before the start: a kill mid-start is recoverable
             # An external write already rejected or unresolved stays the base: a retry is not an acceptance.
             task.outside_before = copy.deepcopy(task.outside_held) if task.outside_held else self.outside_snapshot(a.repo)
@@ -2605,7 +2607,7 @@ class _Driver:
                                       self.state.audit_identity, attempt=self.state.audit_rounds + 1)])
         self.state.audit_basis = self.state.audit_start_basis  # this auditor's, not a later choice's
         if self.state.audit_identity == "substituted" and self.state.audit_basis:
-            self.state.audit_basis = sd.audit_basis((agent, model), self.state.changed_files, self.cfg,
+            self.state.audit_basis = sd.audit_basis((agent or self.state.audit_requested.split("/")[0], model), self.state.changed_files, self.cfg,
                                                     self.state.audit_rounds > 0)
         if refused:
             self.refuse_excluded_auditor(agent, model, "ship.auditExclude" if excluded else "ship.models")

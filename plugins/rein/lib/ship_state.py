@@ -48,7 +48,8 @@ class TaskState:
     failing: list = field(default_factory=list)
     # The same code defect came back word for word: only a model of ship.models.escalate may take it next.
     needs_stronger: bool = False
-    # The last launch was chosen from ship.models.escalate.
+    # That launch was chosen from ship.models.escalate: saved with `requested`, never by a decision
+    # alone (a launch may not happen, or an earlier one be adopted instead).
     escalated: bool = False
     # The [agent, model] the last red was judged on, and whether that was an escalation: kept apart
     # from the next launch, which may be decided and never happen.

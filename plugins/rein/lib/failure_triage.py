@@ -83,13 +83,18 @@ STATIC = ("lint", "typecheck", "build")  # only a known tool's diagnostic proves
 _DIAGNOSTIC = re.compile(
     r"\.[cm]?tsx?(?:\(\d+,\d+\):|:\d+:\d+ -) error TS\d+:|\.pyi?:\d+:\d+: [A-Z]{1,4}\d{2,4}\b|"
     r"\.pyi?:\d+(?::\d+)?: error: .*\[[a-z-]+\]$|\.pyi?:\d+:\d+ - error: .*\(report\w+\)$|"
-    r"^\s+\d+:\d+\s+error\s+\S.*\s[@\w/-]+$|^error\[E\d{4}\]:|"
+    r"^\s+\d+:\d+\s+error\s+\S.*\s{2,}[@\w/-]+$|^error\[E\d{4}\]:|"
     r"\.go:\d+:\d+: (?:undefined: |cannot use |declared and not used|missing return|syntax error|invalid operation|"
     r"not enough arguments|too many arguments|assignment mismatch|\S+ (?:declared|imported) and not used)")
-# The same formats when what they report is a dependency nobody installed, or a file they could not read.
-_UNINSTALLED = re.compile(r"node_modules|site-packages|\bTS(?:2307|2580|2582|2591|2688|2792|7016)\b|"
-                          r": (?:E902|[EF]0401|E0611)\b|\[import[a-z-]*\]$|\(reportMissing\w+\)$|"
-                          r"\[E0(?:432|433|463)\]|Unable to resolve|Cannot find (?:module|package)|no-unresolved")
+# A missing dependency or its types, a tool's own configuration or crash, someone else's code, another
+# toolchain. One such line and no diagnostic of that check is proof: the rest may only follow from it.
+_SETUP = re.compile(r"node_modules|site-packages|\.cargo/registry|/pkg/mod/|"
+                    r"\bTS(?:2307|2580|2582|2591|2593|2688|2792|2875|7016|7026)\b|Do you need to install|"
+                    r": (?:E902|[EF]0401|E0611|F0\d{3})\b|\[import[a-z-]*\]$|\(reportMissing\w+\)$|"
+                    r"\[E0(?:432|433|46[0-3]|514|519)\]|incompatible version of rustc|found crate|"
+                    r"Unable to resolve|Resolve error|Parsing error|Definition for rule|no-unresolved|"
+                    r"Cannot find (?:module|package)|ModuleNotFoundError|ERR_MODULE_NOT_FOUND|"
+                    r"requires [Gg]o\b|go\.sum|no required module|is not in (?:std|GOROOT)")
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
 
 
@@ -150,13 +155,14 @@ def check_kind(slot: str, outcome: str, error_lines, output_head=(), infra_seen=
     if not body.strip() or isinstance(exit_code, int) and (exit_code < 0 or exit_code in _KILLED):
         return "unclear"
     lines = body.splitlines()
-    proof = [x for x in lines if slot in STATIC and _DIAGNOSTIC.search(x) and not _UNINSTALLED.search(x)]
+    proof = [x for x in lines if slot in STATIC and _DIAGNOSTIC.search(x)]
+    broken = any(_SETUP.search(x) for x in lines)
     # A diagnostic may quote anything ('"ECONNREFUSED"'): only the other lines show the environment.
     others = [x for x in lines if x not in proof]
     if any(_STARVED.search(x) for x in others):
         return "unclear"
     if not any(_INFRA.search(x) for x in others):
-        if proof:
+        if proof and not broken:
             return "code"  # no connection or disk failure elsewhere makes a compiler name a wrong line
         if _INFRA.search(head) or seen.strip():
             return "unclear"

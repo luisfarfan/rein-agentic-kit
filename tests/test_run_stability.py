@@ -151,6 +151,20 @@ class RealisticOutput(unittest.TestCase):
                 ("typecheck", "src/a.ts(1,1): error TS2580: Cannot find name 'require'."),
                 ("lint", "  1:8  error  Unable to resolve path to module 'lodash'  import/no-unresolved"),
                 ("build", "error[E0463]: can't find crate for `std`"),
+                ("typecheck", "src/a.ts(1,1): error TS2307: Cannot find module '@acme/shared'.\n"
+                              "src/a.ts(3,9): error TS7006: Parameter 'x' implicitly has an 'any' type."),
+                ("build", "error[E0432]: unresolved import `x`\nerror[E0282]: type annotations needed"),
+                ("build", "src/a.tsx(1,1): error TS7026: JSX element implicitly has type 'any'"),
+                ("build", "src/a.tsx(1,1): error TS2875: This JSX tag requires 'react/jsx-runtime'"),
+                ("build", "src/a.test.ts(1,1): error TS2593: Cannot find name 'test'. Do you need to install types?"),
+                ("lint", "  0:0  error  Parsing error: file not in the project, either change it or include this file"),
+                ("lint", "  1:1  error  Definition for rule 'react-hooks/x' not found  react-hooks/x"),
+                ("lint", "  1:1  error  Resolve error: typescript with invalid interface  import/named"),
+                ("lint", "a.py:1:0: F0001: No module named x (fatal)"), ("lint", "a.py:1:0: F0002: Fatal error (astroid)"),
+                ("build", "error[E0514]: found crate `x` compiled by an incompatible version of rustc"),
+                ("build", "error[E0282]: type annotations needed\n  --> /h/.cargo/registry/src/time-0.3.34/a.rs:83:9"),
+                ("build", "../../go/pkg/mod/example.org/x@v1/a.go:3:4: undefined: foo"),
+                ("build", "./a.go:3:4: undefined: max\nnote: module requires Go 1.22"),
                 ("build", "SyntaxError: Unexpected token '??='")):
             self.assertNotEqual(kind(slot, *text.splitlines()), "code", (slot, text))
 
@@ -257,7 +271,10 @@ class Escalation(unittest.TestCase):
         self.assertFalse([a for a in actions if isinstance(a, sd.OpenGate)])
         state, actions = sd.decide(state, sd.Tick(10_000.0, OK), self.CFG)
         task = state.tasks["1"]
-        self.assertEqual((task.agent, task.model, task.escalated), (*quota.OPUS, True))
+        self.assertEqual((task.agent, task.model), quota.OPUS)
+        self.assertTrue(next(a for a in actions if isinstance(a, sd.Dispatch)).escalated)
+        self.assertFalse(task.escalated, "only the driver saves it, with the start")
+        task.escalated = True
         self.assertIn("test_a", task.last_failure, "it continues from the failure")
         state, actions = self.red(state, self.A)
         self.assertEqual((state.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
@@ -371,6 +388,39 @@ class AuditPolicy(unittest.TestCase):
         for basis in ("risky:preferred", "risky:alternative", "risky:pending"):
             self.assertIn("high-risk", ship.audit_words(basis))
         self.assertIn("not recorded", ship.audit_words(""))
+
+
+class EscalationOfALostStart(unittest.TestCase):
+    def test_the_adopted_worker_is_what_failed_not_a_later_decision(self):
+        cfg = config(implement=["codex/m"], escalate=["codex/m", "claude/opus"])
+        hot = {"claude": {"session": 95.0, "weekly": 10.0}, "codex": OK["codex"]}
+        first, second = (triage.defect_ids("test", ["FAILED t.py::a - assert 1 == %d" % n]) for n in (2, 3))
+        state = state_of(agent="codex", model="m", failed_on=["codex", "m"], code_reds=2, failing=first)
+        driver = ship._Driver.__new__(ship._Driver)
+        driver.cfg, driver.say, recorded = cfg, lambda text: None, []
+        driver.save = driver.open_pending = lambda: None
+        driver.record, driver.client = recorded.extend, mock.Mock()
+        driver.client.worker_show.return_value = {"worker": {"startOptions": {"launch": {"effective": {
+            "agent": "codex", "model": "m"}}}}}
+        driver.rows = lambda: [{"taskId": "t1", "dispatchId": "d1"}]
+        state, [lost] = sd.decide(state, sd.Tick(1.0, hot), cfg)
+        task = state.tasks["1"]
+        self.assertEqual((lost.model, lost.escalated), ("m", False))
+        task.starting, task.requested, task.status = "t1", "codex/m", "pending"  # saved, then its answer was lost
+        state, [retry] = sd.decide(state, sd.Tick(2.0, OK), cfg)
+        self.assertEqual((retry.model, retry.escalated), ("opus", True))
+        driver.state = state
+        driver.dispatch(retry)
+        driver.client.worker_start.assert_not_called()
+        self.assertEqual([(e["requested"], e["escalated"]) for e in recorded], [("codex/other", False)])
+        state.tasks["1"].status = "gating"
+        state, _ = sd.decide(state, verdict("again", "code", defects=second), cfg)
+        self.assertEqual((state.tasks["1"].failed_on, state.tasks["1"].failed_escalated), (["codex", "m"], False))
+        self.assertEqual(dispatched(state, cfg), quota.OPUS)
+
+    def test_an_unknown_model_rules_out_its_whole_agent(self):
+        cfg = config(escalate=["codex/m", "claude/opus"])
+        self.assertEqual(dispatched(state_of(code_reds=2, failing=["x"], failed_on=["codex", ""]), cfg), quota.OPUS)
 
 
 class AuditorCredit(unittest.TestCase):

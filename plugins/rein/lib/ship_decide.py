@@ -314,6 +314,7 @@ class Dispatch:
     # The [agent, model] choices this launch was chosen from ([] = no restriction). The driver saves
     # them with the launch: an earlier start still to be adopted keeps its own.
     allowed: list = field(default_factory=list)
+    escalated: bool = False  # `model` comes from ship.models.escalate
 
 
 @dataclass
@@ -510,7 +511,7 @@ def _stronger(state: ShipState, task: TaskState, cfg: ShipConfig) -> list:
     if cfg.override is not None or state.forced_implementer:
         return []
     return [m for m in cfg.models.get("escalate") or ()
-            if task.failed_escalated or not (task.failed_on and all(task.failed_on)
+            if task.failed_escalated or not (task.failed_on and task.failed_on[0]  # no model known: all of that agent's
                                              and quota.authorized([m], *task.failed_on))]
 
 
@@ -1117,11 +1118,11 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
             _ask_repeated(state, task, actions, "No model of ship.models.escalate has measured capacity. ")
             continue
         # needs_stronger stays until this attempt is judged: a start that never happens keeps the brake.
-        task.escalated, task.rechecked = bool(stronger), False
+        task.rechecked = False
         agent, model = stronger or chosen
         free = cfg.override is not None or state.forced_implementer  # the owner's own choice
         allowed = [list(m) for m in cfg.models.get("escalate" if stronger else "implement") or () if not free]
-        actions.append(Dispatch(task.id, task.repo, _worktree(state, task.repo), agent, model, allowed))
+        actions.append(Dispatch(task.id, task.repo, _worktree(state, task.repo), agent, model, allowed, bool(stronger)))
         task.status = "running"
         task.agent, task.model = agent, model
         task.started_at = now
@@ -1149,7 +1150,7 @@ def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, action
     task.failure_sig = sig
     task.needs_stronger, task.failed_escalated = False, task.escalated
     task.failed_on = [task.agent, task.model]
-    if not task.model and task.identity == "unverified":
+    if not task.model and task.identity == "unverified" and task.requested:
         task.failed_on = list(task.requested.partition("/")[::2])  # the best that is known
     if triage.is_code(checks) and defects:
         # Two different failures may be one flaky suite: only the same defect twice says a repair failed.
