@@ -42,6 +42,12 @@ class TestClean(unittest.TestCase):
     def test_keeps_only_the_last_redraw_of_a_line(self):
         self.assertEqual(ft.clean("50%\r75%\rdone\nnext"), "done\nnext")
 
+    def test_a_carriage_return_that_ends_a_line_keeps_the_line(self):
+        self.assertEqual(ft.clean("a\r\nb\r\r\n"), "a\nb\n")
+        self.assertEqual(ft.clean("10%\r50%\r100%\r\nnext"), "100%\nnext")
+        self.assertEqual(ft.clean("ECONNREFUSED\r\x1b[K"), "ECONNREFUSED")
+        self.assertEqual(ft.signature("a\r\nb\r\n"), ft.signature("a\nb\n"))
+
     def test_plain_text_is_unchanged(self):
         self.assertEqual(ft.clean(OUTSIDE), OUTSIDE)
         self.assertEqual(ft.clean(""), "")

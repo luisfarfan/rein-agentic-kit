@@ -31,8 +31,9 @@ _VOLATILE = [
 def clean(text: str) -> str:
     """`text` without terminal escape sequences or carriage-return redraws."""
     out = _ANSI.sub("", text or "")
-    # A progress line redrawn with \r keeps only what it last showed.
-    return "\n".join(line.rsplit("\r", 1)[-1] for line in out.split("\n"))
+    # A progress line redrawn with \r keeps only what it last showed; a \r that ends the line (CRLF, as
+    # any terminal writes it) redraws nothing.
+    return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in out.split("\n"))
 
 
 def normalize(text: str) -> str:

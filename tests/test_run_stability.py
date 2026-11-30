@@ -224,13 +224,29 @@ class SetupTroubleInALongOutput(unittest.TestCase):
             checks, defects = self.gate(root, [self.CASES[0][1] % n for n in range(200)])
             self.assertEqual((checks, len(defects)), (["code"], 1))
 
-    def gate(self, root, lines):
-        with open(os.path.join(root, "out.txt"), "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
+    def test_windows_line_endings_hide_nothing(self):
+        setup, finding = self.CASES[0]
+        noise = ["line %d" % n for n in range(400)]
+        for slot, lines, field, want in (
+                ("typecheck", [setup] + [finding % n for n in range(400)], "setupTrouble", "unproven"),
+                ("test", noise + [REFUSED] + noise + ["E   assert 500 == 200"], "infraLines", "unclear")):
+            for end in ("\n", "\r\n"):
+                with self.subTest(slot=slot, end=end), tempfile.TemporaryDirectory() as root:
+                    self.assertEqual(self.gate(root, lines, end, slot), ([want], []))
+                    result = {}
+                    ship.run_task_verification("sh c.sh", root, 20, result=result)
+                    self.assertTrue(result[field])
+                    if slot == "test":
+                        self.assertEqual(ship.verification_kind(result, ""), want)
+
+    def gate(self, root, lines, end="\n", slot="typecheck"):
+        with open(os.path.join(root, "out.txt"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(end.join(lines) + end)
         with open(os.path.join(root, "c.sh"), "w", encoding="utf-8") as fh:
             fh.write("cat out.txt; exit 1\n")
         with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"stack": "python", "commands": {"typecheck": "sh c.sh", "lint": "", "test": "true"}}, fh)
+            json.dump({"stack": "python", "commands": {
+                "lint": "", "typecheck": "", "test": "true", slot: "sh c.sh"}}, fh)
         with mock.patch.dict(os.environ, {"REIN_GATE_LOG_DIR": os.path.join(root, "log")}):
             _, out = ship.default_gate_runner(root, True, 30)
         return ship.red_checks(out), ship.red_defects(out)
