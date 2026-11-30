@@ -61,8 +61,12 @@ subagents cannot be separated reliably, so no share is given for them.
 
 The same researched task, with its decisions and criteria already settled, in two small
 independent repositories ([fixture](live/fixture.py)). Hidden checks scored the result:
-[347](live/check.py), of which the starting code failed most. All three modes passed every
-one, committed their work and left no uncommitted files.
+[347](live/check.py). The starting code failed 136 of 348, before one ambiguous case was
+removed. All three modes passed every
+one, committed their work and left no uncommitted files. For Ship, the same task was written
+as a two-task plan, and an empty `tests/__init__.py` was added so each Verification could run
+one module. Native had 4 tool calls denied by its permission settings, which may have
+affected its time.
 
 | | Native | Native + Delegation | Ship |
 | --- | ---: | ---: | ---: |
