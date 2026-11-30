@@ -42,4 +42,6 @@ jobs:
           "$RUNNER_TEMP/pytest-env/bin/pip" install --quiet pytest==9.2.0
           mkdir "$RUNNER_TEMP/pytest-bin"
           ln -s "$RUNNER_TEMP/pytest-env/bin/pytest" "$RUNNER_TEMP/pytest-bin/pytest"
-          PATH="$RUNNER_TEMP/pytest-bin:$PATH" python3 -m unittest tests.test_check_evidence -v
+          export PATH="$RUNNER_TEMP/pytest-bin:$PATH"
+          command -v pytest  # without it the tests would be skipped and this step would pass
+          python3 -m unittest tests.test_check_evidence -v

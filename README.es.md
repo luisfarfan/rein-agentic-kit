@@ -125,7 +125,7 @@ una comprobación rápida antes de implementar.
 | Usa | Cuándo |
 | --- | --- |
 | **Nativo** (por defecto) | Una sesión puede hacer el trabajo |
-| **Nativo + delegación** | La sesión principal decide e integra; subagentes nativos con modelos más económicos hacen trabajo separable |
+| **Nativo + delegación** | La sesión principal decide e integra; subagentes nativos con modelos más económicos hacen trabajo separable lo bastante grande para compensar el encargo y la revisión (en [una tarea pequeña](docs/research/2026-11-29-native-first/RESULTS.md), delegar costó más) |
 | **Discover / Plan** | Una incógnita puede cambiar la solución / los requisitos o dependencias necesitan un plan comprobable |
 | **Quick** | Quieres un worker aparte para un cambio pequeño |
 | **Ship** | Las tareas paralelas, varios proveedores, la recuperación o el estado guardado compensan la coordinación |

@@ -57,18 +57,56 @@ subagents cannot be separated reliably, so no share is given for them.
 | Host with no wake promise | The run stays detached and its questions stay pending (instructions; no live test) |
 | Certification by the consumer | Already supported by `gate.integrationReady`: the repository gate becomes the task tier, and without a valid handoff the full gate runs here |
 
-One real Native + Delegation case is this change itself. An advanced main session directed
-it and wrote the core, a Sonnet subagent wrote the token report, and an independent
-advanced reviewer found 5 blocking defects that the author's tests had missed, then 4 more
-(mostly incomplete fixes) in the second round 2 more in the third and 2 in the fourth. Most
-were about judging a failed check: first from text, then from different lines of the same
-output. `tests/test_check_evidence.py` now covers that path end to end on real pytest output.
-That is one case with no control.
+## Live comparison: one small task, one run per mode
+
+The same researched task, with its decisions and criteria already settled, in two small
+independent repositories ([fixture](live/fixture.py)). Hidden checks scored the result:
+[347](live/check.py), of which the starting code failed most. All three modes passed every
+one, committed their work and left no uncommitted files.
+
+| | Native | Native + Delegation | Ship |
+| --- | ---: | ---: | ---: |
+| Who worked | Opus, alone | Opus directing 2 parallel Sonnet subagents | 2 parallel Sonnet workers and 1 Sonnet auditor |
+| Wall time | 60 s | 99 s | 107 s |
+| Opus tokens processed | 209k | 413k | 0 (*) |
+| Sonnet tokens processed | 0 | 385k | 1,391k |
+| API-equivalent cost reported | $0.37 | $0.67 | not reported |
+| Independent audit | no | no (the director reviewed) | yes, approved |
+| Owner questions | 0 | 0 | 0 |
+
+(*) Excludes the session that prepared the plan, launched Ship and read the result. That
+work was not measured. Between launch and finish, that session spent no turns waiting: one
+untimed background watch ended when the run did, and the host resumed the session.
+
+- **Delegating this task cost more and used about twice as much Opus.** Directing and
+  reviewing cost more than writing two short functions. Delegate separable work that is
+  large enough to pay for that; a cheaper model alone does not make it cheaper.
+- Ship was the slowest and processed the most tokens, but it also ran the gates and an
+  independent audit. Its cheap-model policy worked in a live run: each launch saved its
+  `claude/sonnet` list and each task needed one dispatch.
+- **This is not a controlled comparison.** The first two ran headless with project settings
+  only. Ship's workers loaded the owner's full Claude profile (`launchProfile: default`), so
+  their startup context is larger. One run per mode on a small task says nothing about
+  larger tasks, general savings or quality. Tokens processed are not quota.
+- Not run live: sequential features, infrastructure failures, architecture questions, long
+  certification waits and orchestrator restarts. Where the table above covers them, it is
+  with tests or instructions.
+
+This change is also a real Native + Delegation case, with no control. An advanced main
+session wrote the core, a Sonnet subagent wrote the token report, and an independent
+advanced reviewer audited it. The reviewer found 5 blocking defects the author's tests had
+missed, then 4 more (mostly incomplete fixes) in the second round, 2 in the third and 2 in
+the fourth, and approved the fifth. Most were about judging a failed check: first from text,
+then from different lines of the same output. `tests/test_check_evidence.py` now covers
+that path on real pytest output, with a fake Orca and a stubbed guard.
 
 ## Limits
 
-- **No paired live runs compared Native, Native + Delegation and Ship.** Nothing here
-  supports a percentage saving, a speedup or a quality claim.
+- **Nothing here supports a general percentage saving, a speedup or a quality claim.**
+- A failed check is judged on the excerpts it reports. Infrastructure evidence that is only
+  in the middle of a long output can be missed. It then counts as a code failure, which can
+  start a worker and count for escalation. If a gate report is unreadable but the
+  Verification result is not, only the Verification is judged.
 - Earlier small native-versus-REIN comparisons are in the
   [follow-up](../2026-11-01-followup/RESULTS.md) and the
   [October study](../2026-10-28-post-sdd/CIERRE-PROVISIONAL-FASE2.md).
