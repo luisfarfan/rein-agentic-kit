@@ -21,6 +21,7 @@ Usage:
     rein token-report --record           # also append to the ledger
     rein token-report --no-record        # never touch the ledger
     rein token-report --record --change measure-itself  # label the row (D2)
+    rein token-report --sessions [--days N]  # read-only aggregate of local Claude transcripts
 
 The ledger (~/.claude/rein/runs.jsonl) is what makes cross-project, cross-session
 history possible: raw transcripts get rotated away, a summarized record does not.
@@ -33,6 +34,8 @@ import datetime
 import glob
 import json
 import os
+import re
+import statistics
 from collections import defaultdict
 
 PROJECTS = os.path.expanduser("~/.claude/projects")
@@ -129,70 +132,233 @@ def _parse_iso_ts(raw) -> datetime.datetime | None:
     return dt
 
 
-def analyze(path: str) -> dict:
-    """Token accounting for a single transcript (one agent)."""
-    turns = 0
-    totals: dict[str, int] = defaultdict(int)
-    by_model: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-    ctx_max = 0
-    # First and last record IN FILE ORDER that carry a parseable `timestamp`
-    # -- deliberately not min()/max(), so a transcript whose timestamps are
-    # genuinely out of order (last-seen earlier than first-seen) surfaces as
-    # exactly that, rather than being silently corrected into a valid span.
+# Claude Code writes ONE transcript record per content block of an assistant
+# message (thinking, text, each tool_use), and every one of them repeats the same
+# `message.id` and the same `usage`. Adding up records therefore counts a message
+# once per block (measured: 2.07x too many records, 2.1x too many tokens). Every
+# summary and ledger row carries this marker so a number is never compared with
+# one produced by the old per-record counting.
+COUNTING = "message-id"
+MAX_DAYS = 36500
+
+
+class _Msg:
+    """One assistant message: the deduplicated unit everything is counted in."""
+
+    __slots__ = ("mid", "model", "cr", "cw", "inp", "out", "ts", "trigger", "tools")
+
+    def __init__(self, mid, model, cr, cw, inp, out, ts, trigger):
+        self.mid, self.model, self.cr, self.cw, self.inp, self.out = mid, model, cr, cw, inp, out
+        self.ts, self.trigger = ts, trigger
+        # tool_use block id -> (is_wait, is_watch); filled only by session scans.
+        self.tools: dict = {}
+
+    @property
+    def ctx(self) -> int:
+        """Context actually carried into this turn (everything but the output)."""
+        return self.cr + self.cw + self.inp
+
+    @property
+    def total(self) -> int:
+        return self.ctx + self.out
+
+
+def _num(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _text(block: dict) -> str:
+    return block["text"] if isinstance(block.get("text"), str) else ""
+
+
+def _content_blocks(rec: dict) -> list:
+    content = _dict(rec.get("message")).get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _scan(path: str, *, window_start: datetime.datetime | None = None,
+          window_end: datetime.datetime | None = None, sessions: bool = False,
+          main: bool = False) -> dict:
+    """Stream one transcript into deduplicated messages.
+
+    A message id is kept once per file; when its records differ (a partial
+    record written while streaming) the one with the largest total wins. Records
+    without an id (older transcripts) count once each.
+
+    `sessions=True` is the `--sessions` mode: it keeps only messages inside the
+    window, skips the lines it does not need without parsing them, and (for
+    `main` transcripts) also tracks who triggered each turn, which tool calls
+    each message made, how the session started, and whether it invoked a REIN
+    skill. Nothing from the conversation is retained, only those verdicts.
+    """
+    msgs: dict = {}
+    anon = 0
     start_ts: datetime.datetime | None = None
     end_ts: datetime.datetime | None = None
+    compactions: list = []
+    trigger = "unknown"
+    brief = None  # worker kind when the first user text is an Orca-dispatched REIN brief
+    first_user_seen = False
+    skill = False
 
-    with open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
+            if sessions and start_ts is not None and not (
+                '"usage"' in line or 'compact_boundary' in line or (main and '"user"' in line)
+            ):
+                continue
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
                 continue
             ts = _parse_iso_ts(rec.get("timestamp"))
             if ts is not None:
                 if start_ts is None:
                     start_ts = ts
                 end_ts = ts
-            msg = rec.get("message") or {}
-            usage = msg.get("usage") or rec.get("usage")
-            if not usage:
+            rtype = rec.get("type")
+
+            if sessions and rtype == "system" and rec.get("subtype") == "compact_boundary":
+                if ts is not None and window_start <= ts <= window_end:
+                    uuid = rec.get("uuid")
+                    compactions.append(uuid if isinstance(uuid, str) else None)
                 continue
-            turns += 1
-            cache_read = usage.get("cache_read_input_tokens", 0)
-            cache_write = usage.get("cache_creation_input_tokens", 0)
-            fresh_in = usage.get("input_tokens", 0)
-            out = usage.get("output_tokens", 0)
 
-            totals["cache_read"] += cache_read
-            totals["cache_write"] += cache_write
-            totals["input"] += fresh_in
-            totals["output"] += out
-            # Context actually carried into this turn (everything but the output).
-            ctx_max = max(ctx_max, cache_read + cache_write + fresh_in)
+            if sessions and main and rtype == "user":
+                blocks = _content_blocks(rec)
+                new = _user_trigger(rec, blocks)
+                if new is not None:
+                    trigger = new
+                    if not first_user_seen and not rec.get("isMeta"):
+                        first_user_seen = True
+                        brief = _brief_kind("\n".join(_text(b) for b in blocks if b.get("type") == "text"))
+                for b in blocks:
+                    if b.get("type") == "text" and _is_skill_command(b.get("text")):
+                        skill = True
+                continue
 
-            model = _short_model(msg.get("model") or "unknown")
-            by_model[model]["turns"] += 1
-            by_model[model]["total"] += cache_read + cache_write + fresh_in + out
-            by_model[model]["cache_read"] += cache_read
+            msg = rec.get("message")
+            msg = msg if isinstance(msg, dict) else {}
+            usage = msg.get("usage") or rec.get("usage")
+            if not isinstance(usage, dict) or not usage:
+                continue
+            if sessions and (ts is None or not window_start <= ts <= window_end):
+                continue
+            model = msg.get("model") if isinstance(msg.get("model"), str) and msg.get("model") else "unknown"
+            if sessions and model == "<synthetic>":
+                continue
+            fresh = (
+                _num(usage.get("cache_read_input_tokens")), _num(usage.get("cache_creation_input_tokens")),
+                _num(usage.get("input_tokens")), _num(usage.get("output_tokens")),
+            )
+            mid = msg.get("id")
+            if isinstance(mid, str) and mid:
+                key = mid
+            else:
+                mid, anon = None, anon + 1
+                key = ("anon", anon)
+            m = msgs.get(key)
+            if m is None:
+                m = msgs[key] = _Msg(mid, model, *fresh, ts, trigger)
+            elif sum(fresh) > m.total:
+                m.model, (m.cr, m.cw, m.inp, m.out) = model, fresh
+            if sessions and main:
+                for b in _content_blocks(rec):
+                    if b.get("type") == "tool_use":
+                        m.tools[b["id"] if isinstance(b.get("id"), str) else ("anon", len(m.tools))] = _classify_tool(b)
+                        if b.get("name") == "Skill" and _is_skill_name(_dict(b.get("input")).get("skill")):
+                            skill = True
 
+    return {
+        "msgs": list(msgs.values()), "start_ts": start_ts, "end_ts": end_ts,
+        "compactions": compactions, "brief": brief, "skill": skill,
+    }
+
+
+def _claim(scans: list) -> int:
+    """Keep every message id in ONE file, and return how many copies were dropped.
+
+    A resumed or forked session starts as a copy of an earlier one, so the same
+    ids (identical usage) are in two files. The owner is the file whose first
+    timestamp is earliest -- the original, since a copy cannot start before what
+    it copies -- with the file name as the tie-break. That makes the result
+    independent of listing order and of mtimes; with equal timestamps the choice
+    (and so the category) is arbitrary but stable. The owner takes the largest
+    usage any copy has, since its own may be partial. A scan carries its `name`.
+    """
+    far = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+    seen: set = set()
+    dropped = 0
+    largest: dict = {}
+    for scan in scans:
+        for m in scan["msgs"]:
+            if m.mid is not None and (m.mid not in largest or m.total > largest[m.mid][0]):
+                largest[m.mid] = (m.total, m.model, m.cr, m.cw, m.inp, m.out)
+    for scan in sorted(scans, key=lambda s: (s["start_ts"] or far, s["name"])):
+        kept = [m for m in scan["msgs"] if m.mid is None or m.mid not in seen]
+        dropped += len(scan["msgs"]) - len(kept)
+        for m in kept:
+            if m.mid is not None:
+                seen.add(m.mid)
+                _, m.model, m.cr, m.cw, m.inp, m.out = largest[m.mid]
+        scan["msgs"] = kept
+    return dropped
+
+
+def _aggregate(msgs: list) -> tuple:
+    totals: dict[str, int] = defaultdict(int)
+    by_model: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    ctx_max = 0
+    for m in msgs:
+        totals["cache_read"] += m.cr
+        totals["cache_write"] += m.cw
+        totals["input"] += m.inp
+        totals["output"] += m.out
+        ctx_max = max(ctx_max, m.ctx)
+        bm = by_model[_short_model(m.model)]
+        bm["turns"] += 1
+        bm["total"] += m.total
+        bm["cache_read"] += m.cr
+    return totals, by_model, ctx_max
+
+
+def _agent_record(path: str, scan: dict) -> dict:
+    msgs = scan["msgs"]
+    totals, by_model, ctx_max = _aggregate(msgs)
     # An agent can technically switch models mid-run; attribute it to the model
     # that did most of its turns.
     dominant = max(by_model.items(), key=lambda kv: kv[1]["turns"])[0] if by_model else "unknown"
-
+    start_ts, end_ts = scan["start_ts"], scan["end_ts"]
     return {
         "file": os.path.basename(path),
-        "turns": turns,
+        "turns": len(msgs),
         "totals": dict(totals),
         "total": sum(totals.values()),
         "ctx_max": ctx_max,
         "model": dominant,
         "by_model": {m: dict(v) for m, v in by_model.items()},
         # ISO strings (not datetimes) so this dict stays JSON-safe; `summarize`
-        # re-parses them. `None` when no line in this transcript carried a
-        # parseable `timestamp` (D2).
+        # re-parses them. First and last record IN FILE ORDER that carry a
+        # parseable `timestamp` -- deliberately not min()/max(), so a transcript
+        # whose timestamps are genuinely out of order surfaces as exactly that,
+        # rather than being silently corrected into a valid span. `None` when no
+        # line carried one (D2).
         "start_ts": start_ts.isoformat() if start_ts is not None else None,
         "end_ts": end_ts.isoformat() if end_ts is not None else None,
     }
+
+
+def analyze(path: str) -> dict:
+    """Token accounting for a single transcript (one agent), each message id once."""
+    return _agent_record(path, _scan(path))
 
 
 def summarize(target: str, limit: int | None = None) -> dict:
@@ -200,6 +366,16 @@ def summarize(target: str, limit: int | None = None) -> dict:
     files = _iter_files(target)
     if limit:
         files = files[:limit]
+
+    # Scan everything first so a message id that appears in several files is
+    # counted once, in its owner (see `_claim`).
+    scans = []
+    for path in files:
+        scan = _scan(path)
+        scan["name"] = os.path.basename(path)
+        scan["path"] = path
+        scans.append(scan)
+    _claim(scans)
 
     agents: list[dict] = []
     grand: dict[str, int] = defaultdict(int)
@@ -217,8 +393,8 @@ def summarize(target: str, limit: int | None = None) -> dict:
     run_end: datetime.datetime | None = None
     spans_valid = True
 
-    for path in files:
-        a = analyze(path)
+    for scan in scans:
+        a = _agent_record(scan["path"], scan)
         if not a["turns"]:
             continue
         agents.append(
@@ -259,6 +435,7 @@ def summarize(target: str, limit: int | None = None) -> dict:
     prov = _provenance(target)
     summary = {
         "schema": 1,
+        "counting": COUNTING,
         "project": prov["project"],
         "session": prov["session"],
         "wf_id": prov["wf_id"],
@@ -361,7 +538,9 @@ def read_ledger(ledger_path: str = LEDGER_PATH) -> list[dict]:
 
 # The metrics that matter, snapshotted at mark-time so `show` (and later, the
 # delta in `rein ledger`) never has to re-open the ledger.
-BASELINE_FIELDS = ("wf_id", "ts", "project", "turns", "turns_per_agent", "ctx_max", "opus_share")
+# `counting` is part of the snapshot: a baseline is only comparable with rows counted
+# the same way (a row or baseline recorded before it existed reads back `None`).
+BASELINE_FIELDS = ("wf_id", "ts", "project", "turns", "turns_per_agent", "ctx_max", "opus_share", "counting")
 
 
 def mark_baseline(wf_id: str | None, ledger_path: str = LEDGER_PATH, baseline_path: str = BASELINE_PATH) -> dict:
@@ -457,6 +636,10 @@ def _fmt_delta(pct: float | None, base: float | None = None, value: float | None
     return f"{pct:+.1f}% {tag}"
 
 
+def _counting_label(row: dict) -> str:
+    return row.get("counting") or "per-record (legacy)"
+
+
 def render_ledger(rows: list[dict], ledger_path: str = LEDGER_PATH, baseline: dict | None = None) -> str:
     lines: list[str] = [f"{len(rows)} run(s) in {ledger_path}\n"]
 
@@ -522,6 +705,20 @@ def render_ledger(rows: list[dict], ledger_path: str = LEDGER_PATH, baseline: di
                 and not baseline_stale
                 and project == baseline_project
                 and r.get("ts", "") > baseline_ts
+                and r.get("counting") != baseline.get("counting")
+            ):
+                # Turns, totals and context peaks were counted per transcript record
+                # before message ids were collapsed: a percentage between the two
+                # methods would be an artifact of the method, not a change.
+                line += (
+                    f"\n        vs baseline: not comparable (counting: {_counting_label(r)} vs "
+                    f"{_counting_label(baseline)} in the baseline) -- mark a new baseline"
+                )
+            elif (
+                baseline
+                and not baseline_stale
+                and project == baseline_project
+                and r.get("ts", "") > baseline_ts
             ):
                 # Only runs recorded AFTER the baseline, in the SAME project, get a
                 # delta -- comparing across projects or backwards in time would
@@ -536,6 +733,11 @@ def render_ledger(rows: list[dict], ledger_path: str = LEDGER_PATH, baseline: di
         lines.append("")
 
     lines.append("The three numbers that predict cost: turns/agent, ctx_max/turn, opus share.")
+    if any(r.get("counting") != COUNTING for r in rows):
+        lines.append(
+            "Rows without counting=message-id were recorded before duplicate message ids were collapsed: "
+            "their tokens, turns and ctx are overstated and not comparable with newer rows."
+        )
     if baseline_stale:
         lines.append(
             f"Baseline: {baseline_wf_id} ({baseline_ts}, project unknown -- marked before project tracking was added). "
@@ -564,7 +766,8 @@ def render_baseline(baseline: dict | None) -> str:
     return (
         f"baseline: {baseline.get('wf_id')}  ({project}, {baseline.get('ts', '')})\n"
         f"  turns={_fmt_metric(baseline.get('turns'))}  turns_per_agent={_fmt_metric(baseline.get('turns_per_agent'))}  "
-        f"ctx_max={_fmt_metric(baseline.get('ctx_max'), ',')}  opus_share={_fmt_metric(baseline.get('opus_share'))}%"
+        f"ctx_max={_fmt_metric(baseline.get('ctx_max'), ',')}  opus_share={_fmt_metric(baseline.get('opus_share'))}%  "
+        f"counting={_counting_label(baseline)}"
     )
 
 
@@ -577,7 +780,7 @@ def render_text(summary: dict, recorded: str = "") -> str:
     lines.append(f"run: {summary['wf_id'] or summary['path']}")
     if summary["project"]:
         lines.append(f"project: {summary['project']}")
-    lines.append(f"agents: {summary['agents_counted']}   turns: {summary['turns']}")
+    lines.append(f"agents: {summary['agents_counted']}   turns: {summary['turns']}   (each message id counted once)")
     lines.append("")
 
     for a in summary["agents"]:
@@ -627,7 +830,336 @@ def render_text(summary: dict, recorded: str = "") -> str:
     return "\n".join(lines)
 
 
+# ------------------------------------------------------------------ sessions --
+#
+# `rein token-report --sessions`: a read-only aggregate over the local Claude
+# transcripts. Aggregates only -- no prompt, path, project, session id, account
+# or tool argument is ever kept, let alone printed (the scan retains verdicts,
+# not text). It never touches the ledger.
+
+CATEGORIES = ("interactive", "plan-discover", "worker-implementation", "worker-audit", "subagent")
+
+# An Orca-dispatched REIN brief. The wrapper carries a `Dispatch ID`; the brief
+# itself is what ship.py builds: `build_task_spec` opens with WORKER_PREAMBLE
+# (workers) and `build_audit_spec` ends with the `rein review record` command
+# (auditors). tests/test_token_report.py pins both strings to ship.py.
+_DISPATCH_MARK = "Dispatch ID"
+_WORKER_MARK = "You are a Rein ship worker with exactly one task."
+_AUDIT_MARK = "Record the verdict with exactly this command"
+
+_SKILLS = {"rein-plan", "rein-discover"}
+_COMMAND_TAG = re.compile(r"<command-name>([^<]*)</command-name>")
+_KNOWN_ORIGINS = ("human", "task-notification", "peer")
+
+
+def _brief_kind(text: str) -> str | None:
+    if _DISPATCH_MARK not in text:
+        return None
+    if _WORKER_MARK in text:
+        return "worker-implementation"
+    if _AUDIT_MARK in text:
+        return "worker-audit"
+    return None
+
+
+def _is_skill_name(raw) -> bool:
+    """`rein-plan`, `rein:rein-plan`, `/rein:rein-discover`... -- with or without the prefix."""
+    if not isinstance(raw, str):
+        return False
+    name = raw.strip().lstrip("/")
+    return (name[5:] if name.startswith("rein:") else name) in _SKILLS
+
+
+def _is_skill_command(text) -> bool:
+    return isinstance(text, str) and "<command-name>" in text and any(
+        _is_skill_name(m) for m in _COMMAND_TAG.findall(text)
+    )
+
+
+def _user_trigger(rec: dict, blocks: list) -> str | None:
+    """What a user-side record makes the trigger of the turns after it, or None
+    when it does not change it (a tool result, injected meta text, the summary
+    written by a compaction -- none of those is somebody starting a run)."""
+    if rec.get("isMeta") or rec.get("isCompactSummary"):
+        return None
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return None
+    origin = rec.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    if kind in _KNOWN_ORIGINS:
+        return kind
+    if kind is not None:
+        return "unknown"
+    text = "\n".join(_text(b) for b in blocks if b.get("type") == "text")
+    if "<task-notification>" in text[:200]:
+        return "task-notification"
+    return "human" if text.strip() else "unknown"
+
+
+# Pure waits and status polls. Deliberately narrow: a command only counts when
+# every part of it is one of these, so anything that also does work never does.
+_WAIT_TOOLS = {"TaskOutput", "BashOutput", "Monitor", "ScheduleWakeup"}
+_REIN = r"(?:python3?\s+)?(?:\S*/)?rein\s+"
+_WATCH_CMD = re.compile(_REIN + r"watch(?:\s.*)?$")
+_WAIT_CMDS = (
+    re.compile(r"sleep\s+[0-9.]+[smhd]?$"),
+    _WATCH_CMD,
+    re.compile(_REIN + r"ship\s.*(?<!\S)--status(?:\s.*)?$"),
+    re.compile(r"gh\s+pr\s+checks(?:\s.*)?$"),
+    re.compile(r"gh\s+run\s+(?:watch|view)(?:\s.*)?$"),
+)
+_PART_SPLIT = re.compile(r"\s*(?:&&|;|\n)\s*")
+_QUIET_TAIL = re.compile(r"(?:\s+2>&1)?(?:\s*\|\s*(?:tail|head)(?:\s+-\w+(?:\s+\d+)?)?)?\s*$")
+_SHELL_WORK = re.compile(r"[|&;<>`$(){}]")
+# Literal arguments (`--jq '.status'`) may hold any character; a double-quoted one that
+# could substitute (`$`, backtick) is not literal and stays visible to the check.
+_LITERAL = re.compile(r"'[^']*'|\"[^\"$`]*\"")
+
+
+def _wait_parts(command: str) -> list:
+    """The patterns each `&&`/`;`/newline part of `command` matches, or [] when
+    any part is not a pure wait."""
+    hits = []
+    for part in _PART_SPLIT.split(command.strip()):
+        part = _QUIET_TAIL.sub("", part.strip(), count=1).strip()
+        if not part or _SHELL_WORK.search(_LITERAL.sub("x", part)):
+            return []
+        match = next((p for p in _WAIT_CMDS if p.match(part)), None)
+        if match is None:
+            return []
+        hits.append(match)
+    return hits
+
+
+def _classify_tool(block: dict) -> tuple:
+    """(is_wait, is_watch) for one tool_use block."""
+    name = block.get("name")
+    if isinstance(name, str) and name in _WAIT_TOOLS:
+        return True, False
+    if name == "Bash":
+        command = _dict(block.get("input")).get("command")
+        hits = _wait_parts(command) if isinstance(command, str) else []
+        return bool(hits), _WATCH_CMD in hits
+    return False, False
+
+
+_MODEL = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-\d+)*")
+
+
+def _public_model(model: str) -> str:
+    """A known model's short name, else "other": a deployment name or ARN may hold an account id."""
+    return _short_model(model) if _MODEL.fullmatch(model) else "other"
+
+
+def _median(values: list) -> int:
+    return int(round(statistics.median(values))) if values else 0
+
+
+class _Bucket:
+    """Sums over files, plus the per-file context figures the medians come from."""
+
+    def __init__(self):
+        self.files = self.turns = self.input = self.cache_read = self.cache_write = self.output = 0
+        self.first: list = []
+        self.peak: list = []
+
+    def add_file(self, msgs: list) -> None:
+        self.files += 1
+        for m in msgs:
+            self.turns += 1
+            self.input += m.inp
+            self.cache_read += m.cr
+            self.cache_write += m.cw
+            self.output += m.out
+        self.first.append(msgs[0].ctx)  # the first turn INSIDE the window, in file order
+        self.peak.append(max(m.ctx for m in msgs))
+
+    def as_dict(self) -> dict:
+        return {
+            "files": self.files, "turns": self.turns, "input": self.input,
+            "cache_read": self.cache_read, "cache_write": self.cache_write, "output": self.output,
+            "total": self.input + self.cache_read + self.cache_write + self.output,
+            "median_first_turn_in_window_ctx": _median(self.first),
+            "median_max_ctx": _median(self.peak),
+        }
+
+
+def _session_files(projects_dir: str) -> list:
+    """(path, is_main) for every candidate transcript: main sessions and subagents."""
+    mains = glob.glob(os.path.join(projects_dir, "*", "*.jsonl"))
+    subs = glob.glob(os.path.join(projects_dir, "*", "*", "subagents", "**", "*.jsonl"), recursive=True)
+    return [(p, True) for p in sorted(mains)] + [(p, False) for p in sorted(subs)]
+
+
+def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.datetime | None = None) -> dict:
+    """Aggregate the local Claude transcripts of the last `days` days. Read-only."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    window_start = now - datetime.timedelta(days=days)
+    cutoff = window_start.timestamp()
+
+    scans: list = []
+    unreadable = 0
+    for path, is_main in _session_files(projects_dir):
+        try:
+            if os.stat(path).st_mtime < cutoff:
+                continue
+            scan = _scan(path, window_start=window_start, window_end=now, sessions=True, main=is_main)
+        except OSError:
+            # Broken symlink, a file that vanished between listing and reading, a
+            # directory named *.jsonl, a permission error: counted, never fatal.
+            unreadable += 1
+            continue
+        scan["name"] = os.path.relpath(path, projects_dir)  # tie-break only, never reported
+        scan["category"] = (
+            scan["brief"] or ("plan-discover" if scan["skill"] else "interactive")
+        ) if is_main else "subagent"
+        scan["main"] = is_main
+        scans.append(scan)
+    scanned = len(scans)
+    duplicates = _claim(scans)
+
+    cats: dict = {c: _Bucket() for c in CATEGORIES}
+    models: dict = {}
+    triggers: dict = defaultdict(lambda: {"turns": 0, "total": 0})
+    wait = {"turns": 0, "total": 0, "rein_watch_turns": 0, "rein_watch_total": 0}
+    main_turns = main_total = 0
+    compaction_ids: set = set()
+    compactions = {c: 0 for c in CATEGORIES}
+    n_compactions = 0
+
+    for scan in scans:
+        for uuid in scan["compactions"]:
+            if uuid is None or uuid not in compaction_ids:
+                compaction_ids.add(uuid)
+                compactions[scan["category"]] += 1
+                n_compactions += 1
+        msgs = scan["msgs"]
+        if not msgs:
+            continue
+        cat = scan["category"]
+        cats[cat].add_file(msgs)
+        by_model: dict = defaultdict(list)
+        for m in msgs:
+            by_model[_public_model(m.model)].append(m)
+        for model, group in by_model.items():
+            models.setdefault((cat, model), _Bucket()).add_file(group)
+        if not scan["main"]:
+            continue
+        for m in msgs:
+            main_turns += 1
+            main_total += m.total
+            triggers[m.trigger]["turns"] += 1
+            triggers[m.trigger]["total"] += m.total
+            if m.tools and all(w for w, _ in m.tools.values()):
+                wait["turns"] += 1
+                wait["total"] += m.total
+                if any(watch for _, watch in m.tools.values()):
+                    wait["rein_watch_turns"] += 1
+                    wait["rein_watch_total"] += m.total
+
+    categories = {}
+    for cat in CATEGORIES:
+        if not cats[cat].files:
+            continue
+        row = cats[cat].as_dict()
+        row["compactions"] = compactions[cat]
+        row["models"] = {
+            model: models[(c, model)].as_dict()
+            for c, model in sorted(models, key=lambda k: -models[k].turns) if c == cat
+        }
+        categories[cat] = row
+
+    return {
+        "mode": "sessions",
+        "counting": COUNTING,
+        "window": {
+            "days": days,
+            "start": window_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "end": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        },
+        "files": {"read": scanned, "unreadable": unreadable},
+        "duplicate_messages_dropped": duplicates,
+        "turns": sum(c["turns"] for c in categories.values()),
+        "total": sum(c["total"] for c in categories.values()),
+        "compactions": n_compactions,
+        "categories": categories,
+        # Two views of the SAME main-session turns. They overlap: never add them.
+        "main_sessions": {
+            "turns": main_turns,
+            "total": main_total,
+            "by_trigger": {k: triggers[k] for k in sorted(triggers, key=lambda k: -triggers[k]["total"])},
+            "wait_turns": wait,
+        },
+    }
+
+
+def _h(n: int) -> str:
+    for size, unit in ((10**9, "B"), (10**6, "M"), (10**3, "k")):
+        if n >= size:
+            return f"{n / size:.1f}{unit}"
+    return str(n)
+
+
+def render_sessions(report: dict) -> str:
+    w, f = report["window"], report["files"]
+    lines = [
+        f"Local Claude transcripts, last {w['days']} day(s)  ({w['start']} .. {w['end']})",
+        f"files read: {f['read']:,}   unreadable: {f['unreadable']:,}   "
+        f"turns: {report['turns']:,} (each message id once; {report['duplicate_messages_dropped']:,} "
+        f"copies in other files dropped)   compactions: {report['compactions']:,}",
+        "",
+    ]
+    head = (f"  {'':<24}{'files':>6} {'turns':>8} {'input':>8} {'cache_read':>11} {'cache_write':>12} "
+            f"{'output':>8} {'total':>8} {'1st-turn ctx':>13} {'max ctx':>8}")
+
+    def row(label: str, r: dict) -> str:
+        return (f"  {label:<24}{r['files']:>6,} {r['turns']:>8,} {_h(r['input']):>8} {_h(r['cache_read']):>11} "
+                f"{_h(r['cache_write']):>12} {_h(r['output']):>8} {_h(r['total']):>8} "
+                f"{_h(r['median_first_turn_in_window_ctx']):>13} {_h(r['median_max_ctx']):>8}")
+
+    lines += ["=== BY CATEGORY ===", head]
+    for cat, c in report["categories"].items():
+        lines.append(row(cat, c))
+    lines += ["", "=== BY CATEGORY AND MODEL ===", head]
+    for cat, c in report["categories"].items():
+        for model, r in c["models"].items():
+            lines.append(row(f"{cat} / {model}", r))
+    lines.append("  1st-turn ctx = median, per file, of the context of its first turn inside the window; "
+                 "max ctx = median of each file's largest context.")
+
+    ms = report["main_sessions"]
+    lines += ["", f"=== MAIN SESSIONS BY TRIGGER ({ms['turns']:,} turns, {_h(ms['total'])} tokens) ==="]
+    for kind, t in ms["by_trigger"].items():
+        lines.append(f"  {kind:<20}{t['turns']:>9,} turns {_h(t['total']):>8} tokens")
+    wt = ms["wait_turns"]
+    lines += [
+        "",
+        "=== MAIN SESSIONS: WAITING TURNS (a separate view; overlaps the triggers above, do not add) ===",
+        f"  wait turns (only waits/status polls)  {wt['turns']:>9,} turns {_h(wt['total']):>8} tokens",
+        f"    of which `rein watch`               {wt['rein_watch_turns']:>9,} turns {_h(wt['rein_watch_total']):>8} tokens",
+        "",
+        "Notes:",
+        "  - These are tokens processed per turn, not new tokens, billing or subscription quota.",
+        "  - Cache reads dominate: every turn re-reads the whole context.",
+        "  - Accounts cannot be attributed from transcripts.",
+        "  - Only Claude Code transcripts on this machine; other providers are not included.",
+        "  - Categories are heuristics (the first message of the session, skills it invoked); a wait turn is "
+        "counted only when every tool call in it is a pure wait or status poll.",
+    ]
+    return "\n".join(lines)
+
+
 # ----------------------------------------------------------------------- cli --
+
+
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {raw!r}")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -639,6 +1171,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="transcript folder or .jsonl (default: most recent workflow run)",
     )
     p.add_argument("--limit", type=int, default=None, help="max transcripts to read")
+    p.add_argument("--sessions", action="store_true",
+                   help="read-only aggregate of the local Claude transcripts (never writes the ledger)")
+    p.add_argument("--days", type=_positive_int, default=None, help="with --sessions: window in days (default 30)")
+    p.add_argument("--projects-dir", default=PROJECTS, help=f"with --sessions: transcripts root (default: {PROJECTS})")
     p.add_argument("--json", action="store_true", dest="as_json", help="machine-readable output")
     p.add_argument("--record", action="store_true", help="force append to the ledger")
     p.add_argument("--no-record", action="store_true", help="never touch the ledger")
@@ -660,7 +1196,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.days is not None and args.days > MAX_DAYS:
+        parser.error("--days must be at most %d" % MAX_DAYS)
+    if args.days is not None and not args.sessions:
+        parser.error("--days needs --sessions")
+    if args.sessions:
+        if args.target or args.record or args.change or args.groups or args.parallel_path is not None:
+            parser.error("--sessions is a read-only aggregate: it takes no target and records nothing")
+        if not os.path.isdir(args.projects_dir):
+            print(f"not found: {args.projects_dir}")
+            return 1
+        report = sessions_report(args.days or 30, args.projects_dir)
+        print(json.dumps(report, indent=2, ensure_ascii=False) if args.as_json else render_sessions(report))
+        return 0
 
     target = args.target or latest_workflow_dir()
     if not target:

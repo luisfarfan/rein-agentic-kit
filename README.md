@@ -114,6 +114,34 @@ Quick delegates a small change when requested. Ship coordinates a plan when
 parallel work or recovery justifies it. Answer and Watch surface decisions back
 to the initiating session. [Operational details](docs/reference.md).
 
+## Choosing how to run a task
+
+These are options, not phases. A prompt that already carries findings, decisions and
+criteria goes straight to a quick check and then implementation.
+
+| Use | When |
+| --- | --- |
+| **Native** (default) | One session can do the work |
+| **Native + delegation** | The main session decides and integrates; native subagents on cheaper models do separable work big enough to repay the coordination (it did not save in [one small, uncontrolled run](docs/research/2026-11-29-native-first/RESULTS.md)) |
+| **Discover / Plan** | An open question could change the solution / requirements or dependencies need a checkable plan |
+| **Quick** | You want one separate worker for a small change |
+| **Ship** | Parallel tasks, several providers, recovery or saved state are worth the coordination |
+
+**Models.** Name the model on every subagent call. In Claude Code, a subagent with no
+model in its call or definition and no `CLAUDE_CODE_SUBAGENT_MODEL` runs on the main
+session's model. For Quick and Ship, [`ship.models`](docs/reference.md#model-policy)
+lists the choices you allow to implement, escalate and audit.
+
+**Verification.** The project owns its test policy, certification, integration and
+deployment. `flow.config.json` sets the commands. With an eligible
+[`gate.integrationReady`](docs/reference.md#configuration) handoff, Ship runs the
+task-tier check and leaves the full one to your pipeline. Without it, the full gate
+runs locally. Missing evidence never counts as a pass.
+
+**Long sessions.** Each turn re-reads the session's whole context, and models with a
+native 1M window compact at about 967K tokens by default. Start a new session for
+unrelated work, or set a lower limit with Claude Code's `/autocompact`.
+
 ## Getting started
 
 ### 1. Make the skills available to your agent
@@ -193,9 +221,9 @@ or `pipx install rein-agentic-kit`. Your project's test and build tools are
 installed separately.
 
 Quick and Ship require **Orca**, its CLI, and repositories registered there.
-For Ship supervision, collect `rein watch <change> --root <root> --timeout 60`
-and renew `WAITING` checkpoints in the same agent turn; a background process alone
-does not resume a finished conversation. See [provider details](plugins/rein/SHIP-WATCH.md).
+Ship needs no supervising agent. `rein watch <change> --root <root>` waits without
+model turns, and questions stay pending until you answer them. Whether a session
+wakes up by itself depends on the host: see [supervision](plugins/rein/SHIP-WATCH.md).
 Ship runs inside an Orca terminal; `rein ship <change> --detach` opens that
 terminal. Local checks such as `doctor`, `detect`, and `gate` work without Orca.
 
@@ -252,8 +280,10 @@ Keep these limits in mind:
   valid data arrives, but cannot guarantee that the source refreshes or that
   enough capacity remains to finish a task.
 
-Consumption measurement remains available through `token-report`, `ledger`, and
-`baseline`. Token reports read Claude Code transcripts; they are not complete
+To see where tokens go, run `rein token-report --sessions --days 30`: it shows totals
+by kind of session, model and what triggered each turn, with no conversation content.
+The [latest measurement](docs/research/2026-11-29-native-first/RESULTS.md) also fixes an
+earlier double count. `ledger` and `baseline` keep run history. Token reports read Claude Code transcripts; they are not complete
 accounting for all Codex sessions. Historical studies are linked from the research
 documentation.
 

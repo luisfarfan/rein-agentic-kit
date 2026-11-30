@@ -41,6 +41,15 @@ class TaskState:
     # failure_triage.signature of the last red: the same one twice in a row asks the owner instead of
     # starting yet another worker.
     failure_sig: str = ""
+    # Reds of this task the code caused (failure_triage.is_code): what ship.models.escalate counts.
+    code_reds: int = 0
+    # Why this task's check could not judge the code (a `task_gate` question is open); "" otherwise.
+    # Survives a restart, so a lost question is asked again instead of becoming a new worker.
+    check_blocked: str = ""
+    # The [agent, model] choices ship.models allows this launch (saved before it); [] = no restriction.
+    allowed: list = field(default_factory=list)
+    # "agent/model" Orca launched outside ship.models: its result is never taken; "" otherwise.
+    refused: str = ""
     # Worker starts attempted on this plan task. Every start consumes an Orca task,
     # so a re-dispatch creates a fresh one rather than reusing a spent task.
     dispatches: int = 0
@@ -123,6 +132,8 @@ class ShipState:
     # The audit worktree: where the auditor records its verdict and where the
     # driver reads it. Never the plan repo's primary checkout.
     audit_root: str = ""
+    # The [agent, model] choices ship.models allows the audit being started; [] = no restriction.
+    audit_allowed: list = field(default_factory=list)
     # Exact base of each repo whose full gate is delegated to candidate integration.
     integration_bases: dict = field(default_factory=dict)
     # `{repo: sha}`: the worktree HEAD when the run first launched a worker in that repo -- where the

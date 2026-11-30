@@ -68,11 +68,11 @@ rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip 
                  # block until the run needs you: prints PENDING <gate> for every open gate
                  # on its first poll, then QUESTION <gate> (full text, options) for new ones,
                  # FINISHED (audit result, task statuses) or STOPPED (driver not running), then
-                 # exits 0. The caller must collect its output; a background process does not
-                 # resume an ended agent turn. Nothing is hidden across restarts.
+                 # exits 0. Untimed, the whole wait costs no model turn. Whether its exit
+                 # resumes an agent is the host's contract (SHIP-WATCH.md). Nothing is hidden across restarts.
                  # --timeout (0 < seconds <= 300): WAITING/exit 0 after that polling window,
                  # followed by a `status:` line per automatic capacity wait (nothing to answer).
-                 # Ship uses 60, then immediately renews the wait within the same agent turn.
+                 # For hosts that cannot hold a long command: never loop on it.
                  # An in-flight Orca/process probe retains its existing subprocess timeout.
                  # An unresolved driver-liveness grace finishes before WAITING, even beyond
                  # the window; restarting windows must not postpone STOPPED indefinitely.
@@ -210,6 +210,7 @@ rein review      # record / check a verdict bound to a code state (record|check)
                  # a BLOCKING that is not confirmed (file:line, expected, observed,
                  # evidence, breaks): a suspicion is IMPORTANT; a red gate is no finding
 rein token-report # what a run really cost, per agent and per model
+rein token-report --sessions [--days N] [--json]  # read-only totals over local Claude transcripts
 rein ledger      # history across projects, with deltas vs a marked baseline (--json: {"runs": [...]},
                  # {"runs": []} when there is none yet; without --json an empty ledger is a text line, exit 0)
 rein baseline    # mark the run everything is compared against (mark|show|clear)
@@ -265,6 +266,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
 | `ship.riskyPaths` | `["**/auth/**", "**/payments/**", "**/migrations/**"]` | Globs that route the audit to Opus; in `rein quick done` they are what makes it run the full suite and an audit |
 | `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list keeps the default |
+| `ship.models` | `{}` | Authorized `"agent/model"` choices per responsibility, in order of preference: `implement`, `escalate`, `audit`, `auditRisky` (see "Model policy") |
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
 | `gate.integrationReady` · `gate.integrationBranch` | unset · `develop` | Hand an independently approved change to the project's integration queue (see "Integration handoff") |
@@ -383,8 +385,8 @@ The runner is an argument list, executed from the repo root. A profile is passed
 to the runner as `--profile <name>`, with `--queue-timeout`, `--run-timeout`,
 `--report` and then `-- sh -c <command>`. Use `report` only when the configured
 command already invokes one managed job and propagates its outcome. REIN then sets
-`PROXIMA_EXEC_REPORT`, `PROXIMA_EXEC_QUEUE_TIMEOUT` and
-`PROXIMA_EXEC_RUN_TIMEOUT` for that command instead. Choose a profile for
+`REIN_EXEC_REPORT`, `REIN_EXEC_QUEUE_TIMEOUT` and
+`REIN_EXEC_RUN_TIMEOUT` for that command instead (the older `PROXIMA_EXEC_*` names are still set too). Choose a profile for
 `verification` only when the plan's Verification commands are suitable for
 direct admission. Use `report` for this slot if those commands already each run
 one managed job. Keep any project-local runner scripts in `gate.protected`.
@@ -658,6 +660,43 @@ commit in the other checkout. Rein checks up to 5000 changed or untracked paths 
 ignored paths not counted; more than that makes the guard fail closed ("guard could not run"),
 never pass. Without `gate.outsideIgnore` every change counts.
 
+### Model policy
+
+`ship.models` maps a responsibility to the choices you authorize, in order of preference:
+
+```json
+{ "ship": { "models": {
+  "implement": ["claude/sonnet", "codex/<model>"],
+  "escalate": ["claude/opus"],
+  "audit": ["codex/<model>", "claude/sonnet"],
+  "auditRisky": ["claude/opus"] } } }
+```
+
+- A responsibility you leave out keeps the built-in routing. An invalid value, or a
+  `flow.config.json` that can't be read, launches nothing: falling back could start a provider you
+  left out. REIN saves the list each Ship launch was chosen from. If Orca launches something outside it, REIN
+  asks that worker or auditor to stop and doesn't take its result, also when it adopts it after an
+  interruption. A Claude alias matches its full id (`opus`, `claude-opus-5-5`); any other model must
+  match exactly. If Orca doesn't report the model, REIN checks only the agent. An adopted worker
+  whose agent is unknown is refused. Quick checks its auditor the same way, and refuses to launch from a bare repository, where there is
+  no `flow.config.json` to read. Quick's implementer launch doesn't report what actually started, so REIN can't check it. An explicit `--agent`/`--model` still wins for
+  implementation. Every choice obeys `ship.brakePercent`.
+- `implement`: above `ship.claudeWeeklyThreshold`, Claude entries give way to the others, which keeps
+  that weekly capacity for advanced work. If the list only has Claude entries, only the brake applies.
+- `escalate`: after two checks of the same task judged its code red (its Verification counts; a timeout doesn't), the next worker uses this list,
+  but only with measured capacity. Infrastructure, hooks, the guard and capacity waits never count. A
+  flaky suite that fails twice in different ways does count, because one task can't tell it from real
+  difficulty. The worktree and the last failure carry over.
+- `auditRisky`: changes over `ship.riskyPaths` or `ship.largeChangeFiles`, and quick audits. When none
+  of its choices can run, only an explicit `audit` list is used; without one, the owner is asked. A re-audit always uses `audit`. If you set only `audit`,
+  it also covers risky changes. In Ship, both prefer a provider that did not implement, and
+  `ship.auditExclude` still applies.
+
+**Accounts.** Orca reports one active account per provider, plus `inactiveClaudeAccounts` with their
+own observations. `orca account select` changes the account for **every** new launch on that host, not
+for one worker. REIN reads the active provider observation and never switches accounts. Changing
+account is the owner's choice, within the provider's terms.
+
 ### Questions and decision gates
 
 A ship run opens an Orca **decision gate** whenever it needs you; answer with `rein answer` (or
@@ -668,9 +707,10 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | question | a worker asks | free text |
 | `retry_exhausted` | a task is red after `maxRetries` | `retry` · `skip` |
 | `outside` | the guard left something unresolved: activity outside the worktree, or a `pre-commit` hook it could not re-run | `accept` · `retry` · `skip` |
-| `timeout` | a task passed `taskTimeoutMinutes` | `retry` · `skip` |
+| `timeout` | a worker passed `taskTimeoutMinutes`, or Orca launched one `ship.models` does not authorize (stopped; its result is never taken) | `retry` · `skip` |
 | `stalled` | no sign of work `stallMinutes` after launch | `wait` · `resend` · `retry` |
 | `setup` | a worker failed or was aborted on a startup dialog | `retry` · `skip` |
+| `task_gate` | the gate exits 126 (a check could not run, whatever the others found; a capacity wait is retried by itself and only asks through `admission`) or passes `taskTimeoutMinutes`, or it fails with another exit, no check proved the code red and at least one was blocked, failed on infrastructure (a connection, a port, Docker) or is unclear (infrastructure and other errors in the same check, or infrastructure only in its first lines). With an exit other than 126, a check that proves the code red, or a guard rejection, makes the task red instead. Judged on the excerpts a check reports: infrastructure evidence only in the middle of a long output can be missed, and then the failure counts as code. If the gate report is unreadable but a Verification result is not, only the Verification is judged | `retry` (the check again on the same work, no new worker) · `fix` (a worker takes it as a real failure) · `skip` |
 | `human_review` | a `Human review` task (below) | `approve` · `reject` |
 | `repo_gate` · `repo_gate_red` | a repo's full gate could not run / is red | `retry` · `skip` |
 | `repo_gate_inconclusive` | a repo's full gate is red for a reason no worker should be sent to fix | `retry` · `fix` · `skip` |

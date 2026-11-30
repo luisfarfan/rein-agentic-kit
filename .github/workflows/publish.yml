@@ -30,7 +30,8 @@ jobs:
     # Never publish something the suite has not passed. The version lock in
     # tests/test_version_lock.py is what stops the two channels drifting, and
     # tests/test_packaging.py builds and runs the wheel itself.
-    runs-on: ubuntu-latest
+    # As in ci.yml: the 26.04 image (now ubuntu-latest) has no Python 3.9.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ["3.9", "3.12"]

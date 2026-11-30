@@ -24,14 +24,15 @@ scope, gates, guard checks, review independence, or authorization.
   `<plugin-root>/NATIVE-CLOSURE.md` for the manifest and recovery.
   Identify each repo ID, worktree, branch and integration target explicitly; never
   fabricate Ship state. An Orca completed card does not mean cleanup completed.
-- A background process is not a host wake subscription. For Ship, use
-  `rein watch <change> --root <root> --timeout 60`, retain and collect its process
-  handle, and renew WAITING checkpoints in the same active agent turn. A Codex
-  `session_id` needs `write_stdin`; a yielded exec cell needs `functions.wait`.
-  Claude must collect its Bash task through the available wait/task-output tool.
-  Only a verified host wake mechanism permits ending the supervising turn before
-  completion. Never promise unattended delivery from a process id alone. Recovery
-  and provider details live in `<plugin-root>/SHIP-WATCH.md`.
+- A background process is not a host wake subscription. Ship needs no supervising agent: use one
+  untimed `rein watch <change> --root <root>` in the background only when your shell
+  tool itself promises to re-invoke you on exit. Otherwise leave the run detached and
+  say so. Never poll in a loop or promise unattended delivery. See
+  `<plugin-root>/SHIP-WATCH.md`.
+- Native subagents: pass the model on every call. Without one, a definition or a
+  configured default, a Claude Code subagent runs on the main session's model. Use
+  agent definitions the project already has; REIN ships none. Concurrent editors each
+  need their own worktree.
 - Audit requires a session independent of the implementer. The fallback to
   reviewing the five axes yourself applies to that independent reviewer session.
   No missing Claude reviewer plugin permits self-approval.

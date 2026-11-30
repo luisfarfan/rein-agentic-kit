@@ -44,7 +44,7 @@ do not invent an execution, waive review or bypass quota controls.
 
 | Provider | Startup body in this setup | Later, only if useful |
 | --- | --- | --- |
-| Codex | Project AGENTS.md, including the adopted 257-word block, under native precedence/size limits | Selected skill and its resources; optional structured checker/router |
+| Codex | Project AGENTS.md, including the adopted entry block, under native precedence/size limits | Selected skill and its resources; optional structured checker/router |
 | Claude Code | CLAUDE.md importing that same AGENTS.md; no duplicated policy body | Selected skill and its resources; optional structured checker/router |
 
 Codex documents project-root-to-cwd discovery, overrides and a combined instruction
@@ -95,10 +95,10 @@ wheel includes both manifests, the canonical skills and the provider guide.
 
 ## Validation
 
-Ship supervision uses `rein watch <change> --root <root> --timeout 60` and active
-collection of its result. `WAITING` renews the wait within the same agent turn;
-starting a background shell is not a post-turn wake subscription. See
-[Ship supervision](../plugins/rein/SHIP-WATCH.md) for both providers and recovery.
+Ship needs no supervising agent. Use one untimed `rein watch <change> --root <root>`
+in the background only when the host's shell tool promises to re-invoke the session
+when it exits. Otherwise the run stays detached and its questions stay pending. See
+[Ship supervision](../plugins/rein/SHIP-WATCH.md).
 
 Native tasks, including multirepo work, close with
 `rein done <change> --root <plan repo> --native <manifest.json> --dry-run`, then the

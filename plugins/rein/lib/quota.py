@@ -25,6 +25,56 @@ def default_model(agent: str) -> str:
     return DEFAULT_MODELS.get(agent, "")
 
 
+# What `ship.models` may name: an ordered list of authorized "agent/model" choices per responsibility.
+RESPONSIBILITIES = ("implement", "escalate", "audit", "auditRisky")
+
+
+def parse_models(value) -> tuple:
+    """`({responsibility: [(agent, model)]}, [problem])` of a `ship.models` value.
+
+    A list is a restriction as much as a preference, so a malformed one is a problem the caller
+    must refuse to launch on: falling back to the defaults could start a provider it leaves out."""
+    if value is None:
+        return {}, []
+    if not isinstance(value, dict):
+        return {}, ["ship.models must be an object"]
+    out, problems = {}, []
+    for name, items in value.items():
+        if name.startswith("$"):
+            continue
+        if name not in RESPONSIBILITIES:
+            problems.append("ship.models.%s is unknown (known: %s)" % (name, ", ".join(RESPONSIBILITIES)))
+            continue
+        if not isinstance(items, list) or not items:
+            problems.append("ship.models.%s must be a non-empty list of \"agent/model\"" % name)
+            continue
+        choices = []
+        for item in items:
+            agent, _, model = item.partition("/") if isinstance(item, str) else ("", "", "")
+            agent, model = agent.strip().lower(), model.strip()
+            if agent not in DEFAULT_MODELS or not model:
+                problems.append("ship.models.%s: %r is not \"agent/model\" (agents: %s)"
+                                % (name, item, ", ".join(DEFAULT_MODELS)))
+            elif (agent, model) not in choices:
+                choices.append((agent, model))
+        out[name] = choices
+    return out, problems
+
+
+def _same_model(agent: str, a: str, b: str) -> bool:
+    """Equal, or one is a Claude alias (opus) of the other's full id (claude-opus-5-5)."""
+    a, b = a.lower(), b.lower()
+    return a == b or (agent == "claude" and any(
+        short.isalpha() and full.startswith("claude-%s-" % short) for short, full in ((a, b), (b, a))))
+
+
+def authorized(allowed, agent: str, model: str) -> bool:
+    """May `agent`/`model` (what Orca launched) run under `allowed`, the list its launch was chosen
+    from? An empty list restricts nothing. An unknown agent never passes a restriction; a model
+    Orca does not report is judged by its agent."""
+    return not allowed or any(agent == a and (not model or _same_model(a, model, m)) for a, m in allowed)
+
+
 WINDOWS = ("session", "weekly")
 _ALWAYS = ("claude", "codex")
 MAX_OBSERVATION_AGE_SECONDS = 15 * 60
@@ -123,20 +173,29 @@ def _unusable(limits, provider):
     return ''
 
 
-def choose_implementer(limits: dict, threshold: float, override=None, max_pct: float = 90.0) -> tuple:
+def choose_implementer(limits: dict, threshold: float, override=None, max_pct: float = 90.0,
+                       preferred=()) -> tuple:
     """The explicit override, else the first candidate the brake would not
     stop: Sonnet (only while Claude's weekly usage is known and below
     `threshold`), then Codex, then Antigravity (only when its usage is
-    known). When every candidate is braked, the first one, so the brake opens."""
+    known). When every candidate is braked, the first one, so the brake opens.
+    `preferred` (`ship.models.implement`) replaces those candidates."""
     if override is not None:
         return override
-    return first_unbraked(candidates(limits, threshold), limits, max_pct)
+    return first_unbraked(candidates(limits, threshold, preferred), limits, max_pct)
 
 
-def candidates(limits: dict, threshold: float) -> list:
-    """The implementers worth trying, in order of preference."""
+def candidates(limits: dict, threshold: float, preferred=()) -> list:
+    """The implementers worth trying, in order of preference.
+
+    Above `threshold`, Claude's weekly capacity is kept for advanced work (audits, escalation).
+    A `preferred` list that authorizes only Claude has no one else to give the work to: there
+    only the brake applies."""
     out = []
     weekly = (limits.get("claude") or {}).get("weekly")
+    if preferred:
+        spare = [m for m in preferred if m[0] != "claude" or (weekly is not None and weekly < threshold)]
+        return spare or list(preferred)
     if weekly is not None and weekly < threshold:
         out.append(SONNET)
     out.append(CODEX)

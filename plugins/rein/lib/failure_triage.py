@@ -53,6 +53,8 @@ _INFRA = re.compile(r"rejected SSL upgrade|ConnectionRefusedError|Connection ref
                     r"Cannot connect to the Docker daemon|address already in use|ECONNREFUSED|ETIMEDOUT")
 # A pytest summary line: `FAILED tests/x.py::test_y - AssertionError` or `ERROR tests/x.py`.
 _FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
+# What is left of an infrastructure failure once its own lines are set aside, if it may be the code.
+_ERROR = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b|^E\s+assert\b", re.M)
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
 
 
@@ -78,6 +80,42 @@ def failing_tests(text: str) -> list:
 def red_slots(text: str) -> set:
     """The gate slots a gate report names as failed: `lint [failed] exit=1 $ ...` -> {"lint"}."""
     return set(_RED_SLOT.findall(clean(text)))
+
+
+def check_kind(slot: str, outcome: str, error_lines, output_head=()) -> str:
+    """code | infra | unclear | blocked | timeout | unproven: what one red check says.
+
+    Every argument comes from that check's structured result, so its output can only show an
+    environment failure inside it, never stand for another check. An environment failure that
+    only the first lines show may be startup noise: unclear, so the owner is asked."""
+    if outcome != "failed":
+        return {"timeout": "timeout", "not_invocable": "blocked", "inconclusive": "blocked"}.get(outcome, "unproven")
+    errors, head = (clean("\n".join(str(x) for x in lines or ())) for lines in (error_lines, output_head))
+    body = errors if errors.strip() else head
+    if slot in ("lint", "typecheck", "build"):
+        return "code"
+    if not _INFRA.search(body):
+        return "unclear" if _INFRA.search(head) else "code"
+    rest = "\n".join(line for line in body.splitlines() if not _INFRA.search(line))
+    return "unclear" if _ERROR.search(rest) else "infra"
+
+
+def is_blocked(reason: str, checks=None) -> bool:
+    """No check proved the code red and at least one could not judge it: the owner is asked.
+
+    `checks` are the `check_kind`s of the verdict, plus "policy" when the guard rejected the
+    change. Only a verdict with no structured result at all (None: a crash, an unreadable report)
+    is judged by its text. A Verification that timed out or proved nothing stays red; a gate slot
+    that timed out is a setup problem (exit 126), which asks the owner anyway."""
+    if checks is None:
+        return kind(reason) == "infra" and "Rein's guard rejected" not in clean(reason)
+    return not {"policy", "code"} & set(checks) and bool({"infra", "unclear", "blocked"} & set(checks))
+
+
+def is_code(checks=None) -> bool:
+    """A structured result proved the code red, and the guard did not reject the change."""
+    checks = checks or ()
+    return "code" in checks and "policy" not in checks
 
 
 def hint(text: str) -> str:

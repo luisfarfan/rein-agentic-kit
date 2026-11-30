@@ -22,19 +22,20 @@ Pass `--model` only if named.
 2. Run `rein ship <change> --root <root> --detach` with the mapped flags. On refusal,
    show the output; never retry, never run the loop in this session. Only the owner may
    accept a temporary plan root: then add `--allow-temp-root`.
-3. Immediately run `rein watch <change> --root <root> --timeout 60`. **Keep this agent turn active.**
-   A BACKGROUND process cannot resume an ended turn. Retain and collect its handle until exit:
-   Codex `session_id` → `write_stdin`; yielded exec cell → `functions.wait`.
-   Never duplicate a running watcher. Details: `<plugin-root>/SHIP-WATCH.md`.
+3. Wait with **one** untimed command, `rein watch <change> --root <root>`, never a polling loop.
+   The driver needs no supervisor. Choose once (`<plugin-root>/SHIP-WATCH.md`):
+   - Your shell tool **itself promises** to re-invoke you when a BACKGROUND command exits: run the
+     watch that way and end the turn.
+   - Otherwise (including Codex): don't watch. Say the run continues unattended, nothing will wake
+     this session, questions stay pending, and "¿qué me pregunta rein?" lists them. End the turn.
+   Never claim a wake the tool does not promise; never duplicate a running watcher.
 4. Handle the complete output:
-   - **WAITING**: repeat step 3 immediately. Never finish with “monitor active”. Only a verified
-     host wake mechanism permits yielding supervision; a process id or UI event does not.
    - **QUESTION** / **PENDING** (handle ALL listed gates, one by one): read each question in
      full; inspect relevant evidence read-only. Explain the decision gate, options and recommendation.
      Wait for the owner; never invent approval. Run
      `rein answer <change> "<text>" --gate <id> --root <root>` (listed options only).
-     On exit 2, re-show options; on stale/refused answers, re-read state. Restart the watcher
-     after answering; use `--skip <ids>` for questions awaiting/deferred by the owner.
+     On exit 2, re-show options; on stale/refused answers, re-read state. After answering,
+     return to step 3; use `--skip <ids>` for questions awaiting/deferred by the owner.
      They can return with "¿qué me pregunta rein?". Keep collecting other events.
    - **FINISHED**: summarise tasks, audit result and where the work is. An audit other than
      `approved` comes first. Offer pushing to develop only with the owner's yes (API before
@@ -43,4 +44,4 @@ Pass `--model` only if named.
      It never pushes main/master/qa; show the printed command. Show blockers and stop.
      Listed gitignored losses need explicit acceptance before `--yes`. Do not restart the watcher.
    - **STOPPED**: tell the owner and offer to resume it in the Orca tab "rein ship <change>";
-     restart the watcher after.
+     then return to step 3.

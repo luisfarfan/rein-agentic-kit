@@ -190,9 +190,21 @@ def needs_audit(changed: list, cfg: ship_decide.ShipConfig) -> bool:
     return ship_decide.touches_risky(changed, cfg.risky_paths)
 
 
-def reviewer(limits: dict, brake_percent: float = 90.0):
-    """Opus, else the first unbraked of Codex then Sonnet, else None."""
-    if quota.availability(limits, quota.OPUS[0], brake_percent) == "available":
-        return quota.OPUS
+def reviewer(limits: dict, brake_percent: float = 90.0, models: dict | None = None):
+    """The reviewer of `reviewer_choice`, or None."""
+    return reviewer_choice(limits, brake_percent, models)[0]
+
+
+def reviewer_choice(limits: dict, brake_percent: float = 90.0, models: dict | None = None) -> tuple:
+    """`(reviewer or None, the list it was chosen from)`: Opus, else the first unbraked of Codex then
+    Sonnet, with []. A quick audit is always for a risky path, so `ship.models.auditRisky`, then
+    `.audit`, replace those choices when set."""
+    models = models or {}
+    available = lambda m: quota.availability(limits, m[0], brake_percent) == "available"  # noqa: E731
+    lists = [models[name] for name in ("auditRisky", "audit") if models.get(name)]
+    if lists:
+        return next(((m, choices) for choices in lists for m in choices if available(m)), (None, []))
+    if available(quota.OPUS):
+        return quota.OPUS, []
     pick = quota.first_unbraked([quota.CODEX, quota.SONNET], limits, brake_percent)
-    return pick if quota.availability(limits, pick[0], brake_percent) == "available" else None
+    return (pick if available(pick) else None), []
