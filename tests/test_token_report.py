@@ -500,7 +500,7 @@ class TestSessionsRobustness(unittest.TestCase):
     def test_malformed_records_never_crash_the_report(self):
         def user(content):
             return json.dumps({"type": "user", "timestamp": self.TS, "message": content})
-        bad_tool = [{"type": "tool_use", "id": ["x"], "name": n, "input": "oops"} for n in ("Bash", "Skill")]
+        bad_tool = [{"type": "tool_use", "id": ["x"], "name": n, "input": "oops"} for n in ("Bash", "Skill", ["x"])]
         lines = [user("text"), user({"content": [{"type": "text", "text": 7}]}),
                  json.dumps({"type": "assistant", "timestamp": self.TS, "message": "oops"}),
                  json.dumps({"type": "system", "subtype": "compact_boundary", "timestamp": self.TS, "uuid": ["x"]}),

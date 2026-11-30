@@ -510,6 +510,25 @@ def _fit_blocks(blocks: list, cap: int) -> str:
     return render(parts)[:cap]
 
 
+def _red_results(results: dict) -> list:
+    """`(slot, result)` of every gate slot that explains a verdict that is not green."""
+    return [(slot, res) for slot, res in sorted(results.items()) if slot in _gate.GATE_SLOTS
+            and res.get("outcome") not in ("ok", "skipped")
+            and not (res.get("outcome") == "proves_nothing"
+                     and not (res.get("errorLines") or res.get("outputHead")))]
+
+
+def red_checks(out: str) -> list:
+    """The failure_triage.check_kind of every red slot of a `rein gate --json` report; [] when it
+    does not parse."""
+    try:
+        return [_triage.check_kind(slot, str(res.get("outcome")), "\n".join(
+                    str(x) for x in [*(res.get("errorLines") or []), *(res.get("outputHead") or [])]))
+                for slot, res in _red_results(json.loads(out or "")["report"]["results"])]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
 def failure_detail(out: str) -> str:
     """What a failed gate tells the worker: the failing slots' decisive error lines.
 
@@ -523,14 +542,7 @@ def failure_detail(out: str) -> str:
         results = data["report"]["results"]
         decision = data.get("decision") if isinstance(data.get("decision"), dict) else {}
         blocks = []
-        for slot, res in sorted(results.items()):
-            if slot not in _gate.GATE_SLOTS:
-                continue
-            if res.get("outcome") == "ok" or (
-                    res.get("outcome") == "skipped"
-                    or (res.get("outcome") == "proves_nothing"
-                        and not (res.get("errorLines") or res.get("outputHead")))):
-                continue
+        for slot, res in _red_results(results):
             lines = res.get("errorLines") or res.get("outputHead") or []
             if not lines and res.get("error"):
                 lines = [str(res["error"])]
@@ -742,8 +754,9 @@ call_with = _gate_run.call_with  # older gate runners take three arguments
 
 def run_task_verification(command: str, path: str, timeout: float, env: dict = None, *,
                           execution: object = None, execution_slot: str = "verification", cancel=None,
-                          execution_report: dict | None = None) -> tuple:
+                          execution_report: dict | None = None, result: dict | None = None) -> tuple:
     """Run Verification in its worktree using the gate's result and exit contract.
+    `result["outcome"]` gets its structured outcome.
 
     Exit 75 means admission expired before the command started.
     """
@@ -751,6 +764,8 @@ def run_task_verification(command: str, path: str, timeout: float, env: dict = N
                           execution=execution, execution_slot=execution_slot, cancel=cancel, fresh=True)
     if execution_report is not None:
         execution_report.update(res.execution)
+    if result is not None:
+        result["outcome"] = res.outcome
     if res.execution.get("executionState") == "queue_timeout":
         return _execution.QUEUE_EXIT, res.error
     if res.outcome == _verify.OUTCOME_OK:
@@ -1617,8 +1632,8 @@ class _Driver:
         # any point leaves either the start still to be judged or the judged worker.
         task.starting, task.dispatch_id, task.status = "", str(row["dispatchId"]), "running"
         self._record_worktree(task.repo, self._row_worktree(row))
-        if provider:
-            task.agent = provider
+        if agent:  # what runs, not what a later request asked for
+            task.agent, task.model = agent, model or task.model
         if task.agent and task.agent not in self.state.launched_agents:
             self.state.launched_agents.append(task.agent)
         refused = self.mark_refused(task, agent, model)
@@ -1795,6 +1810,7 @@ class _Driver:
             if not task.orca_task_id or task.dispatches > 0 or task.orca_deps != self.orca_deps(task):
                 self.create_task(task)
             task.dispatches += 1
+            task.allowed = [list(m) for m in a.allowed]  # saved with the start it restricts
             task.starting = task.orca_task_id  # persisted before the start: a kill mid-start is recoverable
             # An external write already rejected or unresolved stays the base: a retry is not an acceptance.
             task.outside_before = copy.deepcopy(task.outside_held) if task.outside_held else self.outside_snapshot(a.repo)
@@ -2123,7 +2139,7 @@ class _Driver:
         wait_inputs = dict((getattr(task, "admission_wait", None) or {}).get("inputs") or {})
 
         def job(cancel=None):
-            held, flagged = [], False
+            held, flagged, vchecks, policy = [], False, [], []
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
             revalidated = revalidate_wait(path, wait_inputs)
@@ -2164,7 +2180,7 @@ class _Driver:
                 resolved = _detect.resolve(path)
                 execution = _execution.settings(resolved)
                 governed = execution is not None
-                verification_execution = {}
+                verification_execution, vresult = {}, {}
                 reused, why_reuse = gate_step_reuse(out, command, _gate_cache.env_digest(env), tree_before,
                                                     _gate_cache.tree_state(path) if tree_before else "")
                 if why_reuse:
@@ -2179,7 +2195,7 @@ class _Driver:
                     else:
                         vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
                                                  execution=execution, execution_slot=slot, cancel=cancel,
-                                                 execution_report=verification_execution)
+                                                 execution_report=verification_execution, result=vresult)
                 except ValueError as exc:
                     governed = True
                     vcode, vtext = 126, "could not run: %s" % exc
@@ -2191,6 +2207,7 @@ class _Driver:
                     entry["verificationExecution"] = verification_execution
                 if vcode == _execution.QUEUE_EXIT or (
                         vcode == 126 and (governed or (cancel is not None and cancel.is_set()))):
+                    vchecks = ["blocked"]
                     block = _verification_block(command, vcode, vtext)
                     if code == 0:
                         waiting = vcode == _execution.QUEUE_EXIT
@@ -2221,6 +2238,8 @@ class _Driver:
                     say("%s verification could not run ($ %s): %s; the gate alone decides"
                         % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                 elif vcode != 0:
+                    timed_out = vresult.get("outcome") == _verify.OUTCOME_TIMEOUT
+                    vchecks = [_triage.check_kind("verification", "timeout" if timed_out else "failed", vtext)]
                     block = _verification_block(command, vcode, vtext)
                     if code == 0:
                         code, detail = vcode, block[:_FAILURE_CAP]
@@ -2258,6 +2277,7 @@ class _Driver:
                     for doubt in doubts:
                         warn("%s guard warning: %s" % (task_id, doubt[:300]))
                 broken = broken or broken2
+                policy = ["policy"] if problems else ["blocked"] if broken else []
                 if broken:  # the change cannot be vouched for: setup, never a crash of the gate job
                     entry["guard"] = broken[:600]
                     say("%s %s" % (task_id, broken[:300]))
@@ -2281,7 +2301,8 @@ class _Driver:
                 _gate_log.append(log, dict(entry, exit=code))
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
-                                  admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {})
+                                  admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
+                                  checks=(red_checks(out) + vchecks + policy) if code else [])
         return job
 
     def run_gate(self, a):
@@ -2401,6 +2422,7 @@ class _Driver:
             # Persisted before the start, with what reading the verdict needs: a kill mid-start
             # is adopted on resume instead of starting a second auditor.
             self.state.audit_starting = task_id
+            self.state.audit_allowed = [list(m) for m in a.allowed]
             self.state.audit_root = audit_root
             self.state.audit_baseline = _episode_stamp(_gate.latest_episode(audit_root, self.change))
             self.state.audit_guard_before = self.audit_guard_snapshot(repo)

@@ -329,6 +329,11 @@ def start_quick(
         limits = quota.checked_limits({"result": client.account_list()})
     except OrcaError:
         limits = quota.checked_limits({})
+    inside, answer = git(repo_path, "rev-parse", "--is-inside-work-tree")
+    if inside == 0 and answer.strip() == "false":
+        say("%s has no checkout (a bare repository), so its flow.config.json cannot be read: register a "
+            "checkout of it in Orca" % repo_path)
+        return 2
     cfg = ship.launch_config(repo_path)
     if cfg.models_errors:
         for line in cfg.models_errors:
@@ -646,6 +651,16 @@ def _audit_snapshot(workspace: str, record: dict, resolved: dict) -> dict:
     return {"config": config, "outside": _guard.outside_snapshot(list(seen), ignore_for=frozen)}
 
 
+def _has_checkout(root: str) -> bool:
+    """False for a bare repository's folder: its flow.config.json is in no checkout there."""
+    try:
+        done = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root,
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and done.stdout.strip() == "true"
+
+
 def _main_checkout(workspace: str) -> str:
     """The checkout a linked worktree belongs to; `workspace` itself when it is not one."""
     try:
@@ -657,12 +672,7 @@ def _main_checkout(workspace: str) -> str:
     main = os.path.dirname(common)
     if done.returncode or os.path.basename(common) != ".git":
         return workspace
-    try:  # a bare `proj/.git` has no checkout beside it, so no config either
-        inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=main,
-                                capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return workspace
-    return main if inside.returncode == 0 and inside.stdout.strip() == "true" else workspace
+    return main if _has_checkout(main) else workspace
 
 
 def _audit(workspace: str, record: dict, changed: list, limits: dict, client: OrcaClient,
@@ -916,7 +926,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     cfg = ship_decide.ShipConfig.from_flow_config(resolved)
     # Who may audit is the launching checkout's policy: an untracked config is not in this worktree.
     saved = record.get("policy_root")
-    policy = ship.launch_config(saved if isinstance(saved, str) and os.path.isdir(saved)
+    policy = ship.launch_config(saved if isinstance(saved, str) and _has_checkout(saved)
                                 else _main_checkout(workspace))
     if policy.models_errors:
         for line in policy.models_errors:

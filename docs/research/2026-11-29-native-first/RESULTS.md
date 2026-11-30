@@ -60,7 +60,8 @@ subagents cannot be separated reliably, so no share is given for them.
 One real Native + Delegation case is this change itself. An advanced main session directed
 it and wrote the core, a Sonnet subagent wrote the token report, and an independent
 advanced reviewer found 5 blocking defects that the author's tests had missed, then 4 more
-(mostly incomplete fixes) in the next round.
+(mostly incomplete fixes) in the second round and 2 more in the third. Two came back
+because check results were being parsed out of text.
 That is one case with no control.
 
 ## Limits

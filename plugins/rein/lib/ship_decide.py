@@ -203,6 +203,9 @@ class GateVerdict:
     # What the judged run saw of the worktree (`{"head", "tree"}`): an admission wait re-runs the same
     # gate later and says whether these changed meanwhile.
     inputs: dict = field(default_factory=dict)
+    # failure_triage.check_kind of every red check, from the structured results (never parsed back
+    # out of `reason`), plus "policy" when the guard rejected the change.
+    checks: list = field(default_factory=list)
 
 
 @dataclass
@@ -295,6 +298,9 @@ class Dispatch:
     worktree: str  # "new-top-level" or "id:<worktree id>"
     agent: str
     model: str
+    # The [agent, model] choices this launch was chosen from ([] = no restriction). The driver saves
+    # them with the launch: an earlier start still to be adopted keeps its own.
+    allowed: list = field(default_factory=list)
 
 
 @dataclass
@@ -373,6 +379,7 @@ class ComputeChanges:
 class StartAudit:
     agent: str
     model: str
+    allowed: list = field(default_factory=list)  # as in Dispatch
 
 
 @dataclass
@@ -1060,9 +1067,8 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         stronger = _escalated(state, task, event.limits, cfg)
         agent, model = stronger or chosen
         free = cfg.override is not None or state.forced_implementer  # the owner's own choice
-        task.allowed = [list(m) for m in cfg.models.get("escalate" if stronger else "implement") or ()
-                        if not free]
-        actions.append(Dispatch(task.id, task.repo, _worktree(state, task.repo), agent, model))
+        allowed = [list(m) for m in cfg.models.get("escalate" if stronger else "implement") or () if not free]
+        actions.append(Dispatch(task.id, task.repo, _worktree(state, task.repo), agent, model, allowed))
         task.status = "running"
         task.agent, task.model = agent, model
         task.started_at = now
@@ -1070,12 +1076,12 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         _record_agent(state, agent)
 
 
-def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, actions: list) -> None:
+def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, actions: list, checks=()) -> None:
     task.last_failure = triage.clean(reason)[:GATE_FAILURE_CAP]
     sig = triage.signature(reason)
     repeated = bool(sig) and sig == task.failure_sig
     task.failure_sig = sig
-    if triage.is_code(reason):
+    if triage.is_code(checks):
         task.code_reds += 1
     if repeated:
         # A fresh worker met exactly what the last one met: another one would very likely meet it too.
@@ -1204,12 +1210,12 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         _release_held(task, actions)
         task.status = "done"
         _settle(state, actions)
-    elif event.exit_code == 126 or triage.is_blocked(event.reason):
+    elif event.exit_code == 126 or triage.is_blocked(event.reason, event.checks):
         task.status = "gated"
         task.check_blocked = triage.clean(event.reason)[:GATE_FAILURE_CAP] or "no reason given"
         _open(state, actions, task.id, check_blocked_question(task), CHECK_OPTIONS, "task_gate")
     else:
-        _red(state, task, event.reason, cfg, actions)
+        _red(state, task, event.reason, cfg, actions, event.checks)
 
 
 CHECK_OPTIONS = ["retry", "fix", "skip"]
@@ -1621,8 +1627,7 @@ def _on_changes_computed(state: ShipState, event: ChangesComputed, cfg: ShipConf
               "usable capacity is reported, or skip the audit (the change stays unapproved)?" % braked,
               ["retry", "skip"], "setup")
         return
-    state.audit_allowed = [list(m) for m in allowed]
-    actions.append(StartAudit(agent, model))
+    actions.append(StartAudit(agent, model, [list(m) for m in allowed]))
 
 
 def _on_changes_failed(state: ShipState, event: ChangesFailed, actions: list) -> None:

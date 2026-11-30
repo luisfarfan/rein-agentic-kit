@@ -934,7 +934,7 @@ def _wait_parts(command: str) -> list:
 def _classify_tool(block: dict) -> tuple:
     """(is_wait, is_watch) for one tool_use block."""
     name = block.get("name")
-    if name in _WAIT_TOOLS:
+    if isinstance(name, str) and name in _WAIT_TOOLS:
         return True, False
     if name == "Bash":
         command = _dict(block.get("input")).get("command")

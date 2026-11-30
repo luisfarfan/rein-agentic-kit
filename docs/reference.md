@@ -678,7 +678,8 @@ never pass. Without `gate.outsideIgnore` every change counts.
   asks that worker or auditor to stop and doesn't take its result, also when it adopts it after an
   interruption. A Claude alias matches its full id (`opus`, `claude-opus-5-5`); any other model must
   match exactly. If Orca doesn't report the model, REIN checks only the agent. An adopted worker
-  whose agent is unknown is refused. Quick checks its auditor the same way. Quick's implementer launch doesn't report what actually started, so REIN can't check it. An explicit `--agent`/`--model` still wins for
+  whose agent is unknown is refused. Quick checks its auditor the same way, and refuses to launch from a bare repository, where there is
+  no `flow.config.json` to read. Quick's implementer launch doesn't report what actually started, so REIN can't check it. An explicit `--agent`/`--model` still wins for
   implementation. Every choice obeys `ship.brakePercent`.
 - `implement`: above `ship.claudeWeeklyThreshold`, Claude entries give way to the others, which keeps
   that weekly capacity for advanced work. If the list only has Claude entries, only the brake applies.

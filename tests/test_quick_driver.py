@@ -197,6 +197,16 @@ class DriverCase(unittest.TestCase):
 
 
 class StartTests(DriverCase):
+    def test_a_bare_repository_launches_nothing(self):
+        class Bare(_Git):
+            def __call__(self, cwd, *args):
+                if args == ("rev-parse", "--is-inside-work-tree"):
+                    return 0, "false\n"
+                return super().__call__(cwd, *args)
+        code, orca, _ = self.run_quick(git=Bare())
+        self.assertEqual((code, orca.launches()), (2, []))
+        self.assertIn("no checkout", self.text())
+
     def test_default_creates_a_worktree_from_develop(self):
         code, orca, git = self.run_quick("arregla el boton", linear="PPR-9")
         self.assertEqual(code, 0)
@@ -211,6 +221,7 @@ class StartTests(DriverCase):
         rec = self.record(self.worktree)
         self.assertEqual(rec.pop("brief"), brief)  # kept for `rein quick resend`
         self.assertIsInstance(rec.pop("outside_before"), dict)  # the other checkouts, for the guard
+        self.assertEqual(rec.pop("policy_root"), self.repo_path)  # whose ship.models its audit obeys
         self.assertEqual(rec, quick.new_record(
             "proxima-api", self.worktree, "develop", SHA, "claude", "sonnet",
             "arregla el boton", "PPR-9", 1234.5))

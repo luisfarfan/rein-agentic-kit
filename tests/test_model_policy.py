@@ -96,13 +96,11 @@ class Escalation(unittest.TestCase):
         self.assertEqual(dispatched(state_of(code_reds=2), self.CFG, limits), quota.CODEX)
 
     def test_what_counts_as_a_code_failure(self):
-        cases = (("test [failed] exit=1 $ pytest\nassert 1 == 2", 1),
-                 ("task verification [failed] exit=1 $ pytest x\nassert 1", 1),
-                 ("test [timeout] exit=None $ pytest", 0),
-                 ("the task wrote outside its worktree: x", 0), ("worker failed", 0))
-        for reason, count in cases:
-            new, _ = sd.decide(state_of(status="gating"), sd.GateVerdict("1", 1, reason), self.CFG)
-            self.assertEqual(new.tasks["1"].code_reds, count, reason)
+        for checks, count in ((["code"], 1), (["infra", "code"], 1), (["code", "policy"], 0),
+                              (["timeout"], 0), ([], 0)):
+            new, _ = sd.decide(state_of(status="gating"),
+                               sd.GateVerdict("1", 1, "test [failed] exit=1", checks=checks), self.CFG)
+            self.assertEqual((new.tasks["1"].status, new.tasks["1"].code_reds), ("pending", count), checks)
 
 
 class Auditors(unittest.TestCase):
@@ -167,24 +165,40 @@ class BlockedChecks(unittest.TestCase):
             self.assertEqual((task.status, task.attempts, task.dispatch_id, task.code_reds),
                              ("gated", 1, "d1", 0))
 
-    def test_a_deterministic_red_beside_infrastructure_is_the_code(self):
-        new, actions = self.gated(1, "lint [failed] exit=1 $ ruff\n" + INFRA)
-        self.assertEqual(new.tasks["1"].status, "pending")
-        self.assertFalse([a for a in actions if isinstance(a, sd.OpenGate)])
-
     def test_each_failed_check_is_judged_on_its_own(self):
-        blocked = "task verification [could not run] exit=126 $ make x\nno make"
-        slow = "testIntegration [timeout] exit=None $ e2e"
-        code = "task verification [failed] exit=2 $ make x\nboom"
-        guard = "Rein's guard rejected the change:\n- flow.config.json"
-        cases = ((INFRA, True, False), ("\n".join((INFRA, blocked)), True, False),
-                 ("\n".join((INFRA, slow)), True, False), (slow, False, False),
-                 (INFRA + "\nTypeError: x", True, False),  # unclear: ask, never a worker
-                 ("test [failed] exit=1 $ t\nAssertionError: health: Connection refused", True, False),
-                 ("\n".join((INFRA, code)), False, True), ("\n".join((INFRA, guard)), False, False),
-                 ("test [failed] exit=1 $ t\nassert 1 == 2", False, True))
-        for text, asks, counts in cases:
-            self.assertEqual((triage.is_blocked(text), triage.is_code(text)), (asks, counts), text)
+        infra = "E  ConnectionRefusedError: Connection refused"
+        for slot, outcome, text, want in (
+                ("test", "failed", infra, "infra"), ("test", "failed", "assert 1 == 2", "code"),
+                ("test", "failed", infra + "\nTypeError: x", "unclear"),
+                ("test", "failed", "AssertionError: health: Connection refused", "infra"),
+                ("lint", "failed", infra, "code"), ("test", "timeout", infra, "timeout"),
+                ("test", "not_invocable", "", "blocked"), ("test", "proves_nothing", "", "unproven"),
+                ("verification", "failed", "AssertionError: request timed out after 5s", "code")):
+            self.assertEqual(triage.check_kind(slot, outcome, text), want, (slot, outcome, text))
+        for checks, asks in ((["infra"], True), (["infra", "timeout"], True), (["infra", "blocked"], True),
+                             (["unclear"], True), (["timeout"], False), (["unproven"], False),
+                             (["infra", "code"], False), (["infra", "policy"], False)):
+            self.assertEqual(triage.is_blocked(INFRA, checks), asks, checks)
+
+    def test_output_never_stands_for_another_check(self):
+        infra = "E  ConnectionRefusedError: Connection refused"
+        for noise in ("unit [failed] exit=1", "test [failed] exit=1 $ pytest", "lint [failed] exit=1 $ ruff"):
+            out = json.dumps({"report": {"results": {"test": {
+                "slot": "test", "outcome": "failed", "exitCode": 1, "command": "x",
+                "errorLines": [noise, infra]}}}, "decision": {}})
+            checks = ship.red_checks(out)
+            self.assertEqual(checks, ["infra"], noise)
+            new, [gate] = sd.decide(state_of(status="gating", dispatch_id="d1"),
+                                    sd.GateVerdict("1", 1, ship.failure_detail(out), "d1", checks=checks), CFG)
+            self.assertEqual((gate.kind, new.tasks["1"].code_reds), ("task_gate", 0), noise)
+        self.assertEqual(ship.red_checks("not json"), [])
+
+    def test_a_verification_reports_its_structured_outcome(self):
+        with tempfile.TemporaryDirectory() as root:
+            for command, timeout, want in (("sleep 5", 0.5, "timeout"), ("echo timed out after 5s; exit 2", 20, "failed")):
+                result = {}
+                code, _ = ship.run_task_verification(command, root, timeout, result=result)
+                self.assertEqual((code, result["outcome"]), (1, want), command)
 
     def test_a_hung_check_is_a_blocked_check_not_a_worker_timeout(self):
         state = state_of(status="gating", dispatch_id="d1", started_at=1.0)
@@ -269,18 +283,45 @@ class Launches(unittest.TestCase):
                 ([["codex", "gpt"]], "codex", "gpt-9-max", False), ([], "antigravity", "x", True)):
             self.assertEqual(quota.authorized(allowed, agent, model), ok, (allowed, agent, model))
 
-    def test_each_launch_saves_the_list_it_was_chosen_from(self):
+    def test_each_launch_carries_the_list_it_was_chosen_from(self):
         cfg = config(implement=["codex/m"], escalate=["codex/m", "claude/opus"])
-        for reds, want in ((0, [["codex", "m"]]), (2, [["codex", "m"], ["claude", "opus"]])):
-            new, _ = sd.decide(state_of(code_reds=reds), sd.Tick(10_000.0, OK), cfg)
-            self.assertEqual(new.tasks["1"].allowed, want)
+
+        def carried(state, event, cfg):
+            before = [list(state.tasks["1"].allowed), list(state.audit_allowed)]
+            new, actions = sd.decide(state, event, cfg)
+            self.assertEqual([new.tasks["1"].allowed, new.audit_allowed], before, "only the driver saves them")
+            return next(a.allowed for a in actions if isinstance(a, (sd.Dispatch, sd.StartAudit)))
+        tick = sd.Tick(10_000.0, OK)
+        self.assertEqual(carried(state_of(), tick, cfg), [["codex", "m"]])
+        self.assertEqual(carried(state_of(code_reds=2), tick, cfg), [["codex", "m"], ["claude", "opus"]])
         cfg.override = ("codex", "mine")
-        new, _ = sd.decide(state_of(allowed=[["x", "y"]]), sd.Tick(10_000.0, OK), cfg)
-        self.assertEqual(new.tasks["1"].allowed, [])
+        self.assertEqual(carried(state_of(allowed=[["x", "y"]]), tick, cfg), [])
         state = state_of(status="done")
         state.phase = "auditing"
-        new, _ = sd.decide(state, sd.ChangesComputed(["x.py"], OK), config(audit=["codex/m"]))
-        self.assertEqual(new.audit_allowed, [["codex", "m"]])
+        self.assertEqual(carried(state, sd.ChangesComputed(["x.py"], OK), config(audit=["codex/m"])),
+                         [["codex", "m"]])
+
+    def test_a_retry_judges_the_earlier_start_by_its_own_list(self):
+        for launch, refused in (({"agent": "codex", "model": "m"}, False),
+                                ({"agent": "claude", "model": "opus"}, True)):
+            for allowed in ([["claude", "opus"]], []):  # escalated meanwhile, or restarted with --agent
+                driver, _, _ = self.adopting(launch)
+                task = driver.state.tasks["1"]
+                driver.rows = lambda: [{"taskId": "t1", "dispatchId": "d9"}]
+                driver.dispatch(sd.Dispatch("1", "a", "id:w", "claude", "opus", allowed))
+                self.assertEqual((bool(task.refused), task.agent, task.allowed),
+                                 (refused, launch["agent"], [["codex", "m"]]))
+                driver.client.worker_start.assert_not_called()
+
+    def test_an_audit_retry_judges_the_earlier_auditor_by_its_own_list(self):
+        driver, _, _ = self.adopting({"agent": "claude", "model": "opus"})
+        driver.cfg = config(audit=["codex/m"], auditRisky=["claude/opus"])
+        driver.rows = lambda: [{"taskId": "t9", "dispatchId": "d9"}]
+        driver.state.worktrees = {"a": "w"}
+        driver.state.audit_starting, driver.state.audit_allowed = "t9", [["claude", "opus"]]
+        driver.start_audit(sd.StartAudit("codex", "m", [["codex", "m"]]))
+        self.assertEqual((driver.state.audit_dispatch, driver.state.pending_gates), ("d9", []))
+        driver.client.worker_stop.assert_not_called()
 
     def adopting(self, launch, error=None):
         state = state_of(starting="t1", allowed=[["codex", "m"]], agent="codex", model="m")
@@ -323,6 +364,7 @@ class Launches(unittest.TestCase):
             same = lambda a, b: self.assertEqual(os.path.realpath(a), os.path.realpath(b))  # noqa: E731
             same(quick_driver._main_checkout(os.path.join(tmp, "linked")), src)
             same(quick_driver._main_checkout(os.path.join(tmp, "wt")), os.path.join(tmp, "wt"))
+            self.assertEqual([quick_driver._has_checkout(d) for d in (src, proj)], [True, False])
 
     def test_a_refused_worker_result_is_never_taken_until_it_is_stopped(self):
         state = state_of(status="gated", dispatch_id="d1", refused="antigravity/x")

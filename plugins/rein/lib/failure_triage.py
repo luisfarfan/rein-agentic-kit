@@ -53,7 +53,6 @@ _INFRA = re.compile(r"rejected SSL upgrade|ConnectionRefusedError|Connection ref
                     r"Cannot connect to the Docker daemon|address already in use|ECONNREFUSED|ETIMEDOUT")
 # A pytest summary line: `FAILED tests/x.py::test_y - AssertionError` or `ERROR tests/x.py`.
 _FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
-_BLOCK = re.compile(r"^(task verification|\w+) \[([\w ]+)\] exit=", re.M)
 # What is left of an infrastructure failure once its own lines are set aside, if it may be the code.
 _ERROR = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b|^E\s+assert\b", re.M)
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
@@ -83,44 +82,34 @@ def red_slots(text: str) -> set:
     return set(_RED_SLOT.findall(clean(text)))
 
 
-def _block_kind(header, body: str) -> str:
-    """code | infra | unclear | blocked | timeout: what one failed check says."""
-    slot, outcome = header.group(1), header.group(2)
+def check_kind(slot: str, outcome: str, text: str) -> str:
+    """code | infra | unclear | blocked | timeout | unproven: what one red check says.
+
+    `slot` and `outcome` come from the structured result. `text` is the command's own output:
+    it can only show an environment failure inside that check, never stand for another one."""
     if outcome != "failed":
-        return "timeout" if outcome == "timeout" else "blocked"
-    if "timed out after" in body and slot == "task verification":
-        return "timeout"
+        return {"timeout": "timeout", "not_invocable": "blocked", "inconclusive": "blocked"}.get(outcome, "unproven")
+    body = clean(text)
     if slot in ("lint", "typecheck", "build") or not _INFRA.search(body):
         return "code"
     rest = "\n".join(line for line in body.splitlines() if not _INFRA.search(line))
     return "unclear" if _ERROR.search(rest) else "infra"
 
 
-def _blocks(text: str) -> list:
-    t = clean(text)
-    heads = list(_BLOCK.finditer(t))
-    ends = [h.start() for h in heads[1:]] + [len(t)]
-    return [_block_kind(h, t[h.end():end]) for h, end in zip(heads, ends)]
+def is_blocked(reason: str, checks=()) -> bool:
+    """No check proved the code red and at least one could not judge it: the owner is asked.
+
+    `checks` are the `check_kind`s of the verdict, plus "policy" when the guard rejected the
+    change. A timeout or a check that proved nothing stays red, as `rein gate` decides. With no
+    structured result (a crash, an unreadable report) only the text is left."""
+    if not checks:
+        return kind(reason) == "infra" and "Rein's guard rejected" not in clean(reason)
+    return not {"policy", "code"} & set(checks) and bool({"infra", "unclear", "blocked"} & set(checks))
 
 
-def _policy(text: str) -> bool:
-    return kind(text) in ("outside", "hook") or "Rein's guard rejected" in clean(text)
-
-
-def is_blocked(text: str) -> bool:
-    """No check proved the code red and at least one could not judge it (infrastructure, not run, or
-    unclear): the owner is asked. A timeout alone stays red, as `rein gate` decides."""
-    if _policy(text):
-        return False
-    found = _blocks(text)
-    if not found:
-        return kind(text) == "infra"
-    return "code" not in found and any(k in found for k in ("infra", "unclear", "blocked"))
-
-
-def is_code(text: str) -> bool:
-    """A check that ran (a gate slot or the task's Verification) proved the code red."""
-    return not _policy(text) and "code" in _blocks(text)
+def is_code(checks=()) -> bool:
+    """A structured result proved the code red, and the guard did not reject the change."""
+    return "code" in checks and "policy" not in checks
 
 
 def hint(text: str) -> str:
