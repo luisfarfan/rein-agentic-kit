@@ -56,7 +56,8 @@ Subcommands:
   rein close <id>     tick a task's checkbox in the plan
   rein next           the DETERMINISTIC gate: is there a task to claim, and may it be
   rein review         record / check a review episode (approval is state-bound)
-  rein token-report   real per-model token accounting for the last agent run
+  rein token-report   real per-model token accounting for the last agent run;
+                      --sessions [--days N] aggregates local Claude transcripts (read-only)
   rein ledger         summary of recorded runs (per project / per session);
                       --json returns {"runs": [...]}
   rein baseline       mark/show/clear the reference run compared against
