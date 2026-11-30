@@ -53,6 +53,9 @@ _INFRA = re.compile(r"rejected SSL upgrade|ConnectionRefusedError|Connection ref
                     r"Cannot connect to the Docker daemon|address already in use|ECONNREFUSED|ETIMEDOUT")
 # A pytest summary line: `FAILED tests/x.py::test_y - AssertionError` or `ERROR tests/x.py`.
 _FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
+_BLOCK = re.compile(r"^(?:task verification|\w+) \[[\w ]+\] exit=", re.M)
+_JUDGED = re.compile(r"^(?:test|testIntegration|lint|typecheck|build|task verification) \[failed\]", re.M)
+_ASSERTION = re.compile(r"AssertionError|^E\s+assert\b", re.M)
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
 
 
@@ -81,13 +84,22 @@ def red_slots(text: str) -> set:
 
 
 def is_infra(text: str) -> bool:
-    """The environment failed, and no deterministic slot (lint, typecheck, build) is red beside it."""
-    return kind(text) == "infra" and not red_slots(text) & {"lint", "typecheck", "build"}
+    """Every failed check shows an environment failure, and nothing says the code or the guard is
+    red too. A mixed failure is never environment-only."""
+    t = clean(text)
+    if kind(t) != "infra" or "Rein's guard rejected" in t or _ASSERTION.search(t):
+        return False
+    starts = [m.start() for m in _BLOCK.finditer(t)]
+    blocks = [t[a:b] for a, b in zip(starts, starts[1:] + [len(t)])] or [t]
+    return not red_slots(t) & {"lint", "typecheck", "build"} and all(_INFRA.search(b) for b in blocks)
 
 
 def is_code(text: str) -> bool:
-    """A check that ran judged the code red (never infrastructure, a hook or the guard)."""
-    return kind(text) == "test"
+    """A check that ran (a gate slot or the task's Verification) judged the code red: never a
+    timeout, infrastructure, a hook or the guard."""
+    t = clean(text)
+    return (kind(t) not in ("outside", "hook") and "Rein's guard rejected" not in t
+            and bool(_JUDGED.search(t)) and not is_infra(t))
 
 
 def hint(text: str) -> str:

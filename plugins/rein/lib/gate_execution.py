@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -18,6 +19,18 @@ FRESH_ENV = "REIN_EXEC_FRESH"
 QUEUE_ENV = "REIN_EXEC_QUEUE_TIMEOUT"
 RUN_ENV = "REIN_EXEC_RUN_TIMEOUT"
 LEGACY_PREFIX = "PROXIMA_EXEC_"  # what runners written before the neutral names still read
+
+
+def child_env(env: dict | None) -> dict:
+    """The whole environment of a check, with each `REIN_EXEC_*` equal to its older name. REIN's
+    own value wins, then the project's, then an inherited one (the neutral name first)."""
+    own, out = dict(env or {}), {**os.environ, **(env or {})}
+    for name in (REPORT_ENV, FRESH_ENV, QUEUE_ENV, RUN_ENV):
+        older = name.replace("REIN_EXEC_", LEGACY_PREFIX, 1)
+        value = next((src[k] for src in (own, out) for k in (name, older) if k in src), None)
+        if value is not None:
+            out[name] = out[older] = value
+    return out
 
 
 def exec_env(values: dict) -> dict:

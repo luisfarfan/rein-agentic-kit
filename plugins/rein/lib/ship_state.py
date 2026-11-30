@@ -46,6 +46,8 @@ class TaskState:
     # Why this task's check could not judge the code (a `task_gate` question is open); "" otherwise.
     # Survives a restart, so a lost question is asked again instead of becoming a new worker.
     check_blocked: str = ""
+    # "agent/model" Orca launched outside ship.models: its result is never taken; "" otherwise.
+    refused: str = ""
     # Worker starts attempted on this plan task. Every start consumes an Orca task,
     # so a re-dispatch creates a fresh one rather than reusing a spent task.
     dispatches: int = 0
@@ -128,6 +130,8 @@ class ShipState:
     # The audit worktree: where the auditor records its verdict and where the
     # driver reads it. Never the plan repo's primary checkout.
     audit_root: str = ""
+    # The [agent, model] the audit was asked to run on, to judge an adopted auditor.
+    audit_asked: list = field(default_factory=list)
     # Exact base of each repo whose full gate is delegated to candidate integration.
     integration_bases: dict = field(default_factory=dict)
     # `{repo: sha}`: the worktree HEAD when the run first launched a worker in that repo -- where the

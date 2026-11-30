@@ -394,7 +394,7 @@ def run_one(
             proc = subprocess.Popen(
                 invocation, shell=isinstance(invocation, str), cwd=cwd,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-                env=None if env is None else {**os.environ, **env},
+                env=_execution.child_env(env),
             )
             _LIVE.add(proc)
             try:

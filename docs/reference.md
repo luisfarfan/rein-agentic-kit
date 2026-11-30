@@ -671,17 +671,21 @@ never pass. Without `gate.outsideIgnore` every change counts.
   "auditRisky": ["claude/opus"] } } }
 ```
 
-- A responsibility you leave out keeps the built-in routing. An invalid value launches nothing:
-  falling back could start a provider you left out. An explicit `--agent`/`--model` still wins for
+- A responsibility you leave out keeps the built-in routing. An invalid value, or a
+  `flow.config.json` that can't be read, launches nothing: falling back could start a provider you
+  left out. If Orca launches something other than the choice REIN asked for, and no list that names
+  that choice allows it, REIN stops that worker or auditor and never takes its result. This includes
+  workers adopted after an interruption. If Orca doesn't report the model, REIN checks only the
+  agent. Quick's implementer launch doesn't report what actually started, so REIN can't check it. An explicit `--agent`/`--model` still wins for
   implementation. Every choice obeys `ship.brakePercent`.
 - `implement`: above `ship.claudeWeeklyThreshold`, Claude entries give way to the others, which keeps
   that weekly capacity for advanced work. If the list only has Claude entries, only the brake applies.
-- `escalate`: after two checks of the same task judged its code red, the next worker uses this list,
+- `escalate`: after two checks of the same task judged its code red (its Verification counts; a timeout doesn't), the next worker uses this list,
   but only with measured capacity. Infrastructure, hooks, the guard and capacity waits never count. A
   flaky suite that fails twice in different ways does count, because one task can't tell it from real
   difficulty. The worktree and the last failure carry over.
 - `auditRisky`: changes over `ship.riskyPaths` or `ship.largeChangeFiles`, and quick audits. When none
-  of its choices has capacity, `audit` is used. A re-audit always uses `audit`. If you set only `audit`,
+  of its choices can run, only an explicit `audit` list is used; without one, the owner is asked. A re-audit always uses `audit`. If you set only `audit`,
   it also covers risky changes. In Ship, both prefer a provider that did not implement, and
   `ship.auditExclude` still applies.
 
@@ -700,10 +704,10 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | question | a worker asks | free text |
 | `retry_exhausted` | a task is red after `maxRetries` | `retry` · `skip` |
 | `outside` | the guard left something unresolved: activity outside the worktree, or a `pre-commit` hook it could not re-run | `accept` · `retry` · `skip` |
-| `timeout` | a task passed `taskTimeoutMinutes` | `retry` · `skip` |
+| `timeout` | a worker passed `taskTimeoutMinutes`, or Orca launched one `ship.models` does not authorize (stopped; its result is never taken) | `retry` · `skip` |
 | `stalled` | no sign of work `stallMinutes` after launch | `wait` · `resend` · `retry` |
 | `setup` | a worker failed or was aborted on a startup dialog | `retry` · `skip` |
-| `task_gate` | a task's check could not run, or failed on infrastructure (a connection, a port, Docker) with lint, typecheck and build not red | `retry` (the check again on the same work, no new worker) · `fix` (a worker takes it as a real failure) · `skip` |
+| `task_gate` | a task's check could not run, passed `taskTimeoutMinutes`, or every failed check shows only infrastructure (a connection, a port, Docker). A mixed failure (an assertion, lint, the guard) counts as red | `retry` (the check again on the same work, no new worker) · `fix` (a worker takes it as a real failure) · `skip` |
 | `human_review` | a `Human review` task (below) | `approve` · `reject` |
 | `repo_gate` · `repo_gate_red` | a repo's full gate could not run / is red | `retry` · `skip` |
 | `repo_gate_inconclusive` | a repo's full gate is red for a reason no worker should be sent to fix | `retry` · `fix` · `skip` |

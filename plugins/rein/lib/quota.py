@@ -61,6 +61,17 @@ def parse_models(value) -> tuple:
     return out, problems
 
 
+def authorized(models: dict, names: tuple, asked: tuple, agent: str, model: str) -> bool:
+    """May `agent`/`model` (what Orca launched) stand in for the `asked` choice?
+
+    Only lists that name `asked` restrict it; a choice from the built-in routing has none. A model
+    Orca does not report is judged by its agent; a full id matches its alias (claude-opus-5-5, opus)."""
+    lists = [models[n] for n in names if tuple(asked) in models.get(n, ())]
+    words = (model or "").lower().replace(".", "-").split("-")
+    return not lists or any(agent == a and (not model or model == m or m.lower() in words)
+                            for choices in lists for a, m in choices)
+
+
 WINDOWS = ("session", "weekly")
 _ALWAYS = ("claude", "codex")
 MAX_OBSERVATION_AGE_SECONDS = 15 * 60

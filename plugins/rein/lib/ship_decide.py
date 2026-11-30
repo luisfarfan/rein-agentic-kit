@@ -432,6 +432,8 @@ def audit_model(changed_files: list, implementer_agents: list, cfg: ShipConfig,
                 and quota.availability(limits, m[0], cfg.brake_percent) == "available"]
         if able:
             return next((m for m in able if m[0] not in used), able[0])
+        if not cfg.models.get("audit"):
+            return "", ""  # the list is a restriction: never the built-in reviewers
     elif demanding and claude and not cfg.models.get("audit"):
         return quota.OPUS
     preferred = cfg.models.get("audit")
@@ -973,9 +975,13 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
                 and now - task.started_at > cfg.task_timeout_minutes * 60):
             gating = task.status == "gating"
             task.status = "gated"
+            if gating:  # its worker has finished: only the check hangs, so only the check is run again
+                task.check_blocked = "it ran for more than %g minutes" % cfg.task_timeout_minutes
+                _open(state, actions, task.id, check_blocked_question(task), CHECK_OPTIONS, "task_gate")
+                continue
             _open(state, actions, task.id,
-                  "Task %s has run%s for more than %g minutes. Retry it, or skip it?"
-                  % (task.id, " (and been gated)" if gating else "", cfg.task_timeout_minutes),
+                  "Task %s has run for more than %g minutes. Retry it, or skip it?"
+                  % (task.id, cfg.task_timeout_minutes),
                   ["retry", "skip"], "timeout")
 
     _stall_clock(state, now, cfg, actions)
@@ -1085,7 +1091,7 @@ def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, action
 
 def _on_worker_done(state: ShipState, event: WorkerDone, cfg: ShipConfig, actions: list) -> None:
     task = _holder(state, event.dispatch_id)
-    if task is None:
+    if task is None or task.refused:
         return
     if task.status == "gated":
         # It finished after all (its ask expired and it went on): the timeout or
@@ -1199,7 +1205,7 @@ CHECK_OPTIONS = ["retry", "fix", "skip"]
 
 
 def check_blocked_question(task: TaskState) -> str:
-    return ("The check for task %s could not judge its code (the environment, not the change): %s. "
+    return ("The check for task %s gave no verdict on its code: %s. "
             "retry = run the check again on the same work (no new worker); fix = a worker takes it as a "
             "real failure; skip = fail the task." % (task.id, task.check_blocked[:QUESTION_DETAIL]))
 
@@ -1353,6 +1359,12 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             state.repo_waits[repo] = {}  # a fresh wait if it meets no capacity again
             state.repo_gates[repo] = "running"
             actions.append(RunRepoGate(repo, tuple(gate.get("recheck") or old.get("recheck") or ())))
+    elif kind == "setup" and resolution == "retry" and task is not None \
+            and task.status == "gated" and task.dispatch_id:
+        # Opened by an earlier Rein for a check that could not run (a start that failed holds no
+        # dispatch): the check is run again on the same work.
+        task.status, task.started_at = "gating", 0.0
+        actions.append(RunGate(task.id, task.type != "verification"))
     elif kind in ("retry_exhausted", "setup"):
         if task is not None:
             _release_held(task, actions)
@@ -1438,7 +1450,7 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
 
 
 def _after_stop(state: ShipState, task: TaskState, resolution: str, actions: list) -> None:
-    task.stop_unconfirmed = ""
+    task.stop_unconfirmed = task.refused = ""
     _release_held(task, actions)
     if resolution == "retry":
         task.status, task.attempts = "pending", 0
@@ -1561,6 +1573,11 @@ def _on_changes_computed(state: ShipState, event: ChangesComputed, cfg: ShipConf
     if state.audit_dispatch or _owner_gate_open(state, *AUDIT_HOLDS):
         return  # an audit is running, or the owner has not yet decided about the last one
     state.changed_files = list(event.changed_files)
+    if cfg.models_errors:  # flow.config.json was read again and no longer says who may audit
+        _open(state, actions, None, "The audit cannot start: %s. Fix flow.config.json, then retry (Rein reads "
+              "it again), or skip the audit (the change stays unapproved)?" % "; ".join(cfg.models_errors),
+              ["retry", "skip"], "setup")
+        return
     implementers = state.launched_agents or state.implementer_agents  # what Orca ran, not what was asked
     # audit_model also applies ship.auditExclude: permanent, while the run's Orca refusals are reset below.
     agent, model = audit_model(state.changed_files, implementers, cfg, event.limits,
@@ -1568,7 +1585,12 @@ def _on_changes_computed(state: ShipState, event: ChangesComputed, cfg: ShipConf
     if not agent:
         refused = ", ".join(state.audit_excluded)
         state.audit_excluded = []  # the retry tries every reviewer again, once the owner fixed Orca
-        if not refused:
+        if cfg.models.get("audit") or cfg.models.get("auditRisky"):
+            question = ("No reviewer ship.models authorizes for this change can audit it now (capacity, "
+                        "ship.auditExclude: %s, or refused by Orca: %s). Free capacity or change flow.config.json, "
+                        "then retry (Rein reads both lists again), or skip the audit (the change stays "
+                        "unapproved)?" % (", ".join(cfg.audit_exclude) or "none", refused or "none"))
+        elif not refused:
             question = ("Every reviewer is excluded by ship.auditExclude (%s) or unavailable: no reviewer can "
                         "audit. Change ship.auditExclude in flow.config.json, then retry (Rein reads it again), "
                         "or skip the audit (the change stays unapproved)?" % ", ".join(cfg.audit_exclude))

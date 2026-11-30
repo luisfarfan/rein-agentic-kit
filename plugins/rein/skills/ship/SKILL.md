@@ -34,8 +34,8 @@ Pass `--model` only if named.
      full; inspect relevant evidence read-only. Explain the decision gate, options and recommendation.
      Wait for the owner; never invent approval. Run
      `rein answer <change> "<text>" --gate <id> --root <root>` (listed options only).
-     On exit 2, re-show options; on stale/refused answers, re-read state. Restart the watcher
-     after answering; use `--skip <ids>` for questions awaiting/deferred by the owner.
+     On exit 2, re-show options; on stale/refused answers, re-read state. After answering,
+     return to step 3; use `--skip <ids>` for questions awaiting/deferred by the owner.
      They can return with "¿qué me pregunta rein?". Keep collecting other events.
    - **FINISHED**: summarise tasks, audit result and where the work is. An audit other than
      `approved` comes first. Offer pushing to develop only with the owner's yes (API before
@@ -44,4 +44,4 @@ Pass `--model` only if named.
      It never pushes main/master/qa; show the printed command. Show blockers and stop.
      Listed gitignored losses need explicit acceptance before `--yes`. Do not restart the watcher.
    - **STOPPED**: tell the owner and offer to resume it in the Orca tab "rein ship <change>";
-     restart the watcher after.
+     then return to step 3.

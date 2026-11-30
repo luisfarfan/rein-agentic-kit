@@ -150,12 +150,12 @@ class TestTheLoopKeepsGoing(ShipCase):
 
 
 class TestTimeoutCoversGating(unittest.TestCase):
-    def test_a_task_stuck_in_its_gate_opens_the_timeout_gate(self):
+    def test_a_task_stuck_in_its_gate_asks_about_the_check_not_the_worker(self):
         st = make_state(task("T1", "api", status="gating", dispatch_id="d1", started_at=NOW - 46 * 60))
         new, actions = tick(st)
         self.assertEqual(new.tasks["T1"].status, "gated")
-        self.assertEqual(new.pending_gates[-1]["kind"], "timeout")
-        self.assertIn("gated", new.pending_gates[-1]["question"])
+        self.assertEqual(new.pending_gates[-1]["kind"], "task_gate")
+        self.assertIn("45 minutes", new.pending_gates[-1]["question"])
 
     def test_a_gate_within_the_task_time_is_left_alone(self):
         st = make_state(task("T1", "api", status="gating", dispatch_id="d1", started_at=NOW - 10 * 60))
@@ -178,7 +178,7 @@ class TestTheDriverCancelsAGateNobodyNeeds(ShipCase):
         ship.GATE_POLL_SECONDS = 0.05
         self.addCleanup(setattr, ship, "GATE_POLL_SECONDS", saved)
 
-    def test_the_timeout_gate_cancels_the_running_gate(self):
+    def test_a_hung_check_is_cancelled_when_its_question_opens(self):
         self.write_plan(TWO_REPOS.split("- [ ] T002")[0])
         cancelled = threading.Event()
 
@@ -189,7 +189,7 @@ class TestTheDriverCancelsAGateNobodyNeeds(ShipCase):
                 return 126, "gate cancelled"
             return 0, "ok"
         fake = FakeOrca(self.root)
-        fake.auto_resolve = "skip"  # the owner skips the task once its timeout gate opens
+        fake.auto_resolve = "skip"  # the owner skips the task once its task_gate opens
         fake.show_status = "completed"
 
         def clock():
@@ -198,7 +198,7 @@ class TestTheDriverCancelsAGateNobodyNeeds(ShipCase):
         self.clock = clock
         self.run_ship(fake, gates)
         self.assertTrue(cancelled.is_set(), self.out)
-        self.assertIn("timeout", self.out)
+        self.assertIn("task_gate", self.out)
 
 
 class TestCancelKillsTheProcess(unittest.TestCase):
