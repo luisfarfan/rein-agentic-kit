@@ -117,6 +117,34 @@ Quick delega un cambio pequeño cuando lo solicitas. Ship coordina un plan cuand
 el paralelismo o la recuperación lo justifican. Answer y Watch devuelven las
 decisiones a la sesión que inició el trabajo. [Detalle operativo](docs/reference.md).
 
+## Cómo elegir la ejecución
+
+Son opciones, no fases. Si el prompt ya trae hallazgos, decisiones y criterios, basta
+una comprobación rápida antes de implementar.
+
+| Usa | Cuándo |
+| --- | --- |
+| **Nativo** (por defecto) | Una sesión puede hacer el trabajo |
+| **Nativo + delegación** | La sesión principal decide e integra; subagentes nativos con modelos más económicos hacen trabajo separable |
+| **Discover / Plan** | Una incógnita puede cambiar la solución / los requisitos o dependencias necesitan un plan comprobable |
+| **Quick** | Quieres un worker aparte para un cambio pequeño |
+| **Ship** | Las tareas paralelas, varios proveedores, la recuperación o el estado guardado compensan la coordinación |
+
+**Modelos.** Indica el modelo en cada subagente. En Claude Code, si no lo indican la
+llamada, la definición ni `CLAUDE_CODE_SUBAGENT_MODEL`, usa el de la sesión principal.
+En Quick y Ship, [`ship.models`](docs/reference.md#model-policy) define las opciones
+permitidas para implementar, escalar y auditar.
+
+**Verificación.** El proyecto es dueño de sus pruebas, certificación, integración y
+despliegue. `flow.config.json` define los comandos. Con un handoff
+[`gate.integrationReady`](docs/reference.md#configuration) válido, Ship ejecuta la
+comprobación de nivel de tarea y tu pipeline hace la completa. Sin él, el gate completo
+corre localmente. Si falta evidencia, nunca se da por aprobado.
+
+**Sesiones largas.** Cada turno relee todo el contexto y, por defecto, los modelos con
+1M nativo compactan cerca de 967K tokens. Para otro tema, abre una sesión nueva, o baja
+el límite con `/autocompact` de Claude Code.
+
 ## Empezar
 
 ### 1. Exponer las skills a tu agente
@@ -196,6 +224,9 @@ La CLI instalada está disponible para terminales normales con
 de pruebas y construcción del proyecto se instalan por separado.
 
 Quick y Ship necesitan **Orca**, su CLI y los repositorios registrados allí.
+Ship no necesita un agente supervisor: `rein watch <cambio> --root <root>` espera sin
+gastar turnos y las preguntas quedan pendientes hasta que respondas. Si la sesión se
+reactiva sola depende del host: consulta la [supervisión](plugins/rein/SHIP-WATCH.md).
 Ship se ejecuta dentro de un terminal de Orca; `rein ship <change> --detach` abre
 ese terminal. Las comprobaciones locales, como `doctor`, `detect` y `gate`, pueden
 usarse sin Orca.
@@ -216,8 +247,7 @@ rein doctor .                            # Examinar stack, comandos y configurac
 rein gate .                              # Ejecutar comprobaciones y decidir si pasan
 rein plan-check tasks.md --root . --gate  # Validar mecánicamente un plan
 rein review check                        # Consultar si la revisión sigue vigente
-rein watch mi-cambio --root /repo/plan --timeout 60
-                                         # Recoger la salida y renovar WAITING en el mismo turno
+rein watch mi-cambio --root /repo/plan   # Espera sin gastar turnos hasta una pregunta o el final
 rein done mi-cambio --native cierre.json --root /repo/plan --dry-run
                                          # Cierre nativo/multirrepo: docs/native-closure.md
 ```

@@ -80,6 +80,16 @@ def red_slots(text: str) -> set:
     return set(_RED_SLOT.findall(clean(text)))
 
 
+def is_infra(text: str) -> bool:
+    """The environment failed, and no deterministic slot (lint, typecheck, build) is red beside it."""
+    return kind(text) == "infra" and not red_slots(text) & {"lint", "typecheck", "build"}
+
+
+def is_code(text: str) -> bool:
+    """A check that ran judged the code red (never infrastructure, a hook or the guard)."""
+    return kind(text) == "test"
+
+
 def hint(text: str) -> str:
     """What the owner can do that a fresh worker cannot, for the kind of `text`."""
     k = kind(text)

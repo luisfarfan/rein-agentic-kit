@@ -131,17 +131,19 @@ class TestSkillBudget(unittest.TestCase):
         self.assertIn("at most 2 per change", text)
         self.assertIn("never for technical work", text)
 
-    def test_ship_requires_active_collection_instead_of_background_wake_assumption(self):
+    def test_ship_waits_without_spending_model_turns(self):
         text = _read(os.path.join(SKILLS, "ship", "SKILL.md"))
-        self.assertIn("rein watch <change> --root <root> --timeout 60", text)
-        self.assertIn("Keep this agent turn active", text)
-        self.assertIn("WAITING", text)
-        self.assertIn("repeat step 3 immediately", text)
-        self.assertIn("write_stdin", text)
-        self.assertIn("functions.wait", text)
-        self.assertIn("Never finish", text)
-        self.assertIn("verified", text)
-        self.assertNotIn("as a BACKGROUND command", text)
+        watch = _read(os.path.join(PLUGIN, "SHIP-WATCH.md"))
+        for doc in (text, watch, _read(os.path.join(PLUGIN, "PROVIDERS.md"))):
+            self.assertNotIn("--timeout 60", doc)
+            self.assertIn("rein watch <change> --root <root>", doc)
+        for old in ("repeat step 3 immediately", "Keep this agent turn active"):
+            self.assertNotIn(old, text)
+        # A wake is used only where the tool promises it; otherwise the run stays detached.
+        self.assertIn("itself promises", text)
+        self.assertIn("Never claim a wake the tool does not promise", text)
+        self.assertIn("nothing will wake", text)
+        self.assertIn("Never loop on it", watch)
 
     def test_answer_mentions_the_ship_watcher(self):
         text = _read(os.path.join(SKILLS, "answer", "SKILL.md"))

@@ -378,7 +378,7 @@ def run_one(
             raise ValueError("execution timeout must be a positive number")
         with contextlib.ExitStack() as resources:
             if fresh:
-                env = {**(env or {}), _execution.FRESH_ENV: "1"}
+                env = {**(env or {}), **_execution.exec_env({_execution.FRESH_ENV: "1"})}
             invocation = command
             report = None
             watchdog = timeout

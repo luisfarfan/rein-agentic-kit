@@ -190,8 +190,14 @@ def needs_audit(changed: list, cfg: ship_decide.ShipConfig) -> bool:
     return ship_decide.touches_risky(changed, cfg.risky_paths)
 
 
-def reviewer(limits: dict, brake_percent: float = 90.0):
-    """Opus, else the first unbraked of Codex then Sonnet, else None."""
+def reviewer(limits: dict, brake_percent: float = 90.0, models: dict | None = None):
+    """Opus, else the first unbraked of Codex then Sonnet, else None. A quick audit is always for a
+    risky path, so `ship.models.auditRisky`, then `.audit`, replace those choices when set."""
+    models = models or {}
+    preferred = list(models.get("auditRisky") or []) + list(models.get("audit") or [])
+    if preferred:
+        pick = quota.first_unbraked(preferred, limits, brake_percent)
+        return pick if quota.availability(limits, pick[0], brake_percent) == "available" else None
     if quota.availability(limits, quota.OPUS[0], brake_percent) == "available":
         return quota.OPUS
     pick = quota.first_unbraked([quota.CODEX, quota.SONNET], limits, brake_percent)

@@ -893,6 +893,7 @@ def preflight(root: str, change: str, client: OrcaClient, env: dict,
     if not prof["ok"]:
         errors.append(prof["error"])
     ctx["cfg"] = sd.ShipConfig.from_flow_config(_detect.resolve(root))
+    errors += ctx["cfg"].models_errors
     return ctx, errors
 
 
@@ -2612,6 +2613,11 @@ class _Driver:
                     t.admission_wait["next_at"] = 0.0
                     self.say("%s: restored its capacity wait (no new worker)" % t.id)
                     continue
+                if getattr(t, "check_blocked", ""):
+                    self.state.pending_gates.append({
+                        "task_id": t.id, "kind": "task_gate", "message_id": "",
+                        "options": list(sd.CHECK_OPTIONS), "question": sd.check_blocked_question(t)})
+                    continue
                 if t.dispatch_id:
                     # A worker may still be running (a lost timeout or question): retry/skip must
                     # stop it and see proof of exit, exactly like a timeout gate.
@@ -3000,8 +3006,8 @@ def detach_ship(root: str, change: str, client: OrcaClient, *, override: tuple |
         print("ship: could not open the Orca tab (%s)" % exc)
         return 1
     print("terminal: %s" % (handle or "(no handle reported)"))
-    print("rein ship is running in the Orca tab '%s'; keep collecting `rein watch %s --root %s --timeout 60` "
-          "in the supervising agent turn. A background process alone does not deliver questions to an ended turn."
+    print("rein ship is running in the Orca tab '%s'; it needs no supervising agent. `rein watch %s --root %s` "
+          "waits without model turns and exits on a question or the end; questions stay pending until answered."
           % (title, change, shlex.quote(root)))
     return 0
 

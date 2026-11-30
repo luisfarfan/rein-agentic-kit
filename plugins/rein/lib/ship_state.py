@@ -41,6 +41,11 @@ class TaskState:
     # failure_triage.signature of the last red: the same one twice in a row asks the owner instead of
     # starting yet another worker.
     failure_sig: str = ""
+    # Reds of this task the code caused (failure_triage.is_code): what ship.models.escalate counts.
+    code_reds: int = 0
+    # Why this task's check could not judge the code (a `task_gate` question is open); "" otherwise.
+    # Survives a restart, so a lost question is asked again instead of becoming a new worker.
+    check_blocked: str = ""
     # Worker starts attempted on this plan task. Every start consumes an Orca task,
     # so a re-dispatch creates a fresh one rather than reusing a spent task.
     dispatches: int = 0

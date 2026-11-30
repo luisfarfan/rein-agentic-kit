@@ -163,9 +163,9 @@ def _taken_names(branches: str) -> set:
     return taken
 
 
-def _braked_lines(limits: dict, threshold: float, max_pct: float) -> list:
+def _braked_lines(limits: dict, threshold: float, max_pct: float, preferred=()) -> list:
     lines, seen = [], set()
-    for agent, _model in quota.candidates(limits, threshold):
+    for agent, _model in quota.candidates(limits, threshold, preferred):
         reason = quota.brake_reason(limits, agent, max_pct)
         if reason and reason not in seen:
             seen.add(reason)
@@ -330,16 +330,21 @@ def start_quick(
     except OrcaError:
         limits = quota.checked_limits({})
     cfg = ship_decide.ShipConfig.from_flow_config(_detect.resolve(repo_path))
+    if cfg.models_errors:
+        for line in cfg.models_errors:
+            say(line)
+        return 2
+    preferred = cfg.models.get("implement") or ()
     if not agent:
         agent, model = quota.choose_implementer(
-            limits, cfg.claude_weekly_threshold, max_pct=cfg.brake_percent)
+            limits, cfg.claude_weekly_threshold, max_pct=cfg.brake_percent, preferred=preferred)
     reason = quota.brake_reason(limits, agent, cfg.brake_percent)
     if reason:
         if explicit_agent:
             say(reason)
             say("selected provider is braked: nothing was launched")
         else:
-            for line in _braked_lines(limits, cfg.claude_weekly_threshold, cfg.brake_percent):
+            for line in _braked_lines(limits, cfg.claude_weekly_threshold, cfg.brake_percent, preferred):
                 say(line)
             say("every provider is braked: nothing was launched")
         return 1
@@ -642,12 +647,12 @@ def _audit_snapshot(workspace: str, record: dict, resolved: dict) -> dict:
 
 def _audit(workspace: str, record: dict, changed: list, limits: dict, client: OrcaClient,
            clock: Callable[[], float], say: Callable[[str], None], accept_outside: bool = False,
-           brake_percent: float = 90.0, task_base: str = "") -> int:
+           brake_percent: float = 90.0, task_base: str = "", models: dict | None = None) -> int:
     """One audit round over `changed`; the exit code of `done` (0 approved)."""
     name = os.path.basename(workspace)
     change = "quick-" + name
     rounds = int(record.get("audit_rounds") or 0)
-    pick = quick.reviewer(limits, brake_percent)
+    pick = quick.reviewer(limits, brake_percent, models)
     if pick is None:
         for provider in ('claude', 'codex'):
             reason = quota.brake_reason(limits, provider, brake_percent)
@@ -882,6 +887,10 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     # that goes to the audit runs the full suite instead of the affected tests.
     resolved = _detect.resolve(workspace)
     cfg = ship_decide.ShipConfig.from_flow_config(resolved)
+    if cfg.models_errors:
+        for line in cfg.models_errors:
+            say(line)
+        return 126
     repo = str(record.get("repo") or "")
     gate_vars = _gate_env.for_worktree(workspace, repo=repo, resolved=resolved)
     commands = resolved.get("commands") or {}
@@ -1015,7 +1024,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     try:
         options = {"task_base": handoff_base} if handoff_base else {}
         status = _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
-                        brake_percent=cfg.brake_percent, **options)
+                        brake_percent=cfg.brake_percent, models=cfg.models, **options)
         return _hand_off(workspace, handoff_base, change, say) if status == 0 else status
     except OrcaError as error:
         return _failed(say, error)

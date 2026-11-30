@@ -13,10 +13,16 @@ from affected import expand_target, split_target_template
 QUEUE_TIMEOUT = 90.0
 WATCHDOG_GRACE = 15.0
 QUEUE_EXIT = 75
-REPORT_ENV = "PROXIMA_EXEC_REPORT"
-FRESH_ENV = "PROXIMA_EXEC_FRESH"
-QUEUE_ENV = "PROXIMA_EXEC_QUEUE_TIMEOUT"
-RUN_ENV = "PROXIMA_EXEC_RUN_TIMEOUT"
+REPORT_ENV = "REIN_EXEC_REPORT"
+FRESH_ENV = "REIN_EXEC_FRESH"
+QUEUE_ENV = "REIN_EXEC_QUEUE_TIMEOUT"
+RUN_ENV = "REIN_EXEC_RUN_TIMEOUT"
+LEGACY_PREFIX = "PROXIMA_EXEC_"  # what runners written before the neutral names still read
+
+
+def exec_env(values: dict) -> dict:
+    """`values` under their `REIN_EXEC_*` names and under the older ones too."""
+    return {**values, **{k.replace("REIN_EXEC_", LEGACY_PREFIX, 1): v for k, v in values.items()}}
 STATE_CODES = {"passed": 0, "queue_timeout": QUEUE_EXIT, "run_timeout": 124, "admission_error": 125}
 STATES = {"failed", "cancelled", *STATE_CODES}
 SLOTS = {"lint", "typecheck", "build", "test", "testIntegration", "testOne",
@@ -62,8 +68,8 @@ class Admission:
         if self.runner is None:
             # The configured command owns the entry point. It must forward the
             # budgets to a single guarded invocation that writes this report.
-            return command, {REPORT_ENV: str(report), QUEUE_ENV: str(self.queue_seconds),
-                             RUN_ENV: str(run_seconds)}
+            return command, exec_env({REPORT_ENV: str(report), QUEUE_ENV: str(self.queue_seconds),
+                                      RUN_ENV: str(run_seconds)})
         return [*self.runner, "--profile", self.profile, "--queue-timeout", str(self.queue_seconds),
                 "--run-timeout", str(run_seconds), "--report", str(report),
                 "--", "sh", "-c", command], {}

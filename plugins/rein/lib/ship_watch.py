@@ -1,7 +1,7 @@
 """`rein watch`: block until a `rein ship` run needs the owner, print it, exit.
 
-The planning session must collect this command's result while it remains active;
-a background process alone does not resume an agent that ended its turn. Gates are listed through
+One untimed run waits for the next decision without spending a model turn. Whether its exit
+resumes an agent that ended its turn is the host's contract, never REIN's (SHIP-WATCH.md). Gates are listed through
 ship_answer (the same logic `rein answer` uses). The first poll prints EVERY open
 gate that has no queued answer as PENDING, so nothing the owner never answered is
 hidden across restarts; afterwards only gates this watcher has not printed yet
@@ -192,8 +192,8 @@ def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
               driver_alive: Optional[Callable[[str], bool]] = None, skip: frozenset = frozenset(),
               timeout: Optional[float] = None, clock: Callable[[], float] = time.monotonic) -> int:
     """Exit 0 once something was printed; 1 when `once` found nothing pending; 126 when `once`
-    could not ask Orca. With `timeout`, print WAITING when the polling window ends;
-    the caller must immediately renew the wait, not finish its turn. An unresolved
+    could not ask Orca. Without `timeout` the whole wait costs no model turn. With it, print
+    WAITING when the window ends (for a host that cannot hold a long command). An unresolved
     liveness grace completes before returning WAITING: otherwise each new window
     would reset it forever. Probes retain their existing subprocess timeouts.
 
@@ -239,7 +239,7 @@ def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
             remaining = deadline - clock()
             if remaining <= 0 and dead_polls == 0:
                 print("WAITING %s: no unqueued, non-skipped question or completion observed (phase %s); "
-                      "continue waiting in this agent turn" % (change, phase), flush=True)
+                      "nothing to decide" % (change, phase), flush=True)
                 for line in sa.wait_lines(sa._read_state(state_file) or {}, time.time()):
                     print(line, flush=True)  # automatic waits: status, never a question to answer
                 return 0

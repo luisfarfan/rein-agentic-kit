@@ -19,7 +19,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
 2. Understand the request with bounded searches and offset reads. If scope, an interface or a
    trade-off is ambiguous, **ask now**: a wrong assumption is paid for by every worker after it.
 3. **`Repo:` is the registered Orca name, never an absolute path.** One repo: write to `<repo>/openspec/changes/<c>/`. Several:
-   write to `proxima-engineering/openspec/changes/<c>/`. One repo per task.
+   the project's plan repo, as its instructions name it (else ask). One repo per task.
 4. Draft: a short header, then tasks.
 
    ```markdown
@@ -38,7 +38,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
    ---
    - [ ] T001 Parse the config file
      - Type: implementation
-     - Repo: proxima-api
+     - Repo: my-api
      - Depends on: none
      - Human review: false
      - Verification: `python3 -m unittest tests.test_config`
@@ -49,8 +49,8 @@ Usage: `/rein:rein-plan <change-name> [description]`
    Changing gate config or test setup (flow.config.json, runner files, conftest.py) needs
    `Gate config: <path>`. `Gate: full` runs every gate slot (build, e2e) for that task. Short header: `Out` and decision titles ride in every
    worker's prompt. Decisions only where a worker could reverse a choice unnoticed.
-5. **Critique the draft before it is shown or written.** UNCONDITIONAL: every invocation, never
-   behind a flag, never only when the user asks for it.
+5. **Critique the draft before it is shown or written.** UNCONDITIONAL: every invocation,
+   never behind a flag.
    a. If `plan.source` is `openspec` and `command -v openspec` finds it, run
       `openspec validate --strict` and report its output VERBATIM, labeled as openspec's own;
       this skill reimplements none of openspec's structural checks. A missing `openspec` binary
@@ -73,12 +73,10 @@ Usage: `/rein:rein-plan <change-name> [description]`
    e. Report BLOCKING findings and fix them first; never dry-run or write with one open.
 6. **Dry run.** Show tasks in dependency order with each `Repo:`, verification and
    human-review gate, and the target path.
-7. **Ask for explicit confirmation.** Never write without it.
-8. On confirmation, write it to the step 3 location, then re-parse it from the repo that
-   holds the plan (`proxima-engineering` for multi-repo): `rein tasks <root> --change <c>`.
+7. **Ask for explicit confirmation** unless already given. Never write without it.
+8. On confirmation, write it to the step 3 location, then re-parse it from the plan's repo: `rein tasks <root> --change <c>`.
    Report the order; a dependency cycle (`unresolvableDeps`) is fixed now.
-9. **End the session.** Tell the user implementation runs with `/ship <change>`
-   (`/rein:ship` when namespaced) in an Orca terminal.
+9. Stop. Recommend native work, or `/ship <change>` (`/rein:ship` when namespaced) if coordination pays.
 
 ## What makes a task good
 
@@ -89,5 +87,6 @@ Usage: `/rein:rein-plan <change-name> [description]`
 - `Human review: true` only for a product decision or content the owner must sign (labels,
   copy, prices, a go/no-go) — never for technical work the Verification and the audit already
   check; at most 2 per change.
-- A task fits one worker session; `Depends on` is real and drives the order.
+- A task fits one worker session; `Depends on` is real and drives the order. Each task
+  costs an agent start, gate and handoff: split only for parallelism, repos, risk or recovery.
 - If the request is too vague for checkable criteria, say so and ask.

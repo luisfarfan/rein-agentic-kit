@@ -34,7 +34,8 @@ if args:
     queue_budget = float(flags[flags.index("--queue-timeout") + 1])
     run_budget = float(flags[flags.index("--run-timeout") + 1])
 else:
-    report = os.environ["PROXIMA_EXEC_REPORT"]
+    report = os.environ["REIN_EXEC_REPORT"]
+    assert report == os.environ["PROXIMA_EXEC_REPORT"]  # older runners still work
     queue_budget = float(os.environ["PROXIMA_EXEC_QUEUE_TIMEOUT"])
     run_budget = float(os.environ["PROXIMA_EXEC_RUN_TIMEOUT"])
     command = ["sh", "-c", "touch payload; exit 0"]

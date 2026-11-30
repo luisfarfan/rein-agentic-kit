@@ -84,6 +84,10 @@ class ShipConfig:
     # The `ship.auditExclude` entries that name no known provider (a typo excludes nothing): the
     # driver warns about them.
     audit_exclude_ignored: list = field(default_factory=list)
+    # `ship.models`: authorized (agent, model) choices per responsibility, in order of preference; a
+    # responsibility it leaves out keeps the built-in routing. With `models_errors`, nothing launches.
+    models: dict = field(default_factory=dict)
+    models_errors: list = field(default_factory=list)
     override: tuple | None = None
 
     @classmethod
@@ -111,6 +115,7 @@ class ShipConfig:
             "auditExclude": "audit_exclude",
         }
         kwargs = {}
+        kwargs["models"], kwargs["models_errors"] = quota.parse_models(block.get("models"))
         for key, attr in names.items():
             value = block.get(key)
             if value is None:
@@ -414,19 +419,24 @@ def audit_model(changed_files: list, implementer_agents: list, cfg: ShipConfig,
     a provider that did not implement. A re-audit (after a fix round) is never Opus: it
     only verifies the earlier findings. Opus obeys the brake like any reviewer, and Claude is
     never picked on unknown usage. When every reviewer is braked, the first one, so the
-    caller can see the brake and ask the owner. `("", "")` when Orca refused every reviewer. `exclude`
+    caller can see the brake and ask the owner. `ship.models.audit` / `.auditRisky` replace those choices. `("", "")` when Orca refused every reviewer. `exclude`
     (the run's Orca refusals) adds to `cfg.audit_exclude` (ship.auditExclude), never replaces it."""
     limits = limits or {}
     exclude = set(exclude) | set(cfg.audit_exclude)
     claude = _claude_usable(limits, cfg) and "claude" not in exclude
-    if not reaudit and claude:
-        if len(changed_files) > cfg.large_change_files:
-            return quota.OPUS
-        if touches_risky(changed_files, cfg.risky_paths):
-            return quota.OPUS
-    pool = [m for m in (quota.SONNET, quota.CODEX) if m[0] != "claude" or claude]
     used = set(implementer_agents)
-    if (limits.get("antigravity") or {}).get("weekly") is not None and quota.ANTIGRAVITY[0] not in used:
+    demanding = not reaudit and (len(changed_files) > cfg.large_change_files
+                                 or touches_risky(changed_files, cfg.risky_paths))
+    if demanding and cfg.models.get("auditRisky"):
+        able = [m for m in cfg.models["auditRisky"] if m[0] not in exclude and (m[0] != "claude" or claude)
+                and quota.availability(limits, m[0], cfg.brake_percent) == "available"]
+        if able:
+            return next((m for m in able if m[0] not in used), able[0])
+    elif demanding and claude and not cfg.models.get("audit"):
+        return quota.OPUS
+    preferred = cfg.models.get("audit")
+    pool = [m for m in (preferred or (quota.SONNET, quota.CODEX)) if m[0] != "claude" or claude]
+    if not preferred and (limits.get("antigravity") or {}).get("weekly") is not None and quota.ANTIGRAVITY[0] not in used:
         pool.append(quota.ANTIGRAVITY)  # a last resort, never reviewing its own work
     pool = [m for m in pool if m[0] not in exclude]  # Orca refused to start these
     if not pool:
@@ -441,7 +451,22 @@ def audit_model(changed_files: list, implementer_agents: list, cfg: ShipConfig,
 def _implementer(state: ShipState, limits: dict, cfg: ShipConfig) -> tuple:
     if state.forced_implementer:
         return tuple(state.forced_implementer)
-    return quota.choose_implementer(limits, cfg.claude_weekly_threshold, cfg.override, cfg.brake_percent)
+    return quota.choose_implementer(limits, cfg.claude_weekly_threshold, cfg.override, cfg.brake_percent,
+                                    cfg.models.get("implement") or ())
+
+
+ESCALATE_AFTER = 2  # code failures of one task: a single red may be a flaky test
+
+
+def _escalated(state: ShipState, task: TaskState, limits: dict, cfg: ShipConfig):
+    """The `ship.models.escalate` choice for a task whose code failed its check repeatedly, else None.
+
+    Opt-in. Never over the owner's `--agent`, nor without measured capacity; the retry keeps the
+    worktree and the last failure, so the stronger model continues the work."""
+    if cfg.override is not None or state.forced_implementer or task.code_reds < ESCALATE_AFTER:
+        return None
+    return next((m for m in cfg.models.get("escalate") or ()
+                 if quota.availability(limits, m[0], cfg.brake_percent) == "available"), None)
 
 
 def _worktree(state: ShipState, repo: str) -> str:
@@ -1006,7 +1031,8 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         if not state.forced_implementer and cfg.override is None:
             # every candidate is braked: say so, or the owner would chase a provider that is also full
             reason = "; ".join(quota.brake_reason(event.limits, c[0], cfg.brake_percent) for c in
-                               quota.candidates(event.limits, cfg.claude_weekly_threshold))
+                               quota.candidates(event.limits, cfg.claude_weekly_threshold,
+                                                cfg.models.get("implement") or ()))
         state.phase = "braked"
         actions.append(Brake(reason))
         _open(state, actions, None, reason, ["retry", "pause"], "brake")
@@ -1016,7 +1042,9 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         # Legacy explicit Ship can make progress with an unavailable quota source,
         # but unknown capacity never authorizes a parallel burst.
         batch = batch[:max(0, 1 - len(active))]
+    chosen = (agent, model)
     for task in batch:
+        agent, model = _escalated(state, task, event.limits, cfg) or chosen
         actions.append(Dispatch(task.id, task.repo, _worktree(state, task.repo), agent, model))
         task.status = "running"
         task.agent, task.model = agent, model
@@ -1030,6 +1058,8 @@ def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, action
     sig = triage.signature(reason)
     repeated = bool(sig) and sig == task.failure_sig
     task.failure_sig = sig
+    if triage.is_code(reason):
+        task.code_reds += 1
     if repeated:
         # A fresh worker met exactly what the last one met: another one would very likely meet it too.
         task.status = "failed"
@@ -1157,13 +1187,21 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         _release_held(task, actions)
         task.status = "done"
         _settle(state, actions)
-    elif event.exit_code == 126:
+    elif event.exit_code == 126 or triage.is_infra(event.reason):
         task.status = "gated"
-        _open(state, actions, task.id,
-              "The check for task %s could not run: %s" % (task.id, event.reason[:QUESTION_DETAIL]),
-              ["retry", "skip"], "setup")
+        task.check_blocked = triage.clean(event.reason)[:GATE_FAILURE_CAP] or "no reason given"
+        _open(state, actions, task.id, check_blocked_question(task), CHECK_OPTIONS, "task_gate")
     else:
         _red(state, task, event.reason, cfg, actions)
+
+
+CHECK_OPTIONS = ["retry", "fix", "skip"]
+
+
+def check_blocked_question(task: TaskState) -> str:
+    return ("The check for task %s could not judge its code (the environment, not the change): %s. "
+            "retry = run the check again on the same work (no new worker); fix = a worker takes it as a "
+            "real failure; skip = fail the task." % (task.id, task.check_blocked[:QUESTION_DETAIL]))
 
 
 def _on_question(state: ShipState, event: Question, actions: list) -> None:
@@ -1188,6 +1226,7 @@ _RESOLUTIONS = {
     "retry_exhausted": ("retry", "skip"),
     "setup": ("retry", "skip"),
     "admission": ("retry", "skip"),
+    "task_gate": tuple(CHECK_OPTIONS),
     "outside": ("accept", "retry", "skip"),
     "timeout": ("retry", "skip"),
     "brake": ("retry", "pause", "switch-to-codex"),  # switch-to-codex: gates opened by an older Rein
@@ -1280,6 +1319,19 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
                 task.status, task.attempts = "pending", 0
             else:
                 task.status = "failed"
+        _settle(state, actions)
+    elif kind == "task_gate":
+        if task is not None and task.status == "gated":
+            blocked, task.check_blocked = task.check_blocked, ""
+            if resolution == "retry":
+                task.status, task.started_at = "gating", 0.0
+                actions.append(RunGate(task.id, task.type != "verification"))
+            else:
+                _release_held(task, actions)
+                if resolution == "fix":
+                    task.status, task.attempts, task.last_failure = "pending", 0, blocked
+                else:
+                    task.status = "failed"
         _settle(state, actions)
     elif kind == "admission":
         # The automatic wait ran out (or the owner stopped it): retry waits again with a fresh budget,

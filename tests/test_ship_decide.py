@@ -336,7 +336,7 @@ class WorkerEvents(unittest.TestCase):
         new, actions = sd.decide(ship(gating()), sd.GateVerdict("1", 126, "no make"), CFG)
         self.assertEqual(len(actions), 1)
         self.assertEqual((actions[0].task_id, actions[0].options, actions[0].kind),
-                         ("1", ["retry", "skip"], "setup"))
+                         ("1", ["retry", "fix", "skip"], "task_gate"))
         self.assertEqual(new.tasks["1"].status, "gated")
 
     def test_gate_verdict_for_a_task_not_gating_is_ignored(self):
@@ -1290,7 +1290,7 @@ class AuditSupervision(unittest.TestCase):
     def test_every_opened_gate_is_queued_until_the_driver_creates_it(self):
         state = ship(task("1", status="gating", dispatch_id="d1", agent="claude", model="sonnet"))
         new, actions = sd.decide(state, sd.GateVerdict("1", 126, "no docker"), CFG)
-        self.assertEqual([g["kind"] for g in new.pending_gates], ["setup"])
+        self.assertEqual([g["kind"] for g in new.pending_gates], ["task_gate"])
         self.assertEqual(new.pending_gates[0]["task_id"], "1")
         # While a request is queued the run cannot finish around it.
         done = ship(task("1", status="failed"), pending_gates=[{"task_id": "1", "kind": "setup"}])

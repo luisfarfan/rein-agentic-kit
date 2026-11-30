@@ -10,31 +10,33 @@ For REIN workflows, load only the requested skill and its provider guide.
 <!-- rein-entry:start -->
 ## REIN task entry
 
-Inspect relevant code and tests before choosing how to execute. Distinguish existing
-capability from missing behavior; trace the affected consumers and boundaries for
-permissions, money, persistence, concurrency and external contracts. Keep concrete
-evidence, risks, uncertainties and meaningful verification; a short explanation is
-enough. Reuse current findings instead of repeating searches or reads.
+Start from what the prompt already settles. A researched prompt (findings, decisions,
+criteria) replaces Discover and Plan: spot-check the claims the change depends on,
+investigate only the gaps, then implement. Never re-ask an authorized decision; report
+stale assumptions and conflicts. Otherwise inspect relevant code and tests first.
+Reuse findings instead of repeating reads.
 
-Continue natively in this session when the evidence is sufficient. Neither wording,
-file count nor multiple repositories alone justify a workflow. If an unresolved
-question could change correctness or scope, investigate that question before the
-affected implementation. Use the existing `rein-discover` guidance for deeper
-investigation in this same session, carrying forward inspected paths and open
-questions. Explicit investigation-only requests remain read-only. At the research
-limit, report the missing evidence and next check rather than guessing.
+Work natively by default. Length, file count or several repositories never justify a
+workflow. Delegate separable work to native subagents when it saves time or cost: name
+an economical model on every call (the default may inherit this session's), give a
+bounded brief, isolate concurrent edits, and take back a short result. Keep decisions
+and integration here. Let commands do the waiting; never poll.
 
-Use `rein-plan` for requirements/dependencies that need a verifiable plan. Preserve
-independent audit for changes to security/permissions, monetary invariants, durable
-state, concurrency or service contracts; small implementation effort never waives
-those controls. Never approve your own implementation. Quick is for requested
-delegation; Ship is for coordination that actually needs workers or saved state.
-Use bounded iteration only when requested, with attempt/time limits and a success
-check; do not create a loop runtime.
+- `rein-discover`: an open question could change correctness or scope. Resolve it
+  before that implementation. Investigation-only requests stay read-only; at the
+  limit, report the missing evidence instead of guessing.
+- `rein-plan`: requirements or dependencies need a verifiable plan.
+- Quick: requested delegation. Ship: durable state, recovery or cross-provider
+  coordination worth its cost.
 
-Load only the selected skill and its provider guide when needed. `rein route` and
-structured evidence are optional, not a required phase or six-label checklist.
-Reconsider affected conclusions when code or assumptions change. Preserve evidence
-freshness, worktree isolation, authorization and quota brakes; unknown/unusable
-capacity cannot authorize new workers. Missing tools or capacity never imply approval.
+Run targeted checks while working. Final certification belongs to the project's
+pipeline; without one, verify locally. Missing tools, capacity or evidence are never
+approval. Changes to security/permissions, money, durable state, concurrency or service
+contracts need an independent audit, however small; never approve your own
+implementation. Preserve evidence freshness, worktree isolation, authorization and
+quota brakes; unknown/unusable capacity cannot authorize new workers.
+
+Load only the selected skill and its provider guide. `rein route` is optional. Iterate
+only when requested, with limits and a success check. Reconsider affected conclusions
+when code or assumptions change.
 <!-- rein-entry:end -->
