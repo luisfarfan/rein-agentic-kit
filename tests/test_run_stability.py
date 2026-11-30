@@ -624,8 +624,8 @@ class Records(ShipCase):
         self.run_it(scripted_gate(1))
         rows = self.recorded()
         self.assertEqual([e["event"] for e in rows][0], "start")
-        self.assertEqual({k: rows[0][k] for k in ("tasks", "repos", "edges", "width", "resumed")},
-                         {"tasks": 1, "repos": 1, "edges": 0, "width": 1, "resumed": False})
+        self.assertEqual({k: rows[0][k] for k in ("tasks", "repos", "edges", "parallel", "resumed")},
+                         {"tasks": 1, "repos": 1, "edges": 0, "parallel": 1, "resumed": False})
         self.assertEqual([e["verdict"] for e in self.of("audit")], ["APPROVED"])
         self.assertEqual(self.of("finish")[-1]["audit"], "approved")
         text = json.dumps(rows)
@@ -695,12 +695,23 @@ class Hygiene(unittest.TestCase):
         e = run_events.launched("audit", "", "claude/arn:aws:bedrock:us:123456789012:x", "my-host/secret", "substituted")
         self.assertEqual((e["requested"], e["reported"]), ("claude/other", "other/other"))
 
-    def test_width_counts_one_task_per_repo_at_a_time(self):
-        def t(tid, repo, *deps):
-            return sd.TaskState(id=tid, repo=repo, deps=list(deps), human_review=False, verification="", type="")
-        self.assertEqual(run_events.width([t("1", "a"), t("2", "a"), t("3", "a", "1")]), 1)
-        self.assertEqual(run_events.width([t("1", "a"), t("2", "b"), t("3", "c", "1")]), 2)
-        self.assertEqual(run_events.width([t("1", "a", "2"), t("2", "b", "1")]), 1, "a cycle never hangs")
+    def test_parallel_counts_tasks_that_could_overlap_in_different_repos(self):
+        def t(tid, repo, *deps, review=False):
+            return sd.TaskState(id=tid, repo=repo, deps=list(deps), human_review=review, verification="", type="")
+        for expected, why, tasks in (
+            (0, "no tasks", []),
+            (1, "one repo runs one task at a time", [t("1", "a"), t("2", "a"), t("3", "a", "1")]),
+            (2, "across levels: 2 and 3 overlap once 1 is done", [t("1", "api"), t("2", "api"), t("3", "admin", "1")]),
+            (3, "independent", [t("1", "a"), t("2", "b"), t("3", "c")]),
+            (2, "fan-out after a first task", [t("1", "a"), t("2", "b", "1"), t("3", "c", "1")]),
+            (1, "a chain across repos", [t("1", "a"), t("2", "b", "1"), t("3", "c", "2")]),
+            (1, "a transitive dependency through a third task", [t("3", "b", "2"), t("2", "a", "1"), t("1", "a")]),
+            (1, "a review with no worker takes no slot", [t("1", "a"), t("2", "b", review=True)]),
+            (1, "but still carries the dependency", [t("1", "a"), t("2", "x", "1", review=True), t("3", "b", "2")]),
+            (1, "a cycle never hangs", [t("1", "a", "2"), t("2", "b", "1")]),
+            (2, "a plan that is refused before it runs; here it must only not fail", [t("1", "a", "gone"), t("2", "b")]),
+        ):
+            self.assertEqual(run_events.parallel(tasks), expected, why)
 
     def test_nothing_here_can_reach_the_network(self):
         for name in ("run_events", "usage_report", "token_report", "failure_triage"):

@@ -49,28 +49,36 @@ def append(run_id: str, at: float, events: list) -> None:
         pass
 
 
-def width(tasks) -> int:
-    """The most tasks that could ever run at once: one per repo, and only those whose dependencies
-    are done (counted by dependency level, so it is exact for a layered plan)."""
+def parallel(tasks) -> int:
+    """How many workers the plan's repos and dependencies allow at once. Two tasks can overlap when they
+    are in different repos and neither needs the other, even through a third. 1 always means that no two
+    can. More than 1 is an estimate: groups are grown greedily, so a larger one may be missed, and plan
+    order, worker slots, quota and timing may still keep tasks apart. It's never what really ran."""
     tasks = {t.id: t for t in tasks}
-    level: dict = {}
-
-    def depth(tid, seen=()):
-        if tid not in level:
-            deps = [d for d in tasks[tid].deps if d in tasks and d not in seen]
-            level[tid] = 1 + max((depth(d, seen + (tid,)) for d in deps), default=0)
-        return level[tid]
-
-    repos: dict = {}
+    needs: dict = {}
     for tid in tasks:
-        repos.setdefault(depth(tid), set()).add(tasks[tid].repo)
-    return max((len(r) for r in repos.values()), default=0)
+        todo, seen = list(tasks[tid].deps), set()
+        while todo:
+            dep = todo.pop()
+            if dep in tasks and dep not in seen:
+                seen.add(dep)
+                todo += tasks[dep].deps
+        needs[tid] = seen
+    workers = [t for t in tasks.values() if not t.human_review or t.verification.strip()]  # the rest run no worker
+    most = 0
+    for first in workers:
+        group = [first]
+        for t in workers:
+            if all(t.repo != g.repo and t.id not in needs[g.id] and g.id not in needs[t.id] for g in group):
+                group.append(t)
+        most = max(most, len(group))
+    return most
 
 
 def started(state, resumed: bool, rein: str) -> dict:
     tasks = [t for t in state.tasks.values() if not t.id.startswith(("AUDIT", "GATE"))]
     return {"event": "start", "tasks": len(tasks), "repos": len({t.repo for t in tasks}),
-            "edges": sum(len(t.deps) for t in tasks), "width": width(tasks), "resumed": resumed, "rein": rein}
+            "edges": sum(len(t.deps) for t in tasks), "parallel": parallel(tasks), "resumed": resumed, "rein": rein}
 
 
 def launched(role: str, task: str, requested: str, reported: str, identity: str, escalated: bool = False,

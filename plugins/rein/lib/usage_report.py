@@ -23,7 +23,7 @@ import statistics
 import tempfile
 from collections import defaultdict
 
-REPORT_SCHEMA = 1
+REPORT_SCHEMA = 2  # 2: mise commands count as verifications; a subagent's tokens go to the model of each turn
 LONG_CTX = 200_000  # tokens of context from which a turn counts as long-context
 SMALL_TURNS = 3     # a subagent with this many turns or fewer is "small"
 LONG_PROMPT = 3000  # characters of a first human message that "already settles" a task
@@ -44,6 +44,7 @@ NOT_OBSERVABLE = (
     "quota per token (tokens processed are not subscription quota)",
     "native integration and delivery outside Ship",
     "human waiting time outside Ship questions",
+    "how many Ship workers really ran at once (a plan's size says only what could have)",
     "correctness or quality of any result",
     "files read through Bash, and what a Bash command really changed (writes are guessed from its text)",
     "whether the consumer's own harness (its instructions, its CI) caused a pattern: no finding is attributed to it",
@@ -116,7 +117,16 @@ class Ev:
 _EDIT = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 _ORCH = re.compile(r"(?<![\w-])rein\s+(?:ship|quick)\b")
 _VSPLIT = re.compile(r"\s*(?:&&|\|\||[|;\n])\s*")
-_WRAP = re.compile(r"^(?:[({]\s*|(?:[A-Za-z_]\w*=\S*|time|nice|uv\s+run|poetry\s+run|pipenv\s+run|bundle\s+exec|npx|python3?\s+-m)\s+)*")
+# mise and its own options; `--dry-run` and `--help` run nothing, so they never match.
+_MISE_OPTS = r"(?:(?:-[CEPjot]|--(?:cd|env|jobs|output|tool))\s+\S+\s+|(?!-[CEPjotnh]\s|--(?:cd|env|jobs|output|tool|dry-run|help)\s)-\S+\s+)*"
+_MISE = r"(?:\S*/)?mise\s+" + _MISE_OPTS
+# Only the task's name says what it does: these words, unless a later word says it's something else.
+_MISE_CHECK = (_MISE + r"(?:(?:run|r)\s+" + _MISE_OPTS + r")?"
+               r"(?!\S*[:_-](?:watch|fix|format|fmt|gen|generate|seed|setup|data|install|update|clean|up|down|dev|serve|"
+               r"deploy|publish|release|upload)(?![a-z]))"
+               r"(?:tests?|unit|integration|e2e|lint|type-?check|check|verify|build|ci|smoke|nightly)(?:[:_-][\w:.-]+)?(?=[\s)&]|$)")
+_WRAP = re.compile(r"^(?:[({]\s*|(?:" + _MISE + r"(?:exec|x)\s+(?:(?!--\s)\S+\s+)*--|"
+                   r"[A-Za-z_]\w*=\S*|env|timeout\s+\S+|time|nice|uv\s+run|poetry\s+run|pipenv\s+run|bundle\s+exec|npx|python3?\s+-m)\s+)*")
 _VERIFY = re.compile(
     r"(?:\S*/)?(?:pytest|py\.test|unittest|ruff|mypy|pyright|flake8|pylint|vitest|jest|tsc|eslint|rspec|phpunit)\b"
     r"|(?:pnpm|yarn|npm)\s+(?:exec\s+)?(?:vitest|jest|tsc|eslint)\b"
@@ -125,6 +135,7 @@ _VERIFY = re.compile(
     r"|(?:make|just)\s+(?:test|lint|check|build|verify)\b|(?:mvn|\./gradlew|gradle)\s+(?:test|verify|build|check)\b"
     r"|dotnet\s+(?:test|build)\b|flutter\s+(?:test|analyze|build)\b"
     r"|(?:python3?\s+)?(?:\S*/)?rein\s+gate\b|python3?\s+(?:\S+/)?test\w*\.py\b"
+    r"|" + _MISE_CHECK
 )
 
 
@@ -142,6 +153,7 @@ _REDIRECT = re.compile(r"\s*\d?>&?\s*\S+")
 _WRITES = re.compile(r"(?<![\d>&])>{1,2}(?!&)\s*(?!/dev/null)\S|<<|\btee\b|\bsed\s+(?:-\w+\s+)*-i|\bperl\s+-\S*i|"
                      r"\b(?:mv|cp|rm|patch|touch|install)\b|"
                      r"\bgit\s+(?:-C\s+\S+\s+)?(?:apply|checkout|switch|restore|reset|merge|rebase|pull|stash|cherry-pick|commit)\b|"
+                     r"\bmise\s+(?:run|r)\s+(?:\S*[:_-])?(?:gen|generate|fix|format|fmt|seed|update|migrate)\b|"
                      r"--fix\b|--write\b|python3?\s+-c\b|python3?\s+(?!-m)\S+\.py\b")
 
 
@@ -271,7 +283,7 @@ class Usage:
     def __init__(self):
         self.models = defaultdict(lambda: {**{k: {"launches": 0, "tokens": 0} for k in LAUNCH}, "compared": 0, "mismatched": 0})
         self.modality = {k: {"sessions": 0, "turns": 0, "total": 0, "opus_tokens": 0} for k in MODALITIES}
-        self.subs = self.small = self.small_tokens = self.lc_turns = self.lc_tokens = self.total = 0
+        self.subs = self.several = self.small = self.small_tokens = self.lc_turns = self.lc_tokens = self.total = 0
         self.reads = self.rereads = self.repeated = self.repeated_max = self.failed = self.with_result = 0
         self.elapsed: list = []
         self.verifs = 0
@@ -327,16 +339,21 @@ class Usage:
         if first_len >= LONG_PROMPT and "rein-discover" in stats["skills"] + new_commands:
             self.long_prompt += 1
 
-    def add_sub(self, msgs, stats, launch, public_model, observed) -> None:
+    def add_sub(self, msgs, stats, launch, by_model: dict) -> None:
+        """`by_model`: the messages under each public model name. Tokens go to the model that processed
+        them; the launch counts once, under the known model with most turns (the first one, on a tie)."""
         self._common(msgs, stats)
         self.subs += 1
         tokens = sum(m.total for m in msgs)
-        row = self.models[public_model]
+        for model, group in by_model.items():
+            self.models[model][launch["named"]]["tokens"] += sum(m.total for m in group)
+        row = self.models[max(by_model, key=lambda k: (k != "unknown", len(by_model[k])))]
         row[launch["named"]]["launches"] += 1
-        row[launch["named"]]["tokens"] += tokens
-        if launch["requested"]:
+        served = {m.model for m in msgs} - {"unknown"}
+        self.several += len({_family(s) for s in served}) > 1
+        if launch["requested"] and served:
             row["compared"] += 1
-            row["mismatched"] += not same_model(launch["requested"], observed)
+            row["mismatched"] += not any(same_model(launch["requested"], s) for s in served)
         if len(msgs) <= SMALL_TURNS:
             self.small += 1
             self.small_tokens += tokens
@@ -347,8 +364,10 @@ class Usage:
         timed = self.elapsed
         return {
             "subagent_models": {
-                "evidence": "observed", "launches": self.subs,
-                "note": "named/not_named come from the sidecar; a resolved id without the flag is unknown",
+                "evidence": "observed", "launches": self.subs, "several_models": self.several,
+                "note": "named/not_named come from the sidecar; a resolved id without the flag is unknown. Tokens are "
+                        "those each model processed; a launch counts once, under the known model with most turns, and "
+                        "differs from its request only if the requested model never ran",
                 "by_model": {m: self.models[m] for m in sorted(self.models)},
             },
             "modality": {"evidence": "inferred", **self.modality},
@@ -472,10 +491,11 @@ def ship_events(dirpath, start: datetime.datetime, end: datetime.datetime):
         if not r["starts"]:
             continue
         first = min(r["starts"], key=lambda s: s[0])[1]  # a resume repeats the size: use the first start
-        tasks, width = _int(first.get("tasks")), _int(first.get("width"))
-        if tasks is None and width is None:
+        # 2.3.0 wrote `width`, counted by dependency level, where 1 could still be parallel: not read.
+        tasks, parallel = _int(first.get("tasks")), _int(first.get("parallel"))
+        a, b = tasks is not None and tasks <= 2, parallel is not None and parallel <= 1
+        if parallel is None:  # small ones too, or only the runs that fit the finding would be left
             continue
-        a, b = tasks is not None and tasks <= 2, width is not None and width <= 1
         size["known"] += 1
         size["small"] += a
         size["sequential"] += b
@@ -586,7 +606,8 @@ def findings(report: dict) -> list:
         if n >= NOT_NAMED_OPUS:
             out.append(_finding(
                 "subagents-without-named-model-on-opus", "workflow", "demonstrated",
-                "%d subagents were launched without naming a model and ran on Opus (%s tokens processed)" % (n, format(tokens, ",")),
+                "%d subagents were launched without naming a model and ran on Opus for most turns; Opus processed %s "
+                "tokens in subagents launched that way (not all of it avoidable)" % (n, format(tokens, ",")),
                 "Consider naming a model when a subagent's task may not need Opus.",
                 "run one such task on the cheaper model with the same acceptance checks and compare correctness and rework; tokens are not quota"))
         compared = sum(r["compared"] for r in u["subagent_models"]["by_model"].values())
@@ -594,7 +615,7 @@ def findings(report: dict) -> list:
         if miss >= MISMATCHES:
             out.append(_finding(
                 "launch-model-differs-from-observed", "unknown", "demonstrated",
-                "%d of %d subagents with a launch model ran on a different model than the launch recorded" % (miss, compared),
+                "%d of %d subagents with a launch model did not run on it in any turn" % (miss, compared),
                 "Check how the launch model is resolved before relying on it.",
                 "compare the sidecar model with the model in the transcript for a few launches"))
         sm = u["small_subagents"]
@@ -680,13 +701,14 @@ def _ship_findings(s) -> list:
     if not s:
         return []
     out = []
-    if 0 < s["runs"] < MIN_RUNS:
-        out.append(_insufficient("ship", s["runs"], MIN_RUNS, "Ship runs"))
     known = s["size"]["known"]
-    if s["runs"] >= MIN_RUNS and (_pct(s["size"]["small_or_sequential"], known) or 0) >= SMALL_RUN_SHARE:
+    if s["runs"] and known < MIN_RUNS:
+        out.append(_insufficient("ship", known, MIN_RUNS, "Ship runs with a known size"))
+    if known >= MIN_RUNS and (_pct(s["size"]["small_or_sequential"], known) or 0) >= SMALL_RUN_SHARE:
         out.append(_finding(
             "ship-runs-small-or-sequential", "workflow", "hypothesis",
-            "%d of %d Ship runs with a recorded size had 2 tasks or fewer, or could not run two tasks at once"
+            "%d of %d Ship runs with a recorded size had 2 tasks or fewer, or a plan where no two "
+            "tasks could overlap (what the plan allows, not what ran)"
             % (s["size"]["small_or_sequential"], known),
             "For work that small, native execution may be enough; Ship adds durable state and recovery.",
             "compare tokens and time of a small run native and through Ship"))
@@ -922,9 +944,10 @@ def render_usage(report: dict) -> list:
     sm, lc, ri, v = u["subagent_models"], u["long_context"], u["repeated_investigation"], u["verifications"]
     by = {k: sum(r[k]["launches"] for r in sm["by_model"].values()) for k in LAUNCH}
     lines = ["=== USAGE (observed = read from a record, inferred = heuristic) ===",
-             "  subagents (observed): %s launched; model named %s / not named %s / unknown %s; launch vs transcript model differs %s"
-             % (_v(sm["launches"]), by["named"], by["not_named"], by["unknown"],
-                sum(r["mismatched"] for r in sm["by_model"].values()))]
+             "  subagents (observed): %s launched (%d used several models); model named %s / not named %s / unknown %s; "
+             "requested model never ran %s" % (
+                 _v(sm["launches"]), sm["several_models"], by["named"], by["not_named"], by["unknown"],
+                 sum(r["mismatched"] for r in sm["by_model"].values()))]
     for m, r in sm["by_model"].items():
         lines.append("    %-12s named %s (%s tok)  not named %s (%s tok)  unknown %s (%s tok)" % (
             m, r["named"]["launches"], _v(r["named"]["tokens"]), r["not_named"]["launches"],

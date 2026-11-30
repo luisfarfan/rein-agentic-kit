@@ -884,6 +884,16 @@ Every section is labelled **observed** or **inferred**, and what's missing is li
 observable**, never as 0. Execution mode, verification commands and repeated work are inferred.
 Repeated checks are a range, because the text of a shell command only hints at whether it changed files.
 
+- **Verification commands** are recognised by name: common test, lint, typecheck and build tools, and mise
+  tasks whose name starts with `test`, `lint`, `verify`, `ci` or a similar word (`mise run test:unit`,
+  `mise exec -- pytest`). `test:watch`, `lint:fix` or `ci:deploy` don't count, and neither does a task with
+  another name, even if it runs checks. Two different commands are never treated as the same check.
+- **Subagent tokens** go to the model that processed each turn. A launch counts once, under the known
+  model with most turns. `several_models` counts the subagents that used more than one, `unknown` is a
+  turn with no recorded model, and a launch differs from its request only if that model never ran.
+- **Plan size** says whether two tasks could overlap: different repos, and neither depends on the other.
+  That's what the plan allows. How many workers really ran at once isn't recorded.
+
 **Findings** come from fixed thresholds in `usage_report.py`, each with a minimum sample. Each one gives
 its evidence, a recommendation and what to measure next, plus:
 
@@ -895,7 +905,8 @@ its evidence, a recommendation and what to measure next, plus:
 They're advice, not rules, and never claim savings, quality or a cause. Tokens processed aren't quota or billing.
 
 **Comparing windows.** `--save` keeps the aggregate, so a baseline outlives the transcripts Claude Code
-deletes. `--compare` refuses a report counted differently, warns when windows overlap or differ in
+deletes. `--compare` refuses a report counted differently or with other definitions (2.3.1 changed them:
+`report_schema` 2, so save a new baseline), warns when windows overlap or differ in
 length, and never calls a change better or worse. `rein baseline` is different: it marks one run in the ledger.
 
 **Improving REIN from it:** see [the laboratory](laboratory.md).

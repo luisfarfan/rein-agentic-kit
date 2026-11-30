@@ -151,6 +151,46 @@ class TestSidecars(unittest.TestCase):
         self.assertEqual((opus["compared"], opus["mismatched"]), (3, 1))
         self.assertEqual((haiku["compared"], haiku["mismatched"]), (1, 0))
 
+    def test_tokens_go_to_the_model_that_processed_them_and_a_launch_counts_once(self):
+        opus, sonnet = "claude-opus-5-5", "claude-sonnet-5-5"
+        files = {"-p/s1.jsonl": [a("m0")]}
+        # more Sonnet turns, more Opus tokens
+        files.update(sub("agent-1", [a("s1", model=sonnet, cr=10), a("s2", model=sonnet, cr=20), a("s3", model=opus, cr=5000)],
+                         {"model": "sonnet"}))
+        # a tie goes to the first model seen, on every run
+        files.update(sub("agent-2", [a("t1", model=opus, cr=100), a("t2", model=sonnet, cr=7)], {"model": "inherit"}))
+        # two spellings of one model are one model
+        files.update(sub("agent-3", [a("u1", model="claude-haiku-4-5", cr=1),
+                                     a("u2", model="claude-haiku-4-5-20251001", cr=1)], {"model": "opus"}))
+        usage = usage_of(files)
+        sm = usage["subagent_models"]
+        rows = sm["by_model"]
+        self.assertEqual((sm["launches"], sm["several_models"]), (3, 2))
+        self.assertEqual(rows["sonnet-5-5"]["named"], {"launches": 1, "tokens": 30})
+        self.assertEqual(rows["opus-5-5"]["named"], {"launches": 0, "tokens": 5000})
+        self.assertEqual(rows["opus-5-5"]["not_named"], {"launches": 1, "tokens": 100})
+        self.assertEqual(rows["sonnet-5-5"]["not_named"], {"launches": 0, "tokens": 7})
+        self.assertEqual(sum(r[k]["launches"] for r in rows.values() for k in ur.LAUNCH), 3)
+        # the requested model did run in the first one; it never ran in the third
+        self.assertEqual((rows["sonnet-5-5"]["compared"], rows["sonnet-5-5"]["mismatched"]), (1, 0))
+        self.assertEqual((rows["haiku-4-5"]["compared"], rows["haiku-4-5"]["mismatched"]), (1, 1))
+
+    def test_an_unknown_model_is_neither_other_nor_a_mismatch(self):
+        sm = self.models(gone=({"model": "opus"}, None), private=({"model": "opus"}, "acme-deployment"))
+        self.assertEqual(sm["by_model"]["unknown"]["named"], {"launches": 1, "tokens": 100})
+        self.assertEqual(sm["by_model"]["unknown"]["compared"], 0)
+        self.assertEqual((sm["by_model"]["other"]["compared"], sm["by_model"]["other"]["mismatched"]), (1, 1))
+        self.assertEqual(sm["several_models"], 0)
+
+    def test_an_unknown_turn_does_not_make_a_second_model(self):
+        files = {**main_file(a("m0")), **sub("agent-1", [a("s1", model=None, cr=1), a("s2", model=None, cr=1),
+                                                          a("s3", cr=9)], {"model": "opus"})}
+        sm = usage_of(files)["subagent_models"]
+        self.assertEqual(sm["several_models"], 0)
+        self.assertEqual(sm["by_model"]["opus-5-5"], {"named": {"launches": 1, "tokens": 9}, "not_named": {"launches": 0, "tokens": 0},
+                                                       "unknown": {"launches": 0, "tokens": 0}, "compared": 1, "mismatched": 0})
+        self.assertEqual(sm["by_model"]["unknown"]["named"], {"launches": 0, "tokens": 2})
+
     def test_same_model_matches_quota(self):
         import quota
         for x, y in (("opus", "claude-opus-5-5"), ("claude-opus-5-5", "opus"), ("sonnet", "claude-opus-5-5"),
@@ -297,6 +337,41 @@ class TestVerifications(unittest.TestCase):
             self.assertTrue(ur.is_verification(cmd), cmd)
         for cmd in self.NEGATIVE:
             self.assertFalse(ur.is_verification(cmd), cmd)
+
+    MISE = ("mise run test", "mise run test:unit", "mise run test:affected", "mise run test:one -- tests/example.py",
+            "mise run test:architecture", "mise run test:contract", "mise run test:integration", "mise run test:e2e",
+            "mise run lint", "mise run typecheck", "mise run verify", "mise run ci", "mise run smoke",
+            "mise run nightly", "mise run e2e", "mise run lint:gate", "mise run build", "mise r check", "mise test",
+            "mise run test:affected -- origin/develop", "mise exec -- pytest tests/", "mise exec -- pnpm test",
+            "mise x node@22 python@3.12 -- npm test", "mise exec -- uv run pytest -q", "~/.local/bin/mise run test",
+            "cd app && mise run test 2>&1 | tail -20", "CI=1 mise run verify > /tmp/out.log", "time mise run ci",
+            "timeout 600 mise run test", "mise -C app run --force test", "mise run -j 4 test", "git status; mise run lint",
+            "(mise run test)", "env CI=1 mise run test", "mise run test; echo $?", "mise run verify)")
+    NOT_MISE = ("mise run dev", "mise run seed", "mise run deploy", "mise run", "mise install", "mise trust", "mise ls",
+                "mise tasks", "mise run test:watch", "mise run test:db:seed", "mise run ci:deploy", "mise run build:publish",
+                "mise run lint:fix", "mise run gen:contract", "mise run testing-notes", "mise run ci-deploy",
+                "mise run contract", "mise run dev -- test", "mise run deploy -- verify", "mise run --dry-run test",
+                "mise run --help test", "mise exec -- python script.py", "mise exec -- node server.js test",
+                "echo mise run test", "git commit -m 'mise run test'", "grep 'mise run test' README.md",
+                "mise run verify`", 'mise run verify", "x"', "mise run test:unit`", "mise run lint,", "mise use pytest", "mise which pytest", "mise tasks info test")
+
+    def test_mise_tasks_that_check_and_tasks_that_do_not(self):
+        for cmd in self.MISE:
+            self.assertTrue(ur.is_verification(cmd), cmd)
+        for cmd in self.NOT_MISE:
+            self.assertFalse(ur.is_verification(cmd), cmd)
+
+    def test_mise_repeats_need_the_same_task_and_arguments_and_no_generated_change(self):
+        def repeats(first, *rest):
+            v = self.figures(*(a("m%d" % i, [tu("t%d" % i, "Bash", command=c)], sec=i)
+                               for i, c in enumerate((first, *rest))))
+            return v["repeated"], v["repeated_max"]
+        self.assertEqual(repeats("mise run test", "cd x && mise run test 2>&1 | tail"), (1, 1))
+        self.assertEqual(repeats("mise run test:one -- a.py", "mise run test:one -- b.py"), (0, 0))
+        # equivalent perhaps, but nothing shows they checked the same thing
+        self.assertEqual(repeats("mise run test", "mise exec -- pytest"), (0, 0))
+        for writes in ("mise run gen:api", "mise run lint:fix", "mise run format", "mise run seed"):
+            self.assertEqual(repeats("mise run test", writes, "mise run test"), (0, 1), writes)
 
     def figures(self, *lines):
         return usage_of(main_file(*lines))["verifications"]
@@ -452,13 +527,13 @@ def ship(runs, **kw):
 class TestShipEvents(unittest.TestCase):
     def test_a_run_with_resumes_is_counted_once(self):
         s = ship({"r1": [
-            ev("start", tasks=1, repos=1, edges=0, width=1, resumed=False, rein="1"),
+            ev("start", tasks=1, repos=1, edges=0, parallel=1, resumed=False, rein="1"),
             ev("launch", role="implement", task="h", requested="claude/opus", reported="claude/opus",
                identity="reported", escalated=False, attempt=1),
-            ev("start", back=1800, tasks=1, repos=1, edges=0, width=1, resumed=True, rein="1"),
+            ev("start", back=1800, tasks=1, repos=1, edges=0, parallel=1, resumed=True, rein="1"),
             ev("finish", back=900, done=1, tasks=1, audit="x", delivery="integrated", quota={}),
             ev("finish", back=60, done=1, tasks=1, audit="x", delivery="published", quota={}),
-        ], "r2": [ev("start", run="r2", tasks=6, repos=2, edges=3, width=3, resumed=False, rein="1"),
+        ], "r2": [ev("start", run="r2", tasks=6, repos=2, edges=3, parallel=3, resumed=False, rein="1"),
                   ev("delivery", run="r2", state="queued")]})
         self.assertEqual((s["runs"], s["resumed_runs"]), (2, 1))
         self.assertEqual(s["size"], {"known": 2, "small": 1, "sequential": 1, "small_or_sequential": 1})
@@ -466,6 +541,28 @@ class TestShipEvents(unittest.TestCase):
         self.assertEqual(s["delivery"]["queued"], 1)
         self.assertEqual(s["delivery"]["integrated"], 0)
         self.assertEqual(s["launches"]["implement"], 1)
+
+    def test_a_plan_whose_parallelism_is_not_known_is_never_called_sequential(self):
+        def size(**start):
+            return ship({"r1": [ev("start", **start)]})["size"]
+        self.assertEqual(size(tasks=5, parallel=1), {"known": 1, "small": 0, "sequential": 1, "small_or_sequential": 1})
+        self.assertEqual(size(tasks=5, parallel=2), {"known": 1, "small": 0, "sequential": 0, "small_or_sequential": 0})
+        # 2.3.0 wrote `width`, counted by dependency level: its 1 could be a parallel plan
+        self.assertEqual(size(tasks=5, width=1), {"known": 0, "small": 0, "sequential": 0, "small_or_sequential": 0})
+        # nor is a small one kept: dropping only the large ones would leave just the runs that fit the finding
+        self.assertEqual(size(tasks=2, width=1), {"known": 0, "small": 0, "sequential": 0, "small_or_sequential": 0})
+
+    def test_runs_of_unknown_parallelism_never_skew_the_finding(self):
+        def found(*starts):
+            s = ship({"r%d" % i: [ev("start", run="r%d" % i, **st)] for i, st in enumerate(starts)})
+            return {f["id"] for f in ur._ship_findings(s)}
+        name = "ship-runs-small-or-sequential"
+        old_large, old_small = dict(tasks=6, width=3), dict(tasks=1, width=1)
+        self.assertEqual(found(*[old_large] * 9, old_small), {"insufficient-data-ship"})
+        self.assertEqual(found(*[old_large] * 5, *[old_small] * 5), {"insufficient-data-ship"})
+        self.assertEqual(found(*[old_large] * 9, dict(tasks=6, parallel=1)), {"insufficient-data-ship"})
+        self.assertIn(name, found(*[dict(tasks=6, parallel=1)] * ur.MIN_RUNS))
+        self.assertNotIn(name, found(*[dict(tasks=6, parallel=2)] * ur.MIN_RUNS))
 
     def test_bad_lines_unknown_events_and_out_of_window_events(self):
         s = ship({"r1": [
@@ -829,7 +926,7 @@ class TestFindingsEndToEnd(unittest.TestCase):
             r = rep(root)
         self.assertEqual({f["id"] for f in r["findings"] if f["certainty"] != "insufficient-data"},
                          {"subagents-without-named-model-on-opus"})
-        self.assertEqual(r["report_schema"], 1)
+        self.assertEqual(r["report_schema"], 2)
         self.assertIsInstance(r["unavailable"], list)
         self.assertIn(ur.NOT_OBSERVABLE[0], r["unavailable"])
         self.assertEqual(r["usage"]["subagent_models"]["evidence"], "observed")
@@ -984,10 +1081,10 @@ class TestCli(CliCase):
         def saved(**changes):
             path = os.path.join(self.out, "s%d.json" % len(os.listdir(self.out)))
             with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"mode": "sessions", "counting": tr.COUNTING, "report_schema": 1, **changes}, fh)
+                json.dump({"mode": "sessions", "counting": tr.COUNTING, "report_schema": ur.REPORT_SCHEMA, **changes}, fh)
             return path
         cases = {
-            "counting": saved(counting="per-record"), "schema": saved(report_schema=2), "no schema": saved(report_schema=None),
+            "counting": saved(counting="per-record"), "schema": saved(report_schema=1), "no schema": saved(report_schema=None),
             "mode": saved(mode="run"), "missing": os.path.join(self.out, "nope.json"),
         }
         bad = os.path.join(self.out, "bad.json")
