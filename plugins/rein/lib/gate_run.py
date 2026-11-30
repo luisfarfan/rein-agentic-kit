@@ -265,7 +265,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         entry["budgetSeconds"] = budget
         if res.outcome != _verify.OUTCOME_OK:
             entry["errorLines"] = _verify.failure_lines(res.output)
-            entry["infraLines"] = _triage.infra_lines(res.output)  # the excerpt may leave them out
+            entry.update(_triage.capture_evidence(res.output))  # the excerpt may leave it out
             if fail_fast:
                 stopped_by = slot
         else:

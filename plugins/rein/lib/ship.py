@@ -541,7 +541,7 @@ def _judged_slots(out: str) -> tuple:
 
 def _slot_kind(slot: str, r: dict) -> str:
     return _triage.check_kind(slot, r["outcome"], r.get("errorLines"), r.get("outputHead"), r.get("infraLines"),
-                              r.get("exitCode"))
+                              r.get("exitCode"), r.get("setupTrouble") is True)
 
 
 def red_checks(out: str) -> list:
@@ -795,8 +795,8 @@ def run_task_verification(command: str, path: str, timeout: float, env: dict = N
         execution_report.update(res.execution)
     if result is not None:
         result.update(outcome=res.outcome, errorLines=_verify.failure_lines(res.output or ""),
-                      outputHead=list(res.output_head or []), infraLines=_triage.infra_lines(res.output or ""),
-                      exitCode=res.exit_code)
+                      outputHead=list(res.output_head or []), exitCode=res.exit_code,
+                      **_triage.capture_evidence(res.output or ""))
     if res.execution.get("executionState") == "queue_timeout":
         return _execution.QUEUE_EXIT, res.error
     if res.outcome == _verify.OUTCOME_OK:
@@ -820,7 +820,8 @@ def run_task_verification(command: str, path: str, timeout: float, env: dict = N
 def verification_kind(result: dict, text: str) -> str:
     """The failure_triage.check_kind of a red `run_task_verification` (its `result`, else its text)."""
     return _triage.check_kind("verification", result.get("outcome") or "failed", result.get("errorLines", [text]),
-                              result.get("outputHead"), result.get("infraLines"), result.get("exitCode"))
+                              result.get("outputHead"), result.get("infraLines"), result.get("exitCode"),
+                              result.get("setupTrouble") is True)
 
 
 def recheck_alone(tests, path: str, timeout: float, env: dict = None, cancel=None) -> tuple:
@@ -1707,7 +1708,8 @@ class _Driver:
         if agent:  # what runs, not what a later request asked for
             task.agent, task.model = agent, model  # "" when Orca does not say which model
         elif task.requested:
-            task.agent, task.model = task.requested.partition("/")[::2]  # this start's, not a later choice's
+            asked, _, wanted = task.requested.partition("/")  # this start's, not a later choice's
+            task.agent, task.model = asked, model or wanted
         if task.agent and task.agent not in self.state.launched_agents:
             self.state.launched_agents.append(task.agent)
         refused = self.mark_refused(task, agent, model)

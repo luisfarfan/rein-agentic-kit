@@ -88,13 +88,14 @@ _DIAGNOSTIC = re.compile(
     r"not enough arguments|too many arguments|assignment mismatch|\S+ (?:declared|imported) and not used)")
 # A missing dependency or its types, a tool's own configuration or crash, someone else's code, another
 # toolchain. One such line and no diagnostic of that check is proof: the rest may only follow from it.
-_SETUP = re.compile(r"node_modules|site-packages|\.cargo/registry|/pkg/mod/|"
+_SETUP = re.compile(r"node_modules(?!/\.bin/)|site-packages|\.cargo/registry|/pkg/mod/|"
                     r"\bTS(?:2307|2580|2582|2591|2593|2688|2792|2875|7016|7026)\b|Do you need to install|"
                     r": (?:E902|[EF]0401|E0611|F0\d{3})\b|\[import[a-z-]*\]$|\(reportMissing\w+\)$|"
                     r"\[E0(?:432|433|46[0-3]|514|519)\]|incompatible version of rustc|found crate|"
                     r"Unable to resolve|Resolve error|Parsing error|Definition for rule|no-unresolved|"
                     r"Cannot find (?:module|package)|ModuleNotFoundError|ERR_MODULE_NOT_FOUND|"
-                    r"requires [Gg]o\b|go\.sum|no required module|is not in (?:std|GOROOT)")
+                    r"requires [Gg]o\b|go\.sum|no required module|is not in (?:std|GOROOT)", re.M)
+
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
 
 
@@ -137,12 +138,19 @@ def infra_lines(text: str) -> list:
     return list(itertools.islice(found, INFRA_LINES))
 
 
-def check_kind(slot: str, outcome: str, error_lines, output_head=(), infra_seen=(), exit_code=None) -> str:
+def capture_evidence(text: str) -> dict:
+    """What a check's WHOLE output shows and its excerpt may leave out: the report fields `infraLines`
+    and `setupTrouble`, which `check_kind` takes as `infra_seen` and `setup_seen`."""
+    return {"infraLines": infra_lines(text), "setupTrouble": bool(_SETUP.search(clean(text or "")))}
+
+
+def check_kind(slot: str, outcome: str, error_lines, output_head=(), infra_seen=(), exit_code=None,
+               setup_seen=False) -> str:
     """code | infra | unclear | blocked | timeout | unproven | unreadable: what one red check says.
 
     Every argument comes from that check's structured result, so its output can only show an
-    environment failure inside it, never stand for another check. `infra_seen` is `infra_lines` of its
-    whole output. `code` needs positive evidence, in any slot; `unproven` is a red check whose cause
+    environment failure inside it, never stand for another check. `infra_seen` and `setup_seen`
+    are the `capture_evidence` of its whole output. `code` needs positive evidence, in any slot; `unproven` is a red check whose cause
     nobody can read (a worker may look at it, but it proves no defect). An environment failure beside
     other errors or outside the failure's own lines, a killed check and one that says nothing are
     `unclear`: only the owner can tell."""
@@ -156,7 +164,7 @@ def check_kind(slot: str, outcome: str, error_lines, output_head=(), infra_seen=
         return "unclear"
     lines = body.splitlines()
     proof = [x for x in lines if slot in STATIC and _DIAGNOSTIC.search(x)]
-    broken = any(_SETUP.search(x) for x in lines)
+    broken = setup_seen or any(_SETUP.search(x) for x in lines)
     # A diagnostic may quote anything ('"ECONNREFUSED"'): only the other lines show the environment.
     others = [x for x in lines if x not in proof]
     if any(_STARVED.search(x) for x in others):

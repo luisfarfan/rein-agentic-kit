@@ -201,6 +201,44 @@ class RealisticOutput(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 10)
 
 
+class SetupTroubleInALongOutput(unittest.TestCase):
+    """One missing package may cause hundreds of findings: the excerpt keeps the last ones only."""
+
+    CASES = (("src/a.ts(1,1): error TS2307: Cannot find module '@acme/shared'.",
+              "src/a.ts(%d,9): error TS7006: Parameter 'x' implicitly has an 'any' type."),
+             ("  1:8  error  Unable to resolve path to module 'x'  import/no-unresolved",
+              "  %d:3  error  Unsafe call of a value typed any  @typescript-eslint/no-unsafe-call"),
+             ("error[E0432]: unresolved import `x`", "error[E0282]: type annotations needed (%d)"))
+
+    def test_it_is_seen_wherever_it_is_by_the_gate_and_the_verification(self):
+        for setup, finding in self.CASES:
+            for before in (0, 60, 200):
+                lines = [finding % n for n in range(1, 201)]
+                whole = lines[:before] + [setup] + lines[before:]
+                with self.subTest(setup=setup, before=before), tempfile.TemporaryDirectory() as root:
+                    self.assertEqual(self.gate(root, whole), (["unproven"], []))
+                    result = {}
+                    ship.run_task_verification("sh c.sh", root, 20, result=result)
+                    self.assertTrue(result["setupTrouble"])
+        with tempfile.TemporaryDirectory() as root:  # and real findings alone still prove a defect
+            checks, defects = self.gate(root, [self.CASES[0][1] % n for n in range(200)])
+            self.assertEqual((checks, len(defects)), (["code"], 1))
+
+    def gate(self, root, lines):
+        with open(os.path.join(root, "out.txt"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        with open(os.path.join(root, "c.sh"), "w", encoding="utf-8") as fh:
+            fh.write("cat out.txt; exit 1\n")
+        with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"stack": "python", "commands": {"typecheck": "sh c.sh", "lint": "", "test": "true"}}, fh)
+        with mock.patch.dict(os.environ, {"REIN_GATE_LOG_DIR": os.path.join(root, "log")}):
+            _, out = ship.default_gate_runner(root, True, 30)
+        return ship.red_checks(out), ship.red_defects(out)
+
+    def test_an_echoed_local_binary_is_no_setup_trouble(self):
+        self.assertEqual(kind("typecheck", "$ node_modules/.bin/tsc -p .", TS), "code")
+
+
 class RerunOnlyTheCheck(unittest.TestCase):
     def test_infrastructure_reruns_the_check_once_then_asks(self):
         new, actions = sd.decide(gating(attempts=1), verdict(REFUSED, "infra"), sd.ShipConfig())
