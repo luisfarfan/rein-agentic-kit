@@ -13,6 +13,7 @@ the one line that tells the owner what a fresh worker cannot do about it.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import re
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
@@ -47,14 +48,39 @@ def signature(text: str) -> str:
     return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:16] if norm else ""
 
 
-# What the environment said, not the code: a dropped or refused connection, a busy port, no Docker.
-_INFRA = re.compile(r"rejected SSL upgrade|ConnectionRefusedError|Connection refused|connection reset|"
+# What the environment said, not the code: a dropped or refused connection, a busy port, no Docker,
+# no name resolution, a full disk.
+_INFRA = re.compile(r"rejected SSL upgrade|ConnectionRefusedError|Connection refused|[Cc]onnection reset|"
                     r"connection was closed in the middle|too many clients|could not connect to server|"
-                    r"Cannot connect to the Docker daemon|address already in use|ECONNREFUSED|ETIMEDOUT")
+                    r"Cannot connect to the Docker daemon|address already in use|"
+                    r"\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENOSPC|EMFILE|EADDRINUSE)\b|"
+                    r"name resolution|Could not resolve host|TLS handshake timeout|i/o timeout|"
+                    r"No space left on device|Too many open files|Read-only file system")
+# The check did not finish judging: out of memory (the host's or the code's fault, nobody can say).
+_STARVED = re.compile(r"heap out of memory|Cannot allocate memory|\bENOMEM\b|\bMemoryError\b")
+_KILLED = (127, 134, 137, 139, 143)  # the tool is missing, or a signal ended it (negative codes too)
+INFRA_LINES = 3
 # A pytest summary line: `FAILED tests/x.py::test_y - AssertionError` or `ERROR tests/x.py`.
 _FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
-# What is left of an infrastructure failure once its own lines are set aside, if it may be the code.
+# The same in other runners, for telling whether two failures are about the same test.
+_NAMED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)|^(?:FAIL|ERROR): (\S+ \(\S+\))|^\s*--- FAIL: (\S+)|"
+                         r"^\s*(?:FAIL|[\u00d7\u2717\u2715\u25cf])\s+(\S.*?)(?:\s+\(?[\d.]+ ?m?s\)?)?$", re.M)
+# Exceptions a broken setup raises as easily as broken code: they prove neither.
+_AMBIGUOUS = ("ModuleNotFoundError|ImportError|PermissionError|OSError|MemoryError|OperationalError|"
+              r"CalledProcessError|\w*(?:Connect|Timeout|Network|Socket)\w*(?:Error|Exception)")
+# Positive evidence that the code is wrong: an unmet expectation, an exception, a compiler diagnostic.
+_DEFECT = re.compile(r"\b(?!(?:%s)\b)[A-Z]\w*(?:Error|Exception)\b|^(?:E\s+)?assert\b|\bExpected\b|\bReceived\b|"
+                     r"\bexpected\b.*\b(?:to|but|got|received)\b|\bgot\b.*\bwant\b|\bpanicked at\b|"
+                     r"\berror TS\d+|\berror\[E\d+\]" % _AMBIGUOUS, re.M)
+# What else is left of an infrastructure failure once its own lines are set aside.
 _ERROR = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b|^E\s+assert\b", re.M)
+STATIC = ("lint", "typecheck", "build")  # a diagnostic at a file's line proves these red
+_LOCATED = re.compile(
+    r"^(?!\s*at\s|\s*File \"|.*\b[Ww]arn).*\.(?:py|[cm]?[jt]sx?|vue|svelte|go|rs|java|kts?|rb|php|cc?|cpp|h|hpp|cs|"
+    r"swift|scala|html?|s?css|json|ya?ml|toml|sql|sh)(?::\d+|\(\d+,\d+\))|^\s+\d+:\d+\s+error\b", re.M)
+# A dependency nobody installed, or an import of a module nobody wrote: the line cannot say which.
+_MISSING = re.compile(r"Cannot find (?:module|package) ['\"][^./]|Cannot find implementation|ERR_MODULE_NOT_FOUND|"
+                      r"ModuleNotFoundError")
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
 
 
@@ -82,34 +108,65 @@ def red_slots(text: str) -> set:
     return set(_RED_SLOT.findall(clean(text)))
 
 
-def check_kind(slot: str, outcome: str, error_lines, output_head=()) -> str:
-    """code | infra | unclear | blocked | timeout | unproven: what one red check says.
+def failing_names(text: str) -> list:
+    """The failing tests any known runner names, sorted: to compare two failures, never to run them."""
+    return sorted({next(g for g in m if g) for m in _NAMED_TEST.findall(clean(text))})
+
+
+def infra_lines(text: str) -> list:
+    """The first lines of a WHOLE capture that show an environment failure: an excerpt may leave them out."""
+    found = (line.strip()[:200] for line in clean(text or "").splitlines()
+             if _INFRA.search(line) or _STARVED.search(line))
+    return list(itertools.islice(found, INFRA_LINES))
+
+
+def check_kind(slot: str, outcome: str, error_lines, output_head=(), infra_seen=(), exit_code=None) -> str:
+    """code | infra | unclear | blocked | timeout | unproven | unreadable: what one red check says.
 
     Every argument comes from that check's structured result, so its output can only show an
-    environment failure inside it, never stand for another check. An environment failure that
-    only the first lines show may be startup noise: unclear, so the owner is asked."""
+    environment failure inside it, never stand for another check. `infra_seen` is `infra_lines` of its
+    whole output. `code` needs positive evidence, in any slot; `unproven` is a red check whose cause
+    nobody can read (a worker may look at it, but it proves no defect). An environment failure beside
+    other errors or outside the failure's own lines, a killed check and one that says nothing are
+    `unclear`: only the owner can tell."""
     if outcome != "failed":
-        return {"timeout": "timeout", "not_invocable": "blocked", "inconclusive": "blocked"}.get(outcome, "unproven")
-    errors, head = (clean("\n".join(str(x) for x in lines or ())) for lines in (error_lines, output_head))
+        return {"timeout": "timeout", "not_invocable": "blocked", "inconclusive": "blocked",
+                "proves_nothing": "unproven"}.get(outcome, "unreadable")
+    errors, head, seen = (clean("\n".join(str(x) for x in lines or ()))
+                          for lines in (error_lines, output_head, infra_seen))
     body = errors if errors.strip() else head
-    if slot in ("lint", "typecheck", "build"):
-        return "code"
+    killed = isinstance(exit_code, int) and (exit_code < 0 or exit_code in _KILLED)
+    if killed or _STARVED.search(body) or not body.strip():
+        return "unclear"
     if not _INFRA.search(body):
-        return "unclear" if _INFRA.search(head) else "code"
+        proof = "\n".join(line for line in body.splitlines() if not _MISSING.search(line))
+        if slot in STATIC and _LOCATED.search(proof):
+            return "code"  # no connection or disk failure elsewhere makes a compiler name a wrong line
+        if _INFRA.search(head) or seen.strip():
+            return "unclear"
+        return "code" if _DEFECT.search(proof) else "unproven"
     rest = "\n".join(line for line in body.splitlines() if not _INFRA.search(line))
-    return "unclear" if _ERROR.search(rest) else "infra"
+    return "unclear" if _ERROR.search(rest) or _DEFECT.search(rest) else "infra"
+
+
+NO_VERDICT = ("infra", "unclear", "blocked", "unreadable")
 
 
 def is_blocked(reason: str, checks=None) -> bool:
-    """No check proved the code red and at least one could not judge it: the owner is asked.
+    """No check proved the code red and at least one could not judge it: no worker is started.
 
     `checks` are the `check_kind`s of the verdict, plus "policy" when the guard rejected the
-    change. Only a verdict with no structured result at all (None: a crash, an unreadable report)
-    is judged by its text. A Verification that timed out or proved nothing stays red; a gate slot
-    that timed out is a setup problem (exit 126), which asks the owner anyway."""
+    change. None (a verdict saved or built without them) is judged by its text. A Verification that
+    timed out or proved nothing stays red; a gate slot that timed out is a setup problem (exit 126),
+    which asks the owner anyway."""
     if checks is None:
         return kind(reason) == "infra" and "Rein's guard rejected" not in clean(reason)
-    return not {"policy", "code"} & set(checks) and bool({"infra", "unclear", "blocked"} & set(checks))
+    return not {"policy", "code"} & set(checks) and bool(set(NO_VERDICT) & set(checks))
+
+
+def is_infra(checks=None) -> bool:
+    """Every red check failed on the environment alone: running them again is all there is to do."""
+    return bool(checks) and set(checks) == {"infra"}
 
 
 def is_code(checks=None) -> bool:

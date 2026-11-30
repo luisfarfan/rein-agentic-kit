@@ -68,11 +68,27 @@ def _same_model(agent: str, a: str, b: str) -> bool:
         short.isalpha() and full.startswith("claude-%s-" % short) for short, full in ((a, b), (b, a))))
 
 
-def authorized(allowed, agent: str, model: str) -> bool:
+def authorized(allowed, agent: str, model: str, strict: bool = False) -> bool:
     """May `agent`/`model` (what Orca launched) run under `allowed`, the list its launch was chosen
     from? An empty list restricts nothing. An unknown agent never passes a restriction; a model
-    Orca does not report is judged by its agent."""
+    Orca does not report is judged by its agent, and never passes when `strict`."""
+    if strict and not model:
+        return False
     return not allowed or any(agent == a and (not model or _same_model(a, model, m)) for a, m in allowed)
+
+
+def identity(requested: str, agent: str, model: str) -> str:
+    """How far what Orca says it launched confirms `requested` ("agent/model"): "reported",
+    "substituted", or "unverified" when it names no model. A launch Orca reports is what it
+    configured, not what the provider served: only a transcript shows that."""
+    wanted, _, name = requested.partition("/")
+    if not name:
+        return "unverified"  # a launch saved before requests were kept
+    if agent and agent != wanted:
+        return "substituted"
+    if not model:
+        return "unverified"
+    return "reported" if _same_model(wanted, model, name) else "substituted"
 
 
 WINDOWS = ("session", "weekly")

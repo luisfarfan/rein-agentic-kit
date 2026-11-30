@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
 import ship_state  # noqa: E402
-from test_ship import FakeOrca, ShipCase  # noqa: E402
+from test_ship import gate_report, FakeOrca, ShipCase  # noqa: E402
 from test_ship_decide import CFG, ship as make_state, task, tick  # noqa: E402
 
 WTS = {"api": "wt-api", "admin": "wt-admin"}
@@ -270,7 +270,7 @@ class TestDriverTiers(ShipCase):
             if kw.get("tier") == "full" and path.endswith("proxima-api"):
                 state["full"] += 1
                 if state["full"] == 1:
-                    return 1, self.RED
+                    return 1, gate_report(1, self.RED.split("\n", 1)[1])
             return 0, "ok"
         return gates
 

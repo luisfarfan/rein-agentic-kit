@@ -171,7 +171,7 @@ class BlockedChecks(unittest.TestCase):
                 ("test", "failed", infra, "infra"), ("test", "failed", "assert 1 == 2", "code"),
                 ("test", "failed", infra + "\nTypeError: x", "unclear"),
                 ("test", "failed", "AssertionError: health: Connection refused", "infra"),
-                ("lint", "failed", infra, "code"), ("test", "timeout", infra, "timeout"),
+                ("lint", "failed", infra, "infra"), ("test", "timeout", infra, "timeout"),
                 ("test", "not_invocable", "", "blocked"), ("test", "proves_nothing", "", "unproven"),
                 ("verification", "failed", "AssertionError: request timed out after 5s", "code")):
             self.assertEqual(triage.check_kind(slot, outcome, text.splitlines()), want, (slot, outcome, text))
@@ -192,10 +192,10 @@ class BlockedChecks(unittest.TestCase):
                 "errorLines": [noise, infra]}}}, "decision": {}})
             checks = ship.red_checks(out)
             self.assertEqual(checks, ["infra"], noise)
-            new, [gate] = sd.decide(state_of(status="gating", dispatch_id="d1"),
+            new, [gate] = sd.decide(state_of(status="gating", dispatch_id="d1", rechecked=True),
                                     sd.GateVerdict("1", 1, ship.failure_detail(out), "d1", checks=checks), CFG)
             self.assertEqual((gate.kind, new.tasks["1"].code_reds), ("task_gate", 0), noise)
-        self.assertIsNone(ship.red_checks("not json"))
+        self.assertEqual(ship.red_checks("not json"), ["unreadable"])
 
     def test_a_verification_reports_its_structured_outcome(self):
         with tempfile.TemporaryDirectory() as root:
