@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -323,6 +324,23 @@ class TestVerifications(unittest.TestCase):
         self.assertEqual(none["count"], 0)
         self.assertIsNone(none["minutes"])
 
+    def test_repeats_are_a_range_and_ignore_what_surrounds_the_check(self):
+        def repeats(*middle, again="pytest -q"):
+            v = self.figures(a("m1", [tu("t1", "Bash", command="cd /x && pytest -q 2>&1 | tail -30")], sec=1), *middle,
+                          a("m9", [tu("t9", "Bash", command=again)], sec=50))
+            return v["repeated"], v["repeated_max"]
+
+        def bash(command):
+            return a("m5", [tu("t5", "Bash", command=command)], sec=20)
+        self.assertEqual(repeats(), (1, 1), "another tail, the same check")
+        for harmless in ("git status", "ls > /dev/null", "git diff 2>&1 | head"):
+            self.assertEqual(repeats(bash(harmless)), (1, 1), harmless)
+        for writes in ("sed -i '' s/a/b/ x.py", "echo x > y.py", "cat <<E > y", "git checkout z", "ruff check --fix"):
+            self.assertEqual(repeats(bash(writes)), (0, 1), writes)
+        self.assertEqual(repeats(again="echo x > y.py && pytest -q"), (0, 1))
+        self.assertEqual(repeats(a("m5", [tu("t5", "Edit", file_path="/x/y.py")], sec=20)), (0, 0))
+        self.assertEqual(repeats(again="pytest -x"), (0, 0))
+
     def test_the_same_command_again_is_repeated_unless_something_was_edited(self):
         def run(*middle):
             return self.figures(a("m1", [tu("t1", "Bash", command="pytest -q")], sec=1),
@@ -476,8 +494,8 @@ class TestShipEvents(unittest.TestCase):
             ev("worker_failed", task="h", next="worker"),
         ]})
         w = s["workers_relaunched_without_code"]
-        self.assertEqual((w["after_check"], w["worker_failed"]), (2, 1))
-        self.assertEqual(w["per_implement_launch"], 1.5)
+        self.assertEqual((w["after_check"], w["worker_failed"]), (1, 1), "no kinds says nothing either way")
+        self.assertEqual(w["per_implement_launch"], 1.0)
         self.assertEqual(w["kinds_seen"], ["infra"])
         self.assertEqual((s["launches"]["escalated"], s["launches"]["retries"]), (1, 1))
         self.assertEqual(s["launches"]["identity"]["refused"], 1)
@@ -656,10 +674,17 @@ class TestFindings(unittest.TestCase):
             return r
         self.edge(discover, "discover-after-long-prompt", ur.LONG_PROMPT_SESSIONS - 1, ur.LONG_PROMPT_SESSIONS)
 
+    def test_a_range_that_says_two_things_is_insufficient_data(self):
+        for low, want in ((0, "insufficient-data"), (9, "hypothesis")):
+            r = blank()
+            r["usage"]["verifications"].update(count=10, repeated=low, repeated_max=9, minutes=1.0, timed=10)
+            [f] = [f for f in ur.findings(r) if f["id"] == "repeated-verifications"]
+            self.assertEqual(f["certainty"], want)
+
     def test_verifications_repeats_and_time(self):
         def repeats(n):
             r = blank()
-            r["usage"]["verifications"].update(count=ur.MIN_VERIFS, repeated=n, minutes=1.0, timed=ur.MIN_VERIFS)
+            r["usage"]["verifications"].update(count=ur.MIN_VERIFS, repeated=n, repeated_max=n, minutes=1.0, timed=ur.MIN_VERIFS)
             return r
         self.edge(repeats, "repeated-verifications", 1, int(ur.MIN_VERIFS * ur.REPEAT_SHARE / 100))
 
@@ -756,7 +781,7 @@ class TestFindings(unittest.TestCase):
         u = r["usage"]
         u["long_context"].update(share_pct=90.0, turns=5)
         u["repeated_investigation"].update(reads=100, rereads=50, discover_after_long_prompt_sessions=5)
-        u["verifications"].update(count=50, repeated=40, minutes=500.0, timed=50)
+        u["verifications"].update(count=50, repeated=40, repeated_max=45, minutes=500.0, timed=50)
         u["api_errors"].update(total=9, by_error={**u["api_errors"]["by_error"], "rate_limit": 9})
         with EventsDir({}) as d:
             s = ur.ship_events(d, NOW - datetime.timedelta(days=1), NOW)
@@ -1043,6 +1068,30 @@ SECRETS = ("SEC_PROMPT", "SEC_PATH", "SEC_CMD", "-sec-project", "sec-session", "
            "SEC_ERR", "SEC_EVENT", "SEC_VERDICT", "SEC_STATE", "SEC_TASK", "SEC_RUN", "SEC_SLOT", "SEC_KIND", "SEC_ID",
            "SEC_BASIS", "SEC_ROLE", "SEC_OUT", "SEC_DESC", "SEC_WT", "SEC_BRANCH", "SEC_TOOLARG", "SEC_SKILL")
 ARN = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/SEC_MODEL"
+
+
+class TestPrune(unittest.TestCase):
+    def test_only_reins_own_old_records_and_only_with_yes(self):
+        with tempfile.TemporaryDirectory() as root:
+            events, gates, ledger = (os.path.join(root, n) for n in ("events", "gates", "runs.jsonl"))
+            os.makedirs(events), os.makedirs(gates)
+            old, now = time.time() - 40 * 86400, time.time()
+            keep = [os.path.join(events, "b" * 12 + ".jsonl"), os.path.join(events, "notes.jsonl"),
+                    os.path.join(gates, "mine.jsonl")]
+            gone = [os.path.join(events, "a" * 12 + ".jsonl"), os.path.join(gates, "repo-" + "0" * 16 + ".jsonl")]
+            for path in keep + gone:
+                spit(path, "{}\n")
+                if path != keep[0]:
+                    os.utime(path, (old, old))
+            rows = ['{"ts": "2001-01-01T00:00:00Z"}\n', '{"ts": "2999-01-01T00:00:00Z"}\n', "broken\n", '{"ts": 3}\n']
+            spit(ledger, "".join(rows))
+            want = {"events": 1, "gates": 1, "ledger": 1}
+            self.assertEqual(ur.prune(30, events, gates, ledger, now, False), want)
+            self.assertTrue(all(map(os.path.exists, keep + gone)))
+            self.assertEqual(ur.prune(30, events, gates, ledger, now, True), want)
+            self.assertEqual([os.path.exists(p) for p in keep + gone], [True] * 3 + [False] * 2)
+            self.assertEqual(slurp(ledger), "".join(rows[1:]))
+            self.assertEqual(ur.prune(30, events, gates, ledger + "x", now, True), {"events": 0, "gates": 0, "ledger": 0})
 
 
 class TestPrivacy(CliCase):

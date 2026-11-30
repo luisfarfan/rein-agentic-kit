@@ -87,7 +87,7 @@ def _public(name: str) -> str:
     """`agent/model` when both are plain names; a deployment name or ARN may hold an account id."""
     agent, _, model = name.partition("/")
     if agent and agent not in _quota.DEFAULT_MODELS:
-        agent = "other"
+        return "other/other" if model else "other/"
     plain = model.replace("-", "").replace(".", "").isalnum() and len(model) <= 40
     return "%s/%s" % (agent, model if not model or plain else "other") if agent else ""
 

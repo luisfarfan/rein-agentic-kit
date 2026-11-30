@@ -1,0 +1,387 @@
+"""What REIN 2.3 guarantees about failed checks, escalation, model identity, audits and its own records.
+
+Deterministic: no agent, no network. tests/test_check_evidence.py covers the same path on real pytest."""
+
+from __future__ import annotations
+
+import ast
+import glob
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
+sys.path.insert(0, HERE)
+sys.path.insert(0, LIB)
+
+import failure_triage as triage  # noqa: E402
+import gate_run  # noqa: E402
+import quota  # noqa: E402
+import run_events  # noqa: E402
+import ship  # noqa: E402
+import ship_decide as sd  # noqa: E402
+import token_report  # noqa: E402
+import verify  # noqa: E402
+from test_model_policy import OK, config, dispatched, state_of  # noqa: E402
+from test_ship import PLAN, FakeOrca, ShipCase, _flag, gate_report, scripted_gate  # noqa: E402
+
+REFUSED = "could not connect to server: Connection refused"
+TS = "src/app.ts(3,4): error TS2322: Type 'string' is not assignable to type 'number'."
+
+
+def kind(slot, *lines, **kw):
+    return triage.check_kind(slot, "failed", list(lines), **kw)
+
+
+class Classification(unittest.TestCase):
+    def test_infrastructure_in_the_middle_of_a_long_output_reaches_the_verdict(self):
+        text = "\n".join(["line %d" % i for i in range(400)] + [REFUSED] + ["line %d" % i for i in range(400)]
+                         + ["E   assert 500 == 200", "1 failed"])
+        self.assertNotIn(REFUSED, "\n".join(verify.failure_lines(text)), "the excerpt alone loses it")
+
+        def run(slot, command, root, timeout, **kw):
+            return verify.CommandResult(slot, command, True, "failed", 1, text.splitlines()[:5], 1, output=text)
+        report = gate_run.run_steps("/", [("test", "x", "x")], lambda s, c: 1, run=run)
+        self.assertEqual(report["results"]["test"]["infraLines"], [REFUSED])
+        self.assertEqual(ship.red_checks(json.dumps({"report": report, "decision": {}})), ["unclear"])
+
+    def test_a_static_check_the_environment_broke_is_not_code(self):
+        for slot in triage.STATIC:
+            for line in ("npm error code ENOTFOUND", "Error: ENOSPC: no space left on device, write",
+                         "dial tcp proxy.golang.org:443: i/o timeout", "Could not resolve host: registry.example.org"):
+                self.assertEqual(kind(slot, line, "    at write (node:fs:923:3)"), "infra", (slot, line))
+
+    def test_a_compiler_diagnostic_is_code_whatever_else_failed(self):
+        for line in (TS, "app/x.py:3: error: Incompatible types", "  3:14  error  no-unused-vars"):
+            self.assertEqual(kind("build", line, infra_seen=["ECONNREFUSED"]), "code", line)
+        self.assertEqual(kind("build", TS, "npm error ENOTFOUND"), "unclear", "both in the failure itself")
+
+    def test_an_unknown_failure_is_never_a_proven_defect(self):
+        for slot, line in (("build", "Error: spawn failed"), ("build", "failed to reach registry.example.org:443"),
+                           ("test", "boom"), ("test", "ModuleNotFoundError: No module named 'x'"),
+                           ("test", "httpx.ConnectTimeout: timed out"), ("test", "APIConnectionError: x"),
+                           ("typecheck", "src/a.ts(1,2): error TS2307: Cannot find module 'react'"),
+                           ("lint", "src/a.py:1:1: warning: deprecated rule")):
+            self.assertEqual(kind(slot, line), "unproven", (slot, line))
+        self.assertFalse(triage.is_code(["unproven"]))
+
+    def test_a_check_that_did_not_finish_or_says_nothing_is_unclear(self):
+        self.assertEqual(kind("test"), "unclear")
+        self.assertEqual(kind("build", "FATAL ERROR: JavaScript heap out of memory"), "unclear")
+        for code in (-9, 127, 134, 137, 143):
+            self.assertEqual(kind("test", "E   assert 1 == 2", exit_code=code), "unclear", code)
+
+    def test_real_defects_stay_code(self):
+        for slot, line in (("test", "E   assert 1 == 2"), ("test", "AssertionError: x"), ("test", "TypeError: x"),
+                           ("test", "    Expected: 1"), ("test", "x_test.go:9: got 1, want 2"), ("build", TS),
+                           ("test", "thread 'main' panicked at src/lib.rs")):
+            self.assertEqual(kind(slot, line, exit_code=1), "code", (slot, line))
+
+    def test_an_incomplete_report_never_lets_another_check_speak_for_it(self):
+        ok = {"slot": "test", "outcome": "ok"}
+        bad = {"slot": "test", "outcome": "failed", "exitCode": 1, "errorLines": ["E   assert 1 == 2"]}
+
+        def checks(results, failed=()):
+            return ship.red_checks(json.dumps({"report": {"results": results}, "decision": {"failed": list(failed)}}))
+        self.assertEqual(checks({}), ["unreadable"])
+        self.assertEqual(checks({"test": ok}, ["lint [failed] exit=1"]), ["unreadable"])
+        self.assertEqual(checks({"lint": {}, "test": bad}), ["unreadable", "code"])
+        self.assertEqual(checks({"lint": [], "test": ok}), ["unreadable"])
+        self.assertEqual(checks({"test": bad}, ["test [failed] exit=1"]), ["code"])
+        self.assertEqual(checks({"test": ok}), [], "a render or review rejection")
+        for text in ("", "Traceback (most recent call last)", "[]", '{"report": null}'):
+            self.assertEqual(ship.red_checks(text), ["unreadable"], text)
+        self.assertTrue(triage.is_blocked("", ["unreadable", "unproven"]))
+        self.assertFalse(triage.is_blocked("", ["unreadable", "code"]), "a proven defect is still one")
+
+
+def gating(**kw):
+    return state_of(status="gating", dispatch_id="d1", agent="claude", model="sonnet", **kw)
+
+
+def verdict(text, *checks):
+    return sd.GateVerdict("1", 1, text, "d1", checks=list(checks))
+
+
+class RerunOnlyTheCheck(unittest.TestCase):
+    def test_infrastructure_reruns_the_check_once_then_asks(self):
+        new, actions = sd.decide(gating(attempts=1), verdict(REFUSED, "infra"), sd.ShipConfig())
+        self.assertEqual(actions[-1], sd.RunGate("1", True))
+        task = new.tasks["1"]
+        self.assertEqual((task.status, task.attempts, task.dispatch_id, task.code_reds), ("gating", 1, "d1", 0))
+        again, [gate] = sd.decide(new, verdict(REFUSED, "infra"), sd.ShipConfig())
+        self.assertEqual((gate.kind, again.tasks["1"].status, again.tasks["1"].attempts), ("task_gate", "gated", 1))
+
+    def test_incomplete_or_mixed_evidence_asks_at_once(self):
+        for checks in (["unclear"], ["unreadable"], ["infra", "unclear"], ["infra", "blocked"], ["infra", "timeout"]):
+            _, [gate] = sd.decide(gating(), verdict("x", *checks), sd.ShipConfig())
+            self.assertEqual(gate.kind, "task_gate", checks)
+
+    def test_the_repo_gate_reruns_once_then_the_owner_decides(self):
+        state = gating()
+        state.phase, state.repo_gates = "verifying", {"a": "running"}
+        red = sd.RepoGateVerdict("a", 1, REFUSED, checks=["infra"])
+        state, actions = sd.decide(state, red, sd.ShipConfig())
+        self.assertEqual((actions[-1], state.repo_gates), (sd.RunRepoGate("a"), {"a": "running"}))
+        state, [gate] = sd.decide(state, red, sd.ShipConfig())
+        self.assertEqual(gate.kind, "repo_gate_inconclusive")
+        self.assertFalse([t for t in state.tasks if t.startswith("GATE")], "no worker")
+
+    def test_a_repo_build_the_environment_broke_never_starts_a_fix_worker(self):
+        state = gating()
+        state.phase, state.repo_gates = "verifying", {"a": "running"}
+        state, [gate] = sd.decide(state, sd.RepoGateVerdict("a", 1, "build [failed] exit=137", checks=["unclear"]),
+                                  sd.ShipConfig())
+        self.assertEqual((gate.kind, list(state.tasks)), ("repo_gate_inconclusive", ["1"]))
+
+    def test_a_failing_test_the_environment_breaks_alone_proves_nothing(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
+                json.dump({"commands": {"test": "true", "testOne": "sh {target}"}}, fh)
+            for name, body in (("down.sh", "echo '%s'; exit 1" % REFUSED), ("bug.sh", "echo 'AssertionError: x'; exit 1")):
+                with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                    fh.write(body + "\n")
+            self.assertEqual(ship.recheck_alone(("down.sh",), root, 20)[0], 126)
+            self.assertEqual(ship.recheck_alone(("down.sh", "bug.sh"), root, 20)[0], 1)
+
+
+class Escalation(unittest.TestCase):
+    CFG = config(escalate=["claude/opus"])
+    A, B = "FAILED t.py::test_a - assert 1 == 2", "FAILED t.py::test_b - assert 3 == 4"
+
+    def red(self, state, text, cfg=None, checks=("code",)):
+        state.tasks["1"].status, state.tasks["1"].dispatch_id = "gating", "d1"
+        return sd.decide(state, verdict(text, *checks), cfg or self.CFG)
+
+    def test_two_different_failures_of_a_flaky_suite_do_not_escalate(self):
+        state, _ = self.red(gating(), self.A)
+        state, _ = self.red(state, self.B)
+        self.assertEqual((state.tasks["1"].status, state.tasks["1"].code_reds), ("pending", 1))
+        self.assertEqual(dispatched(state, self.CFG), quota.SONNET)
+
+    def test_the_same_test_failing_again_escalates_even_with_other_words(self):
+        state, _ = self.red(gating(), self.A)
+        state, _ = self.red(state, self.A.replace("1 == 2", "7 == 2") + "\n" + self.B)
+        self.assertEqual(dispatched(state, self.CFG), quota.OPUS)
+
+    def twice(self, cfg, checks=("code",), **kw):
+        state, _ = self.red(gating(**kw), self.A, cfg, checks)
+        return self.red(state, self.A, cfg, checks)
+
+    def test_the_identical_defect_goes_to_the_authorized_model_once(self):
+        state, actions = self.twice(self.CFG)
+        self.assertFalse([a for a in actions if isinstance(a, sd.OpenGate)])
+        state, actions = sd.decide(state, sd.Tick(10_000.0, OK), self.CFG)
+        task = state.tasks["1"]
+        self.assertEqual((task.agent, task.model, task.escalated, task.needs_stronger), (*quota.OPUS, True, False))
+        self.assertIn("test_a", task.last_failure, "it continues from the failure")
+        state, actions = self.red(state, self.A)
+        self.assertEqual((state.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
+
+    def test_without_authorization_the_owner_is_asked(self):
+        forced = config(escalate=["claude/opus"])
+        forced.override = ("codex", "mine")
+        for cfg in (sd.ShipConfig(), forced, config(escalate=["claude/sonnet"])):
+            state, actions = self.twice(cfg)
+            self.assertEqual((state.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
+
+    def test_without_measured_capacity_the_same_model_never_tries_again(self):
+        state, _ = self.twice(self.CFG)
+        hot = {"claude": {"session": 95.0, "weekly": 10.0}, "codex": OK["codex"]}
+        for limits in (hot, {"claude": {"session": None, "weekly": None}, "codex": OK["codex"]}):
+            new, actions = sd.decide(state, sd.Tick(10_000.0, limits), self.CFG)
+            self.assertFalse([a for a in actions if isinstance(a, sd.Dispatch)])
+            self.assertEqual((new.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
+            self.assertIn("measured capacity", actions[-1].question)
+
+    def test_retries_stay_bounded(self):
+        state, actions = self.twice(self.CFG, attempts=1)
+        self.assertEqual((state.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
+
+    def test_what_is_not_a_proven_defect_never_escalates(self):
+        for checks in (("unproven",), ("timeout",), ("policy", "code")):
+            state, actions = self.twice(self.CFG, checks)
+            self.assertEqual((state.tasks["1"].code_reds, actions[-1].kind), (0, "retry_exhausted"), checks)
+
+
+class Identity(unittest.TestCase):
+    def test_a_requested_model_is_not_an_observed_one(self):
+        for agent, model, want in (("claude", "claude-sonnet-5-5", "reported"), ("claude", "sonnet", "reported"),
+                                   ("claude", "", "unverified"), ("", "", "unverified"),
+                                   ("claude", "opus", "substituted"), ("codex", "", "substituted")):
+            self.assertEqual(quota.identity("claude/sonnet", agent, model), want, (agent, model))
+        self.assertEqual(quota.identity("", "claude", "sonnet"), "unverified", "a launch saved by an earlier REIN")
+
+    def test_strict_refuses_only_what_cannot_be_confirmed(self):
+        for allowed, model, ok in (([["claude", "sonnet"]], "", False), ([], "", False),
+                                   ([["claude", "sonnet"]], "claude-sonnet-5-5", True),
+                                   ([["claude", "sonnet"]], "opus", False)):
+            self.assertEqual(quota.authorized(allowed, "claude", model, True), ok, (allowed, model))
+        self.assertTrue(quota.authorized([], "claude", ""), "off by default")
+
+    def test_strict_is_opt_in_and_a_bad_value_launches_nothing(self):
+        for block, want, errors in (({}, False, 0), ({"requireReportedModel": True}, True, 0),
+                                    ({"requireReportedModel": "yes"}, False, 1), ({"requireReportedModel": None}, False, 1)):
+            cfg = sd.ShipConfig.from_flow_config({"ship": block})
+            self.assertEqual((cfg.require_reported_model, len(cfg.models_errors)), (want, errors), block)
+
+
+class AuditPolicy(unittest.TestCase):
+    def basis(self, cfg, files, limits=OK, rounds=0):
+        state = state_of(status="done")
+        state.phase, state.audit_rounds = "auditing", rounds
+        return sd.decide(state, sd.ChangesComputed(files, limits), cfg)[0].audit_basis
+
+    def test_a_fallback_is_never_silent(self):
+        hot = {"claude": {"session": 95.0, "weekly": 95.0}, "codex": OK["codex"]}
+        risky, both = ["src/auth/x.py"], config(auditRisky=["claude/opus"], audit=["codex/m"])
+        for cfg, files, limits, rounds, want in (
+                (sd.ShipConfig(), risky, OK, 0, "risky:preferred"),
+                (sd.ShipConfig(), risky, hot, 0, "risky:alternative"),
+                (both, risky, OK, 0, "risky:preferred"), (both, risky, hot, 0, "risky:alternative"),
+                (config(auditRisky=["claude/opus"]), risky, hot, 0, "risky:pending"),
+                (both, ["x.py"], OK, 0, "normal:preferred"), (both, risky, OK, 1, "reaudit:preferred")):
+            self.assertEqual(self.basis(cfg, files, limits, rounds), want)
+        for basis in ("risky:preferred", "risky:alternative", "risky:pending"):
+            self.assertIn("high-risk", ship.audit_words(basis))
+        self.assertIn("not recorded", ship.audit_words(""))
+
+
+class Records(ShipCase):
+    """The whole driver on a fake Orca, and what it leaves behind."""
+
+    def setUp(self):
+        super().setUp()
+        self.events = os.path.join(self.tmp.name, "events")
+        patch = mock.patch.dict(os.environ, {"REIN_EVENTS_DIR": self.events})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_it(self, gates, launch=None, flow=None, **fake_kw):
+        self.write_plan(PLAN.split("- [ ] T002")[0])
+        if flow:
+            with open(os.path.join(self.root, "flow.config.json"), "w", encoding="utf-8") as fh:
+                json.dump(flow, fh)
+
+        class Fake(FakeOrca):
+            def _answer(self, argv):
+                res = super()._answer(argv)
+                if launch is not None and argv[:2] == ["orchestration", "worker-start"]:
+                    res["launch"]["effective"] = dict(launch)
+                return res
+        fake = Fake(self.root)
+        fake.on_audit = self.approve_audit()
+        for key, value in fake_kw.items():
+            setattr(fake, key, value)
+        self.code = self.run_ship(fake, gates)
+        return fake
+
+    def recorded(self):
+        out = []
+        for path in glob.glob(os.path.join(self.events, "*.jsonl")):
+            with open(path, encoding="utf-8") as fh:
+                out += [json.loads(line) for line in fh]
+        return out
+
+    def of(self, name):
+        return [e for e in self.recorded() if e["event"] == name]
+
+    def test_an_infrastructure_failure_costs_no_worker(self):
+        answers = [(1, gate_report(1, REFUSED, "build"))]
+
+        def gates(path, unit_only, timeout=None, tier="", **kw):
+            return answers.pop(0) if answers and tier != "full" else (0, gate_report(0, "ok"))
+        fake = self.run_it(gates)
+        self.assertEqual(self.code, 0, self.out)
+        self.assertEqual(len([e for e in self.of("launch") if e["role"] == "implement"]), 1)
+        self.assertEqual([(e["outcome"], e["kinds"], e["next"]) for e in self.of("check") if e["scope"] == "task"],
+                         [("blocked", ["infra"], "rerun"), ("green", [], "none")])
+        self.assertEqual(fake.gates, [], "nothing to ask")
+
+    def test_an_unreported_model_is_said_and_recorded_as_unverified(self):
+        self.run_it(scripted_gate(), launch={"agent": "codex"}, flow={"ship": {"models": {
+            "implement": ["codex/m"], "audit": ["codex/m"], "auditRisky": ["codex/m"]}}})
+        self.assertEqual(self.code, 0, self.out)
+        self.assertEqual({(e["role"], e["identity"], e["reported"]) for e in self.of("launch")},
+                         {("implement", "unverified", "codex/"), ("audit", "unverified", "codex/")})
+        self.assertIn("model not verified", self.out)
+        self.assertNotIn("None", self.out)
+        self.assertIn("its model was not verified", self.out)
+
+    def test_strict_never_takes_the_result_of_an_unreported_model(self):
+        fake = self.run_it(scripted_gate(), launch={"agent": "codex"}, auto_resolve="skip", show_status="completed",
+                           flow={"ship": {"requireReportedModel": True, "models": {"implement": ["codex/m"]}}})
+        self.assertTrue(fake.stopped, self.out)
+        self.assertIn("ship.requireReportedModel", " ".join(g["question"] for g in fake.gates))
+        self.assertNotEqual(self.code, 0)
+        self.assertEqual({e["identity"] for e in self.of("launch")}, {"refused"})
+
+    def test_records_explain_the_run_and_name_nothing(self):
+        self.run_it(scripted_gate(1))
+        rows = self.recorded()
+        self.assertEqual([e["event"] for e in rows][0], "start")
+        self.assertEqual({k: rows[0][k] for k in ("tasks", "repos", "edges", "width", "resumed")},
+                         {"tasks": 1, "repos": 1, "edges": 0, "width": 1, "resumed": False})
+        self.assertEqual([e["verdict"] for e in self.of("audit")], ["APPROVED"])
+        self.assertEqual(self.of("finish")[-1]["audit"], "approved")
+        text = json.dumps(rows)
+        for private in ("demo", "T001", "proxima", self.tmp.name, "gate output", os.path.expanduser("~")):
+            self.assertNotIn(private, text)
+        self.assertEqual({len(e["run"]) for e in rows}, {12})
+        [path] = glob.glob(os.path.join(self.events, "*.jsonl"))
+        self.assertEqual(os.stat(path).st_mode & 0o077, 0, "only the owner reads it")
+
+    def test_the_report_reads_what_the_driver_writes(self):
+        self.run_it(scripted_gate(1))
+        os.makedirs(os.path.join(self.tmp.name, "projects"), exist_ok=True)
+        report = token_report.sessions_report(1, os.path.join(self.tmp.name, "projects"), events_dir=self.events)
+        shipped = report["usage"]["ship"]
+        self.assertEqual((shipped["runs"], shipped["ignored_lines"], shipped["launches"]["implement"],
+                          shipped["launches"]["audit"]), (1, 0, 2, 1))
+        self.assertEqual((shipped["size"]["small"], shipped["audits"]["verdict"]["APPROVED"],
+                          shipped["delivery"]["reviewed"]), (1, 1, 1))
+
+    def test_they_can_be_turned_off_and_never_stop_a_run(self):
+        with mock.patch.dict(os.environ, {"REIN_EVENTS": "0"}):
+            self.run_it(scripted_gate())
+        self.assertEqual((self.code, os.path.exists(self.events)), (0, False), self.out)
+        os.remove(self.state_file)
+        with open(self.events, "w", encoding="utf-8"):
+            pass  # a file where the folder should be
+        with mock.patch.object(run_events, "of", side_effect=RuntimeError("boom")):
+            self.run_it(scripted_gate())
+        self.assertEqual(self.code, 0, self.out)
+
+
+class Hygiene(unittest.TestCase):
+    def test_waiting_records_nothing(self):
+        state = state_of(status="running", dispatch_id="d1", started_at=1.0)
+        new, _ = sd.decide(state, sd.Tick(2.0, OK), sd.ShipConfig())
+        self.assertEqual(run_events.of(state, sd.Tick(2.0, OK), new, 2.0), [])
+
+    def test_a_private_model_name_never_reaches_a_record(self):
+        e = run_events.launched("audit", "", "claude/arn:aws:bedrock:us:123456789012:x", "my-host/secret", "substituted")
+        self.assertEqual((e["requested"], e["reported"]), ("claude/other", "other/other"))
+
+    def test_width_counts_one_task_per_repo_at_a_time(self):
+        def t(tid, repo, *deps):
+            return sd.TaskState(id=tid, repo=repo, deps=list(deps), human_review=False, verification="", type="")
+        self.assertEqual(run_events.width([t("1", "a"), t("2", "a"), t("3", "a", "1")]), 1)
+        self.assertEqual(run_events.width([t("1", "a"), t("2", "b"), t("3", "c", "1")]), 2)
+        self.assertEqual(run_events.width([t("1", "a", "2"), t("2", "b", "1")]), 1, "a cycle never hangs")
+
+    def test_nothing_here_can_reach_the_network(self):
+        for name in ("run_events", "usage_report", "token_report", "failure_triage"):
+            with open(os.path.join(LIB, name + ".py"), encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            used = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+            used |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+            self.assertFalse(used & {"socket", "urllib", "http", "ssl", "ftplib", "smtplib", "subprocess"}, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

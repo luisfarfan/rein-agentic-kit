@@ -24,6 +24,7 @@ Usage:
     rein token-report --sessions [--days N | --since ISO]  # read-only aggregate of local Claude transcripts
     rein token-report --sessions --save FILE      # keep the aggregate (a baseline, and an anonymised export)
     rein token-report --sessions --compare FILE   # per-day figures next to a saved report
+    rein token-report --prune DAYS [--yes]        # REIN's own old records: count them, or delete them
     rein token-report --sessions --findings-only  # just the findings; --case ID: skeleton of an experiment
 
 The ledger (~/.claude/rein/runs.jsonl) is what makes cross-project, cross-session
@@ -46,12 +47,13 @@ import usage_report as _ur
 
 
 def default_projects() -> str:
-    """Transcripts live under the Claude config dir: $CLAUDE_CONFIG_DIR when set, else ~/.claude."""
+    """Where `--sessions` looks: $CLAUDE_CONFIG_DIR/projects when set, else ~/.claude/projects. Ship's
+    own report keeps PROJECTS: its workers need not share the driver's config dir."""
     base = os.environ.get("CLAUDE_CONFIG_DIR")
     return os.path.join(os.path.expanduser(base), "projects") if base else os.path.expanduser("~/.claude/projects")
 
 
-PROJECTS = default_projects()
+PROJECTS = os.path.expanduser("~/.claude/projects")
 LEDGER_DIR = os.path.expanduser("~/.claude/rein")
 LEDGER_PATH = os.path.join(LEDGER_DIR, "runs.jsonl")
 BASELINE_PATH = os.path.join(LEDGER_DIR, "baseline.json")
@@ -1279,6 +1281,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--case", default=None, metavar="ID",
                    help="with --sessions: Markdown skeleton of an experiment for the finding ID")
     p.add_argument("--findings-only", action="store_true", help="with --sessions: print only the findings")
+    p.add_argument("--prune", type=_positive_int, default=None, metavar="DAYS",
+                   help="count REIN's own records (Ship events, gate logs, ledger rows) older than DAYS; "
+                        "with --yes, delete them")
+    p.add_argument("--yes", action="store_true", help="with --prune: delete")
     p.add_argument("--json", action="store_true", dest="as_json", help="machine-readable output")
     p.add_argument("--record", action="store_true", help="force append to the ledger")
     p.add_argument("--no-record", action="store_true", help="never touch the ledger")
@@ -1310,6 +1316,17 @@ def main(argv: list[str] | None = None) -> int:
     for flag, value in only_sessions:
         if value is not None and not args.sessions:
             parser.error(f"{flag} needs --sessions")
+    if args.yes and args.prune is None:
+        parser.error("--yes needs --prune")
+    if args.prune is not None:
+        if args.sessions or args.target or args.record or args.prune > MAX_DAYS:
+            parser.error("--prune takes a number of days up to %d, and only --yes" % MAX_DAYS)
+        found = _ur.prune(args.prune, args.events_dir, args.gate_log_dir, args.ledger,
+                          datetime.datetime.now().timestamp(), args.yes)
+        print("%s: %d Ship event file(s), %d gate log(s), %d ledger row(s) older than %d days%s" % (
+            "deleted" if args.yes else "would delete", found["events"], found["gates"], found["ledger"],
+            args.prune, "" if args.yes else "; add --yes to delete them"))
+        return 0
     if args.sessions:
         if args.target or args.record or args.change or args.groups or args.parallel_path is not None:
             parser.error("--sessions is a read-only aggregate: it takes no target and records nothing")

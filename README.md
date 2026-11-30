@@ -280,8 +280,11 @@ Keep these limits in mind:
   valid data arrives, but cannot guarantee that the source refreshes or that
   enough capacity remains to finish a task.
 
-To see where tokens go, run `rein token-report --sessions --days 30`: it shows totals
-by kind of session, model and what triggered each turn, with no conversation content.
+To see how you work and what to change, run `rein token-report --sessions --days 7`. It
+reads local Claude Code transcripts (native sessions too) and REIN's own records, shows totals
+with no conversation content, and gives recommendations with their evidence and how certain
+they are. It sends nothing. You can [save a baseline, compare windows](docs/reference.md#how-you-use-rein-and-what-to-change)
+and turn a finding into [an experiment](docs/laboratory.md).
 The [latest measurement](docs/research/2026-11-29-native-first/RESULTS.md) also fixes an
 earlier double count. `ledger` and `baseline` keep run history. Token reports read Claude Code transcripts; they are not complete
 accounting for all Codex sessions. Historical studies are linked from the research

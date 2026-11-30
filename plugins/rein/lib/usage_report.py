@@ -44,7 +44,8 @@ NOT_OBSERVABLE = (
     "native integration and delivery outside Ship",
     "human waiting time outside Ship questions",
     "correctness or quality of any result",
-    "reads, edits and tests run through Bash (only dedicated tool calls are visible)",
+    "files read through Bash, and what a Bash command really changed (writes are guessed from its text)",
+    "whether the consumer's own harness (its instructions, its CI) caused a pattern: no finding is attributed to it",
     "why a model was not named, or why a session was long",
 )
 
@@ -59,8 +60,10 @@ OUTCOMES = ("green", "red", "blocked", "waiting")
 KINDS = ("code", "infra", "unclear", "blocked", "unreadable", "timeout", "unproven", "policy")
 NEXT = ("none", "rerun", "worker", "escalate", "ask", "wait")
 VERDICTS = ("APPROVED", "CHANGES_REQUESTED", "NO_VERDICT")
-BASIS = ("risky:preferred", "risky:alternative", "normal:preferred", "reaudit:preferred")
-QUESTION_KINDS = ("retry_exhausted", "task_gate", "outside", "setup", "brake", "question")
+BASIS = tuple("%s:%s" % (a, b) for a in ("risky", "normal", "reaudit") for b in ("preferred", "alternative", "pending"))
+QUESTION_KINDS = ("question", "retry_exhausted", "task_gate", "outside", "timeout", "stalled", "setup", "brake",
+                  "human_review", "admission", "host_registry", "repo_gate", "repo_gate_red", "repo_gate_inconclusive",
+                  "audit_exhausted", "audit_failed", "audit_guard", "audit_timeout")
 SLOTS = ("lint", "typecheck", "build", "test", "testIntegration")
 SLOT_OUTCOMES = ("ok", "failed", "not_invocable", "timeout", "skipped", "inconclusive", "proves_nothing")
 
@@ -130,9 +133,23 @@ def skill_name(raw):
     return name if name in SKILLS else None
 
 
+_REDIRECT = re.compile(r"\s*\d?>&?\s*\S+")
+# A shell command that may change files: what comes after it is a new state to check.
+_WRITES = re.compile(r"(?<![\d>&])>{1,2}(?!&)\s*(?!/dev/null)\S|<<|\btee\b|\bsed\s+(?:-\w+\s+)*-i|\bperl\s+-\S*i|"
+                     r"\b(?:mv|cp|rm|patch|touch|install)\b|"
+                     r"\bgit\s+(?:-C\s+\S+\s+)?(?:apply|checkout|switch|restore|reset|merge|rebase|pull|stash|cherry-pick|commit)\b|"
+                     r"--fix\b|--write\b|python3?\s+-c\b|python3?\s+(?!-m)\S+\.py\b")
+
+
+def verification_parts(command: str) -> frozenset:
+    """Heuristic: the `&&`/`;`/pipe parts that start with a test, lint, typecheck or build tool, without
+    redirections. What surrounds them (`cd`, `| tail -30`) changes between two runs of the same check."""
+    parts = (_REDIRECT.sub("", " ".join(part.split())) for part in _VSPLIT.split(command))
+    return frozenset(p for p in parts if _VERIFY.match(_WRAP.sub("", p.strip(), count=1)))
+
+
 def is_verification(command: str) -> bool:
-    """Heuristic: some `&&`/`;`/pipe part starts with a test, lint, typecheck or build tool."""
-    return any(_VERIFY.match(_WRAP.sub("", part.strip(), count=1)) for part in _VSPLIT.split(command))
+    return bool(verification_parts(command))
 
 
 def tool_event(block: dict, seq: int, ts):
@@ -156,7 +173,9 @@ def tool_event(block: dict, seq: int, ts):
         if _ORCH.search(cmd):
             return Ev(seq, "orch", None, ts)
         if inp.get("run_in_background") is not True and is_verification(cmd):
-            return Ev(seq, "verify", hash(cmd), ts)
+            return Ev(seq, "verify", (hash(verification_parts(cmd)), bool(_WRITES.search(cmd))), ts)
+        if _WRITES.search(cmd):
+            return Ev(seq, "shell-write", None, ts)
     return None
 
 
@@ -167,9 +186,10 @@ def api_error_kind(raw) -> str:
 def file_stats(msgs: list, compact_seqs: list) -> dict:
     """Reads, re-reads, verifications and flags of one file, from the messages it OWNS."""
     evs = [e for m in msgs for e in m.events.values()] + [Ev(s, "compact", None, None) for s in compact_seqs]
-    out = {"reads": 0, "rereads": 0, "verifs": [], "repeated": 0, "agent": False, "orch": False, "skills": []}
+    out = {"reads": 0, "rereads": 0, "verifs": [], "repeated": 0, "repeated_max": 0, "agent": False, "orch": False, "skills": []}
     seen: set = set()
-    again: set = set()
+    again: set = set()      # checks run since the last edit or possible shell write
+    again_max: set = set()  # the same, ignoring shell writes (their text only hints at a change)
     for e in sorted(evs, key=lambda e: e.seq):
         if e.kind == "read":
             out["reads"] += 1
@@ -178,11 +198,21 @@ def file_stats(msgs: list, compact_seqs: list) -> dict:
         elif e.kind == "edit":  # any edit makes an identical verification new again
             seen = set() if e.key is None else {k for k in seen if k[0] != e.key}
             again.clear()
+            again_max.clear()
+        elif e.kind == "shell-write":
+            seen.clear()
+            again.clear()
         elif e.kind == "compact":
             seen.clear()
         elif e.kind == "verify":
-            out["repeated"] += e.key in again
-            again.add(e.key)
+            key, writes = e.key
+            if writes:
+                seen.clear()
+                again.clear()
+            out["repeated"] += key in again
+            out["repeated_max"] += key in again_max
+            again.add(key)
+            again_max.add(key)
             elapsed = (e.done - e.ts).total_seconds() if isinstance(e.done, datetime.datetime) and e.ts else None
             out["verifs"].append((elapsed if elapsed is not None and elapsed >= 0 else None,
                                   None if e.done is None else bool(e.err)))
@@ -238,7 +268,7 @@ class Usage:
         self.models = defaultdict(lambda: {**{k: {"launches": 0, "tokens": 0} for k in LAUNCH}, "compared": 0, "mismatched": 0})
         self.modality = {k: {"sessions": 0, "turns": 0, "total": 0, "opus_tokens": 0} for k in MODALITIES}
         self.subs = self.small = self.small_tokens = self.lc_turns = self.lc_tokens = self.total = 0
-        self.reads = self.rereads = self.repeated = self.failed = self.with_result = 0
+        self.reads = self.rereads = self.repeated = self.repeated_max = self.failed = self.with_result = 0
         self.elapsed: list = []
         self.verifs = 0
         self.errors = _zero(*API_ERRORS_KNOWN, "other")
@@ -255,6 +285,7 @@ class Usage:
         self.reads += stats["reads"]
         self.rereads += stats["rereads"]
         self.repeated += stats["repeated"]
+        self.repeated_max += stats["repeated_max"]
         for elapsed, err in stats["verifs"]:
             self.verifs += 1
             self.with_result += err is not None
@@ -335,9 +366,11 @@ class Usage:
                 "minutes": round(sum(timed) / 60, 1) if timed else None,
                 "median_seconds": int(statistics.median(timed)) if timed else None,
                 "with_result": self.with_result, "failed": self.failed if self.with_result else None,
-                "repeated": self.repeated,
+                "repeated": self.repeated, "repeated_max": self.repeated_max,
                 "note": "wall time includes permission waits; background runs are excluded; "
-                        "repeated is an upper bound because edits made through Bash are invisible",
+                        "repeated = the same checks in one session with no edit or possible shell write in between, "
+                        "repeated_max ignores shell writes: the real figure is most likely between them, but other "
+                        "sessions may have changed the files",
             },
             "api_errors": {"evidence": "observed", "total": sum(self.errors.values()), "by_error": dict(self.errors)},
             "skills": {"evidence": "observed", **self.skills},
@@ -408,13 +441,14 @@ def ship_events(dirpath, start: datetime.datetime, end: datetime.datetime):
                 c["next"][nxt] += 1
                 for k in set(kinds):
                     c["kinds"][k] += 1
-                if nxt == "worker" and "code" not in kinds:
+                # No kinds (a red failing test run alone) says nothing either way; a guard rejection is the worker's.
+                if nxt == "worker" and kinds and not {"code", "policy"} & set(kinds):
                     c["relaunch_no_code"] += 1
                     c["relaunch_kinds"].add(frozenset(kinds))
                 if _num(e.get("seconds")) is not None and e["seconds"] >= 0:
                     c["seconds"].append(e["seconds"])
             elif ev == "worker_failed":
-                c["worker_failed"] += 1
+                c["worker_failed"] += e.get("next") == "worker"
             elif ev == "question":
                 c["questions"][_pick(e.get("kind"), QUESTION_KINDS)] += 1
             elif ev == "answer":
@@ -606,13 +640,17 @@ def findings(report: dict) -> list:
     if 0 < v["count"] < MIN_VERIFS:
         out.append(_insufficient("verification", v["count"], MIN_VERIFS, "verification commands"))
     if v["count"] >= MIN_VERIFS:
-        if (_pct(v["repeated"], v["count"]) or 0) >= REPEAT_SHARE:
+        low, high = _pct(v["repeated"], v["count"]) or 0, _pct(v["repeated_max"], v["count"]) or 0
+        if high >= REPEAT_SHARE:
+            sure = low >= REPEAT_SHARE
             out.append(_finding(
-                "repeated-verifications", "unknown", "hypothesis",
-                "%d of %d verification commands (%s%%) repeated the same command with no visible edit in between"
-                % (v["repeated"], v["count"], _pct(v["repeated"], v["count"])),
-                "Consider whether a repeated check adds evidence; an unchanged tree gives the same answer.",
-                "edits made through Bash are invisible, so confirm on a few sessions before concluding"))
+                "repeated-verifications", "unknown", "hypothesis" if sure else "insufficient-data",
+                "between %d and %d of %d verification commands (%s%% to %s%%) repeated the same checks with no edit in "
+                "between; the range is how far shell commands may have changed files"
+                % (v["repeated"], v["repeated_max"], v["count"], low, high),
+                "Consider whether a repeated check adds evidence; an unchanged tree gives the same answer." if sure else
+                "Measure before changing anything: the two ends of the range say different things.",
+                "compare the tree state (git rev-parse, git status) before each check in a few sessions"))
         if (v["minutes"] or 0) >= SLOW_MINUTES:
             out.append(_finding(
                 "verification-time", _infra_origin(u), "hypothesis",
@@ -840,6 +878,46 @@ def save_json(path: str, report: dict) -> None:
         os.unlink(tmp)
 
 
+# ---------------------------------------------------------------- retention --
+
+_OWN_FILES = (("events", re.compile(r"[0-9a-f]{12}\.jsonl$")), ("gates", re.compile(r".+-[0-9a-f]{16}\.jsonl$")))
+
+
+def prune(days: int, events_dir: str, gate_dir: str, ledger: str, now: float, delete: bool) -> dict:
+    """REIN's own records last written more than `days` days ago: how many, deleted when `delete`.
+
+    Only files with the names REIN gives them, and ledger rows by their `ts` (a row without a
+    readable one stays). Never Claude's transcripts, gate caches, baselines or saved reports."""
+    cutoff, out = now - days * 86400, {"events": 0, "gates": 0, "ledger": 0}
+    for (what, name), folder in zip(_OWN_FILES, (events_dir, gate_dir)):
+        for path in glob.glob(os.path.join(folder, "*.jsonl")):
+            try:
+                if name.match(os.path.basename(path)) and not os.path.islink(path) and os.stat(path).st_mtime < cutoff:
+                    if delete:
+                        os.unlink(path)
+                    out[what] += 1
+            except OSError:
+                continue
+    limit = datetime.datetime.fromtimestamp(cutoff, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = list(_lines(ledger))
+    kept = [line for line in rows if not _older(line, limit)]
+    out["ledger"] = len(rows) - len(kept)
+    if delete and out["ledger"]:
+        tmp = ledger + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.writelines(kept)
+        os.replace(tmp, ledger)
+    return out
+
+
+def _older(line: str, limit: str) -> bool:
+    try:
+        ts = json.loads(line)["ts"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    return isinstance(ts, str) and bool(re.match(r"\d{4}-\d\d-\d\dT", ts)) and ts < limit
+
+
 # ---------------------------------------------------------------- rendering --
 
 
@@ -884,7 +962,8 @@ def render_usage(report: dict) -> list:
         "%d sessions ran rein-discover after a first message >= %d chars" % (
             ri["rereads"], ri["reads"], ri["discover_after_long_prompt_sessions"], ri["long_prompt_chars"]),
         "  verification (inferred): %d commands, %s min (wall time incl. permission waits, background excluded), "
-        "failed %s, repeated %d (upper bound)" % (v["count"], _v(v["minutes"]), _v(v["failed"]), v["repeated"]),
+        "failed %s, repeated between %d and %d" % (
+            v["count"], _v(v["minutes"]), _v(v["failed"]), v["repeated"], v["repeated_max"]),
         "  api errors (observed): %d %s" % (u["api_errors"]["total"], {k: n for k, n in u["api_errors"]["by_error"].items() if n}),
         "  skills (observed): rein-discover %d, rein-plan %d" % (u["skills"]["rein-discover"], u["skills"]["rein-plan"])]
     s, g = _have(u.get("ship")), _have(u.get("gate"))
