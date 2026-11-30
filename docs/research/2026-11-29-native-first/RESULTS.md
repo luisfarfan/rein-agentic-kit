@@ -1,0 +1,90 @@
+# Native first, model aware: evidence (2026-11-29)
+
+Aggregates only. They come from one machine's Claude Code transcripts over 30 days, read
+with `rein token-report --sessions --days 30`. **These are tokens processed**, mostly
+cache re-reads. They are not new tokens, billing or subscription quota. Codex and other
+providers are not included, and a transcript does not say which account paid. Categories
+are heuristics, and 8 files could not be read (2,972 were).
+
+## The counter was wrong
+
+Claude Code writes one record per content block and repeats the message's `usage` in each.
+`token-report` added up every record. In the main transcripts of the window, that gave
+75.1B tokens instead of 35.5B (2.1x) and 221,763 turns instead of 107,175. That check
+counted each id once per file, in whole transcripts modified in the window, so its total
+is not comparable with the table below.
+[The October 28 study](../2026-10-28-post-sdd/INFORME.md) added up records the same way.
+Its absolute tokens and turns are overstated and its shares are unverified, so none of
+them is a baseline for this one. Each message id now counts once, across files too, and
+rows recorded with the old method are shown as not comparable.
+
+## Where the tokens go now (45.3B, 172,306 turns)
+
+| Category | Tokens | Share |
+| --- | ---: | ---: |
+| Native subagents | 17.56B | 38.7% |
+| Interactive sessions | 16.91B | 37.3% |
+| Sessions that used Plan or Discover (all their work, not only planning) | 7.84B | 17.3% |
+| REIN implementation workers | 2.71B | 6.0% |
+| REIN auditors | 0.32B | 0.7% |
+
+- Cache reads are 98.1% of the total. Opus processed 87.8%.
+- **Subagents running on Opus are the largest single item: 15.83B, 34.9% of everything,
+  and 90% of all subagent turns.** The transcripts do not say how much of that was a
+  deliberate choice and how much was inherited.
+- All of REIN's Claude implementation workers ran on Sonnet.
+- The median peak context was 679k in Plan/Discover sessions and 171k in subagents. The
+  window had 136 compactions.
+- Turns that followed a background notification took 30.7% of main-session tokens (21.5%
+  of turns). They include the real work done after it, so this is **not** all waste.
+- Turns that only waited or polled were at least 0.7% of main-session tokens. The
+  classifier is strict, so this is a lower bound. `rein watch`-only turns were 25, or
+  0.03%. The 60-second loop was a design defect, but **not** a large cost in this window.
+
+Implementation, planning, supervision and retries inside interactive sessions and
+subagents cannot be separated reliably, so no share is given for them.
+
+## What changed and how it was checked
+
+| Scenario | Evidence |
+| --- | --- |
+| Researched prompt, small change, sequential or parallel work, several repositories | Instructions only (`ENTRY.md`, `rein-plan`); tests check the size and shared copy of the entry block, not its effect on a model |
+| Infrastructure failure, hung check, gate left by an earlier version | Before: `retry` started another implementer. Now it runs only the check again (`tests/test_model_policy.py`, `tests/test_ship_async_gates.py`) |
+| Lost question after a restart | Asked again from the saved state, with no new worker (`tests/test_model_policy.py`) |
+| Repeated code failures | Opt-in escalation after two, only with measured capacity |
+| Orca launches another model | Stopped, and its work or verdict is never taken (end-to-end tests with a fake Orca) |
+| Long wait | Before: up to one model turn per 60-second window, so up to 45 in a 45-minute wait. Now an untimed watch needs none while it waits, and a detached run needs none at all. This is how the commands work, not a measured saving |
+| Host with no wake promise | The run stays detached and its questions stay pending (instructions; no live test) |
+| Certification by the consumer | Already supported by `gate.integrationReady`: the repository gate becomes the task tier, and without a valid handoff the full gate runs here |
+
+One real Native + Delegation case is this change itself. An advanced main session directed
+it and wrote the core, a Sonnet subagent wrote the token report, and an independent
+advanced reviewer found 5 blocking defects in the core that its author's tests had missed.
+That is one case with no control.
+
+## Limits
+
+- **No paired live runs compared Native, Native + Delegation and Ship.** Nothing here
+  supports a percentage saving, a speedup or a quality claim.
+- Earlier small native-versus-REIN comparisons are in the
+  [follow-up](../2026-11-01-followup/RESULTS.md) and the
+  [October study](../2026-10-28-post-sdd/CIERRE-PROVISIONAL-FASE2.md).
+- A worker's own checks and the driver's can still overlap: the worker's claim is not
+  trusted evidence. They are reused only through the gate cache or the execution runner.
+- Orca observes each Claude account, but `account select` applies to the whole host.
+  REIN never switches accounts.
+- An escalation can be caused by a suite that is flaky in two different ways.
+
+## Adopting it in a consumer (a separate, coordinated step)
+
+1. Update the REIN revision. Runs that are already open keep working.
+2. Replace the adopted `ENTRY.md` block in the project's `AGENTS.md`, and remove any
+   instruction to renew `rein watch --timeout 60`.
+3. If plans span repositories, name the plan repository in those instructions. `rein-plan`
+   no longer assumes one.
+4. Optional: set `ship.models`. Make sure `flow.config.json` is valid JSON and `ship` is
+   an object, because launches now refuse anything else.
+5. Automation that answers gates must accept `task_gate` (`retry`, `fix`, `skip`).
+   `retry` no longer starts a worker.
+6. Runners can read `REIN_EXEC_*`. `PROXIMA_EXEC_*` is still set with the same values.
+7. Mark a new token baseline, because the old one cannot be compared.

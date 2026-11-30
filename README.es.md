@@ -287,7 +287,9 @@ Conviene tener presentes estos límites:
   despachos cuando llegan datos válidos, pero no garantiza que la fuente se
   actualice ni que quede capacidad para terminar toda una tarea.
 
-La medición de consumo sigue disponible mediante `token-report`, `ledger` y
+Para ver en qué se usan los tokens, ejecuta `rein token-report --sessions --days 30`.
+La [última medición](docs/research/2026-11-29-native-first/RESULTS.md) también corrige un
+conteo duplicado. El historial sigue disponible mediante `token-report`, `ledger` y
 `baseline`. El informe de tokens lee transcripciones de Claude Code; no es una
 contabilidad completa de todas las sesiones de Codex. Los estudios históricos
 están enlazados en la documentación de investigación.

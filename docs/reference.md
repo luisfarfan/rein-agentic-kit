@@ -210,6 +210,7 @@ rein review      # record / check a verdict bound to a code state (record|check)
                  # a BLOCKING that is not confirmed (file:line, expected, observed,
                  # evidence, breaks): a suspicion is IMPORTANT; a red gate is no finding
 rein token-report # what a run really cost, per agent and per model
+rein token-report --sessions [--days N] [--json]  # read-only totals over local Claude transcripts
 rein ledger      # history across projects, with deltas vs a marked baseline (--json: {"runs": [...]},
                  # {"runs": []} when there is none yet; without --json an empty ledger is a text line, exit 0)
 rein baseline    # mark the run everything is compared against (mark|show|clear)
