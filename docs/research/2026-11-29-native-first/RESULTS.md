@@ -4,7 +4,7 @@ Aggregates only. They come from one machine's Claude Code transcripts over 30 da
 with `rein token-report --sessions --days 30`. **These are tokens processed**, mostly
 cache re-reads. They are not new tokens, billing or subscription quota. Codex and other
 providers are not included, and a transcript does not say which account paid. Categories
-are heuristics, and 8 files could not be read (2,972 were).
+are heuristics, and 8 files could not be read (2,963 were).
 
 ## The counter was wrong
 
@@ -18,27 +18,27 @@ Its absolute tokens and turns are overstated and its shares are unverified, so n
 them is a baseline for this one. Each message id now counts once, across files too, and
 rows recorded with the old method are shown as not comparable.
 
-## Where the tokens go now (45.3B, 172,306 turns)
+## Where the tokens go now (45.3B, 172,128 turns)
 
 | Category | Tokens | Share |
 | --- | ---: | ---: |
 | Native subagents | 17.56B | 38.7% |
-| Interactive sessions | 16.91B | 37.3% |
+| Interactive sessions | 16.92B | 37.3% |
 | Sessions that used Plan or Discover (all their work, not only planning) | 7.84B | 17.3% |
-| REIN implementation workers | 2.71B | 6.0% |
+| REIN implementation workers | 2.69B | 5.9% |
 | REIN auditors | 0.32B | 0.7% |
 
-- Cache reads are 98.1% of the total. Opus processed 87.8%.
+- Cache reads are 98.1% of the total. Opus processed 87.9%.
 - **Subagents running on Opus are the second-largest item: 15.83B, 34.9% of everything and
   90% of all subagent turns.** Interactive sessions on Opus are slightly larger (15.92B). The transcripts do not say how much of that was a
   deliberate choice and how much was inherited.
 - All of REIN's Claude implementation workers ran on Sonnet.
 - The median peak context was 679k in Plan/Discover sessions and 171k in subagents. The
-  window had 136 compactions.
-- Turns that followed a background notification took 30.7% of main-session tokens (21.5%
+  window had 137 compactions.
+- Turns that followed a background notification took 30.8% of main-session tokens (21.5%
   of turns). They include the real work done after it, so this is **not** all waste.
 - Turns that only waited or polled were about 0.68% of main-session tokens. The
-  classifier is strict, so some waits are missed. `rein watch`-only turns were 25, or
+  classifier is strict, so some waits are missed. `rein watch`-only turns were 24, or
   0.03%. The 60-second loop was a design defect, but **not** a large cost in this window.
 
 Implementation, planning, supervision and retries inside interactive sessions and
