@@ -239,7 +239,7 @@ def _scan(path: str, *, window_start: datetime.datetime | None = None,
                 continue
             try:
                 rec = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(rec, dict):
                 continue
@@ -1249,9 +1249,9 @@ def _since(raw: str) -> datetime.datetime:
     text = raw.strip()
     try:
         dt = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
-    except ValueError:
+        return (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError):
         raise argparse.ArgumentTypeError(f"must be an ISO date or datetime, got {raw!r}")
-    return (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).astimezone(datetime.timezone.utc)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1282,7 +1282,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --sessions: Markdown skeleton of an experiment for the finding ID")
     p.add_argument("--findings-only", action="store_true", help="with --sessions: print only the findings")
     p.add_argument("--prune", type=_positive_int, default=None, metavar="DAYS",
-                   help="count REIN's own records (Ship events, gate logs, ledger rows) older than DAYS; "
+                   help="count REIN's own records (Ship events, gate logs) older than DAYS; "
                         "with --yes, delete them")
     p.add_argument("--yes", action="store_true", help="with --prune: delete")
     p.add_argument("--json", action="store_true", dest="as_json", help="machine-readable output")
@@ -1321,10 +1321,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.prune is not None:
         if args.sessions or args.target or args.record or args.prune > MAX_DAYS:
             parser.error("--prune takes a number of days up to %d, and only --yes" % MAX_DAYS)
-        found = _ur.prune(args.prune, args.events_dir, args.gate_log_dir, args.ledger,
-                          datetime.datetime.now().timestamp(), args.yes)
-        print("%s: %d Ship event file(s), %d gate log(s), %d ledger row(s) older than %d days%s" % (
-            "deleted" if args.yes else "would delete", found["events"], found["gates"], found["ledger"],
+        found = _ur.prune(args.prune, args.events_dir, args.gate_log_dir, datetime.datetime.now().timestamp(), args.yes)
+        print("%s: %d Ship event file(s) and %d gate log(s) older than %d days%s" % (
+            "deleted" if args.yes else "would delete", found["events"], found["gates"],
             args.prune, "" if args.yes else "; add --yes to delete them"))
         return 0
     if args.sessions:
@@ -1332,6 +1331,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--sessions is a read-only aggregate: it takes no target and records nothing")
         if args.since is not None and args.days is not None:
             parser.error("--since and --days exclude each other")
+        if args.compare and (args.case is not None or args.findings_only):
+            parser.error("--compare goes with the full report, not --case or --findings-only")
         if args.case is not None and args.findings_only:
             parser.error("--case and --findings-only exclude each other")
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -1348,8 +1349,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.compare:
             try:
                 with open(args.compare, encoding="utf-8") as fh:
-                    comparison = _ur.compare(json.load(fh), report)
-            except (OSError, ValueError) as exc:
+                    saved = json.load(fh)
+            except OSError as exc:
+                print(f"--compare: {exc.strerror or 'cannot read'}", file=sys.stderr)
+                return 1
+            except (ValueError, RecursionError):
+                print("--compare: not a JSON report", file=sys.stderr)
+                return 1
+            try:
+                comparison = _ur.compare(saved, report)
+            except ValueError as exc:  # fixed messages: nothing from the file
                 print(f"--compare: {exc}", file=sys.stderr)
                 return 1
         if args.save:

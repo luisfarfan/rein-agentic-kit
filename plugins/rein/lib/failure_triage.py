@@ -55,32 +55,43 @@ _INFRA = re.compile(r"rejected SSL upgrade|ConnectionRefusedError|Connection ref
                     r"Cannot connect to the Docker daemon|address already in use|"
                     r"\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENOSPC|EMFILE|EADDRINUSE)\b|"
                     r"name resolution|Could not resolve host|TLS handshake timeout|i/o timeout|"
-                    r"No space left on device|Too many open files|Read-only file system")
+                    r"No space left on device|Too many open files|Read-only file system|no such host|"
+                    r"nodename nor servname|Can't reach database server|DockerException|docker daemon|"
+                    r"certificate verify failed|SSLCertVerificationError|NoCredentialsError|"
+                    r"Unable to locate credentials|fetch failed|HTTP\w*Error:? 50[234]")
 # The check did not finish judging: out of memory (the host's or the code's fault, nobody can say).
 _STARVED = re.compile(r"heap out of memory|Cannot allocate memory|\bENOMEM\b|\bMemoryError\b")
 _KILLED = (127, 134, 137, 139, 143)  # the tool is missing, or a signal ended it (negative codes too)
 INFRA_LINES = 3
 # A pytest summary line: `FAILED tests/x.py::test_y - AssertionError` or `ERROR tests/x.py`.
-_FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
-# The same in other runners, for telling whether two failures are about the same test.
-_NAMED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)|^(?:FAIL|ERROR): (\S+ \(\S+\))|^\s*--- FAIL: (\S+)|"
-                         r"^\s*(?:FAIL|[\u00d7\u2717\u2715\u25cf])\s+(\S.*?)(?:\s+\(?[\d.]+ ?m?s\)?)?$", re.M)
-# Exceptions a broken setup raises as easily as broken code: they prove neither.
-_AMBIGUOUS = ("ModuleNotFoundError|ImportError|PermissionError|OSError|MemoryError|OperationalError|"
-              r"CalledProcessError|\w*(?:Connect|Timeout|Network|Socket)\w*(?:Error|Exception)")
-# Positive evidence that the code is wrong: an unmet expectation, an exception, a compiler diagnostic.
-_DEFECT = re.compile(r"\b(?!(?:%s)\b)[A-Z]\w*(?:Error|Exception)\b|^(?:E\s+)?assert\b|\bExpected\b|\bReceived\b|"
-                     r"\bexpected\b.*\b(?:to|but|got|received)\b|\bgot\b.*\bwant\b|\bpanicked at\b|"
-                     r"\berror TS\d+|\berror\[E\d+\]" % _AMBIGUOUS, re.M)
+_FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) ((?!\()\S+)", re.M)  # never unittest's `FAILED (failures=1)`
+# One failing test as its runner names it: never a count, a package or a whole file, which two
+# different failures share. Matches stay on one line.
+_NAMED_TEST = re.compile(r"^(?:FAILED|ERROR)[ \t]+(\S+::\S+)|^(?:FAIL|ERROR):[ \t]+(\S+[ \t]+\([^)\s]+\))|"
+                         r"^[ \t]*--- FAIL:[ \t]+(\S+)|"
+                         r"^[ \t]*(?:FAIL|[\u00d7\u2717\u2715\u25cf])[ \t]+(\S.*(?: > | \u203a )\S.*?)"
+                         r"(?:[ \t]+\(?[\d.]+ ?m?s\)?)?[ \t]*$", re.M)
+# Positive evidence that the code is wrong, and nothing else is: an unmet expectation as a runner
+# prints it, or an exception only a mistake in code raises. Any other exception may be the setup's.
+_DEFECT = re.compile(
+    r"\b(?:AssertionError|TypeError|AttributeError|NameError|UnboundLocalError|IndexError|ZeroDivisionError|"
+    r"SyntaxError|IndentationError|ReferenceError|RangeError|NullPointerException|ClassCastException|"
+    r"ComparisonFailure)\b|^(?:E\s+)?assert\b|^\s*[-+]?\s*(?:Expected|Received)\b[^:\n]{0,60}:|"
+    r"^\s*[-+] (?:Expected|Received)\s*$|\bgot\b.*\bwant\b|\bwant\b.*\bgot\b|\bexpected:? ?<.*but was|"
+    r"\bassertion\b.{0,200}\bfailed\b", re.M)
 # What else is left of an infrastructure failure once its own lines are set aside.
 _ERROR = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b|^E\s+assert\b", re.M)
-STATIC = ("lint", "typecheck", "build")  # a diagnostic at a file's line proves these red
-_LOCATED = re.compile(
-    r"^(?!\s*at\s|\s*File \"|.*\b[Ww]arn).*\.(?:py|[cm]?[jt]sx?|vue|svelte|go|rs|java|kts?|rb|php|cc?|cpp|h|hpp|cs|"
-    r"swift|scala|html?|s?css|json|ya?ml|toml|sql|sh)(?::\d+|\(\d+,\d+\))|^\s+\d+:\d+\s+error\b", re.M)
-# A dependency nobody installed, or an import of a module nobody wrote: the line cannot say which.
-_MISSING = re.compile(r"Cannot find (?:module|package) ['\"][^./]|Cannot find implementation|ERR_MODULE_NOT_FOUND|"
-                      r"ModuleNotFoundError")
+STATIC = ("lint", "typecheck", "build")  # only a diagnostic about a source line proves these red
+_EXT = (r"\.(?:py|[cm]?[jt]sx?|vue|svelte|go|rs|java|kts?|rb|php|cc?|cpp|h|hpp|cs|swift|scala|html?|s?css|json|"
+        r"ya?ml|toml|sql|sh)")
+# `file:line[:col]: message`, `file(line,col): message`, rustc's and ruff's `--> file:line:col`, an
+# eslint item. A location with no message is a stack frame or a runtime's crash header.
+_DIAGNOSTIC = re.compile(r"^\s*\S+%s(?::\d+(?::\d+)?:?\s+(?:-\s+)?\S|:\d+(?::\d+)?:\S|\(\d+,\d+\):\s*\S)|"
+                         r"^\s*-->\s+\S+%s:\d+:\d+|^\s+\d+:\d+\s+error\b" % (_EXT, _EXT))
+# Located, but about fetching or installing a dependency, someone else's code, or a warning: no proof.
+_NO_PROOF = re.compile(r"node_modules|\b[Ww]arn|dial tcp|no such host|proxyconnect|Get \"https?:|i/o timeout|"
+                       r"TLS handshake|Cannot find (?:module|package) ['\"][^./]|Cannot find implementation|"
+                       r"no required module provides|ERR_MODULE_NOT_FOUND|ModuleNotFoundError")
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
 
 
@@ -108,9 +119,18 @@ def red_slots(text: str) -> set:
     return set(_RED_SLOT.findall(clean(text)))
 
 
-def failing_names(text: str) -> list:
-    """The failing tests any known runner names, sorted: to compare two failures, never to run them."""
-    return sorted({next(g for g in m if g) for m in _NAMED_TEST.findall(clean(text))})
+def failing_names(text: str) -> set:
+    """The failing tests any known runner names: to compare two failures, never to run them."""
+    names = {next(g for g in m if g) for m in _NAMED_TEST.findall(clean(text))}
+    return {n for n in names if not any(o.startswith(n + "/") for o in names)}  # Go names a subtest's parents too
+
+
+def defect_ids(slot: str, error_lines, output_head=()) -> list:
+    """What one check that proved the code red is recognised by next time: the tests it names, and
+    its own failure. Never read from another check's output."""
+    errors, head = ("\n".join(str(x) for x in lines or ()) for lines in (error_lines, output_head))
+    body = errors if errors.strip() else head
+    return sorted("%s %s" % (slot, name) for name in failing_names(body)) + ["%s =%s" % (slot, signature(body))]
 
 
 def infra_lines(text: str) -> list:
@@ -135,18 +155,22 @@ def check_kind(slot: str, outcome: str, error_lines, output_head=(), infra_seen=
     errors, head, seen = (clean("\n".join(str(x) for x in lines or ()))
                           for lines in (error_lines, output_head, infra_seen))
     body = errors if errors.strip() else head
-    killed = isinstance(exit_code, int) and (exit_code < 0 or exit_code in _KILLED)
-    if killed or _STARVED.search(body) or not body.strip():
+    if not body.strip() or isinstance(exit_code, int) and (exit_code < 0 or exit_code in _KILLED):
         return "unclear"
-    if not _INFRA.search(body):
-        proof = "\n".join(line for line in body.splitlines() if not _MISSING.search(line))
-        if slot in STATIC and _LOCATED.search(proof):
+    lines = body.splitlines()
+    proof = [x for x in lines if slot in STATIC and _DIAGNOSTIC.search(x) and not _NO_PROOF.search(x)]
+    # A diagnostic may quote anything ('"ECONNREFUSED"'): only the other lines show the environment.
+    others = [x for x in lines if x not in proof]
+    if any(_STARVED.search(x) for x in others):
+        return "unclear"
+    if not any(_INFRA.search(x) for x in others):
+        if proof:
             return "code"  # no connection or disk failure elsewhere makes a compiler name a wrong line
         if _INFRA.search(head) or seen.strip():
             return "unclear"
-        return "code" if _DEFECT.search(proof) else "unproven"
-    rest = "\n".join(line for line in body.splitlines() if not _INFRA.search(line))
-    return "unclear" if _ERROR.search(rest) or _DEFECT.search(rest) else "infra"
+        return "code" if slot not in STATIC and _DEFECT.search(body) else "unproven"
+    rest = "\n".join(x for x in others if not _INFRA.search(x))
+    return "unclear" if proof or _ERROR.search(rest) or _DEFECT.search(rest) else "infra"
 
 
 NO_VERDICT = ("infra", "unclear", "blocked", "unreadable")

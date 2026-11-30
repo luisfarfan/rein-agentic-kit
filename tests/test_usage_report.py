@@ -726,11 +726,13 @@ class TestFindings(unittest.TestCase):
         def origin(kinds):
             f = next(f for f in ur.findings(build(ur.RELAUNCHES, kinds)) if f["id"].startswith("workers-relaunched"))
             return f["origin"], f["certainty"]
-        self.assertEqual(origin(["infra", "timeout"]), ("environment", "demonstrated"))
-        self.assertEqual(origin(["unreadable"]), ("rein", "demonstrated"))
-        self.assertEqual(origin(["unclear"])[0], "unknown")
-        self.assertEqual(origin([])[0], "unknown")
-        self.assertEqual(origin(["infra", "unreadable"])[0], "unknown")
+        for kinds in (["infra", "timeout"], ["unreadable"], []):  # a kind is no cause: a hang may be the code's
+            self.assertEqual(origin(kinds), ("unknown", "demonstrated"))
+        f = next(f for f in ur.findings(self.ship(launches__implement=9, workers_relaunched_without_code__after_check=1,
+                                                  workers_relaunched_without_code__worker_failed=9))
+                 if f["id"].startswith("workers-relaunched"))
+        self.assertIn("after 1 checks", f["evidence"])
+        self.assertIn("9 worker failures", f["evidence"])
         few = self.ship(launches__implement=ur.MIN_LAUNCHES - 1, workers_relaunched_without_code__worker_failed=9)
         self.assertEqual(ids(few), {"insufficient-data-ship-launches"})
 
@@ -740,7 +742,7 @@ class TestFindings(unittest.TestCase):
         self.edge(lambda n: self.ship(launches__identity__substituted=n), "agent-identity-substituted",
                   ur.SUBSTITUTED - 1, ur.SUBSTITUTED)
         f = next(f for f in ur.findings(self.ship(launches__identity__substituted=1)) if f["id"] == "agent-identity-substituted")
-        self.assertEqual((f["certainty"], f["origin"]), ("demonstrated", "provider"))
+        self.assertEqual((f["certainty"], f["origin"]), ("demonstrated", "unknown"))
         self.edge(lambda n: self.ship(launches__identity__unverified=n), "agent-identity-unverified-or-refused",
                   ur.UNVERIFIED - 1, ur.UNVERIFIED)
         self.assertIn("agent-identity-unverified-or-refused", ids(self.ship(launches__identity__refused=ur.UNVERIFIED)))
@@ -755,12 +757,12 @@ class TestFindings(unittest.TestCase):
                      "run_minutes": 1.0, "queue_minutes": 0.0}}}
         return r
 
-    def test_failing_gate_slots_origin_follows_the_kinds(self):
+    def test_failing_gate_slots_say_nothing_about_the_cause(self):
         self.edge(self.gate, "gate-slots-failing", int(ur.MIN_GATE_SLOTS * ur.GATE_BAD_SHARE / 100) - 1,
                   int(ur.MIN_GATE_SLOTS * ur.GATE_BAD_SHARE / 100))
         origin = lambda r: next(f for f in ur.findings(r) if f["id"] == "gate-slots-failing")["origin"]  # noqa: E731
         self.assertEqual(origin(self.gate(5)), "unknown")
-        self.assertEqual(origin(self.gate(5, infra=3, code=1)), "environment")
+        self.assertEqual(origin(self.gate(5, infra=3, code=1)), "unknown", "Ship's checks are not this host's")
         self.assertEqual(origin(self.gate(5, infra=1, code=3)), "unknown")
         self.assertEqual(ids(self.gate(5, runs=ur.MIN_GATE_SLOTS - 1)), {"insufficient-data-gate"})
 
@@ -1083,15 +1085,44 @@ class TestPrune(unittest.TestCase):
                 spit(path, "{}\n")
                 if path != keep[0]:
                     os.utime(path, (old, old))
-            rows = ['{"ts": "2001-01-01T00:00:00Z"}\n', '{"ts": "2999-01-01T00:00:00Z"}\n', "broken\n", '{"ts": 3}\n']
-            spit(ledger, "".join(rows))
-            want = {"events": 1, "gates": 1, "ledger": 1}
-            self.assertEqual(ur.prune(30, events, gates, ledger, now, False), want)
+            spit(ledger, "row\n")
+            victim = os.path.join(root, "victim")
+            spit(victim, "PRECIOUS")
+            os.utime(victim, (old, old))
+            os.symlink(victim, os.path.join(events, "c" * 12 + ".jsonl"))
+            want = {"events": 1, "gates": 1}
+            self.assertEqual(ur.prune(30, events, gates, now, False), want)
             self.assertTrue(all(map(os.path.exists, keep + gone)))
-            self.assertEqual(ur.prune(30, events, gates, ledger, now, True), want)
+            self.assertEqual(ur.prune(30, events, gates, now, True), want)
             self.assertEqual([os.path.exists(p) for p in keep + gone], [True] * 3 + [False] * 2)
-            self.assertEqual(slurp(ledger), "".join(rows[1:]))
-            self.assertEqual(ur.prune(30, events, gates, ledger + "x", now, True), {"events": 0, "gates": 0, "ledger": 0})
+            self.assertEqual((slurp(ledger), slurp(victim)), ("row\n", "PRECIOUS"))
+
+
+class TestHostileFiles(CliCase):
+    def test_compare_prints_only_numbers_and_never_crashes(self):
+        now = blank(100)
+        now.update(mode="sessions", counting="c", report_schema=1, window={}, categories={})
+
+        def saved(**kw):
+            return json.loads(json.dumps(dict(now, **kw)))
+        leak = saved()
+        leak["usage"]["long_context"]["share_pct"] = "SECRETX"
+        leak["usage"]["ship"] = {"workers_relaunched_without_code": {"per_implement_launch": "SECRETX"}}
+        out = ur.compare(leak, now)
+        self.assertNotIn("SECRETX", json.dumps(out) + ur.render_compare(out))
+        for bad in (saved(counting="SECRETX"), saved(report_schema="SECRETX"),
+                    saved(compactions="SECRETX", window={"days": 1}), saved(usage=["SECRETX"]), saved(window="SECRETX"), saved(categories=["SECRETX"]), [], "SECRETX"):
+            with self.assertRaises(ValueError) as caught:
+                ur.compare(bad, now)
+            self.assertNotIn("SECRETX", str(caught.exception))
+
+    def test_one_bad_line_never_stops_the_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            spit(os.path.join(root, "a.jsonl"), '{"v": 1, "event": "start", "at": %s}\n%s\n' % ("9" * 400, "[" * 100000))
+            end = datetime.datetime.now(datetime.timezone.utc)
+            found = ur.ship_events(root, end - datetime.timedelta(days=1), end)
+            self.assertEqual((found["runs"], found["ignored_lines"]), (0, 2))
+            ur.gate_logs(root, end - datetime.timedelta(days=1), end)
 
 
 class TestPrivacy(CliCase):

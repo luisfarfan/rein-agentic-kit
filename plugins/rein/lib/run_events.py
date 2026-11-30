@@ -13,12 +13,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 
 import failure_triage as _triage
 import quota as _quota
 
 VERSION = 1
 MODES = 0o600
+VERDICTS = ("APPROVED", "CHANGES_REQUESTED", "NO_VERDICT")  # the episode file may hold anything
+_CLAUDE = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-(?:\d{1,2}|20\d{6}))*")
 
 
 def events_dir() -> str:
@@ -84,12 +87,20 @@ def finished(done: int, tasks: int, audit: str, delivery: str, usage) -> dict:
 
 
 def _public(name: str) -> str:
-    """`agent/model` when both are plain names; a deployment name or ARN may hold an account id."""
+    """`agent/model` when REIN knows both; any other name ("other") may hold a customer or an account."""
     agent, _, model = name.partition("/")
-    if agent and agent not in _quota.DEFAULT_MODELS:
-        return "other/other" if model else "other/"
-    plain = model.replace("-", "").replace(".", "").isalnum() and len(model) <= 40
-    return "%s/%s" % (agent, model if not model or plain else "other") if agent else ""
+    if not agent:
+        return ""
+    if agent not in _quota.DEFAULT_MODELS:
+        agent, model = "other", model and "other"
+    elif model and model != _quota.DEFAULT_MODELS[agent] and not (agent == "claude" and _CLAUDE.fullmatch(model)):
+        model = "other"
+    return "%s/%s" % (agent, model)
+
+
+def _audit(round_: int, verdict, blocking, basis: str) -> dict:
+    return {"event": "audit", "round": round_, "verdict": verdict if verdict in VERDICTS else "other",
+            "blocking": blocking if isinstance(blocking, int) else 0, "basis": basis}
 
 
 def _outcome(event) -> str:
@@ -119,9 +130,13 @@ def of(old, event, new, now: float) -> list:
         before, after = old.tasks.get(event.task_id), new.tasks.get(event.task_id)
         if before is None or before.status != "gating" or before == after:
             return []
+        if event.admission_waiting and before.admission_wait:
+            return []  # still the same wait
         return [_check(event, "task", event.task_id, _task_next(after))]
     if name == "RepoGateVerdict":
         if old.repo_gates.get(event.repo) != "running" or old == new and event.exit_code:
+            return []
+        if event.admission_waiting and old.repo_waits.get(event.repo):
             return []
         then = {"passed": "none", "running": "rerun", "waiting": "wait", "failed": "worker"}
         return [_check(event, "repo", event.repo, then.get(new.repo_gates.get(event.repo), "ask"))]
@@ -130,11 +145,15 @@ def of(old, event, new, now: float) -> list:
             if before.dispatch_id == event.dispatch_id and before != new.tasks[tid]:
                 return [{"event": "worker_failed", "task": tid, "next": _task_next(new.tasks[tid])}]
     if name == "AuditVerdict" and old.phase == "auditing":
-        return [{"event": "audit", "round": old.audit_rounds + 1, "verdict": event.verdict,
-                 "blocking": event.blocking, "basis": old.audit_basis}]
+        if event.guard:
+            return []  # held: it counts once the owner accepts it
+        return [_audit(old.audit_rounds + 1, event.verdict, event.blocking, old.audit_basis)]
     if name == "GateResolved" and event.gate_id in old.gates and event.gate_id not in new.gates:
         gate = old.gates[event.gate_id]
         asked = gate.get("opened_at")
-        return [] if gate.get("auto") else [{
-            "event": "answer", "kind": gate.get("kind"), "waited": round(now - asked, 1) if asked else None}]
+        held = old.pending_verdict if gate.get("kind") == "audit_guard" and event.resolution == "accept" \
+            and old.phase == "auditing" else {}
+        return ([] if gate.get("auto") else [{
+            "event": "answer", "kind": gate.get("kind"), "waited": round(now - asked, 1) if asked else None}]) + (
+            [_audit(old.audit_rounds + 1, held.get("verdict"), held.get("blocking"), old.audit_basis)] if held else [])
     return []

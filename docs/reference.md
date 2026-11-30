@@ -904,8 +904,9 @@ from REIN's own vocabulary and hashed ids, never projects, paths, prompts, outpu
 Only significant changes are recorded, never a poll. `REIN_EVENTS=0` turns them off, and
 `REIN_EVENTS_DIR` moves them. The `--save` file and `--json` hold anonymous totals, so they're also the
 export to share. The ledger and gate logs do name local projects and paths, so don't share those. Nothing
-expires by itself: `--prune DAYS` counts the events, gate logs and ledger rows that old, and `--yes`
-deletes them. It never touches transcripts, gate caches, baselines or saved reports.
+expires by itself: `--prune DAYS` counts the events and gate logs that old, and `--yes`
+deletes them. It never touches the ledger (`rein baseline` compares with its rows; delete the file yourself
+to clear it), transcripts, gate caches, baselines or saved reports.
 
 **On the word "savings":** this measures *consumption*. A saving needs a baseline. Mark one with
 `rein baseline mark` and every later run in that project gets a signed delta.

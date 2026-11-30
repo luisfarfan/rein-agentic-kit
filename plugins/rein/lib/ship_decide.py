@@ -214,6 +214,8 @@ class GateVerdict:
     # failure_triage.check_kind of every red check, from the structured results (never parsed back
     # out of `reason`), plus "policy" when the guard rejected the change. None = no structured result.
     checks: list | None = None
+    # failure_triage.defect_ids of the checks that proved the code red, and of no other.
+    defects: list = field(default_factory=list)
     seconds: float | None = None  # how long the job took (run_events.py)
 
 
@@ -515,7 +517,7 @@ def _escalated(state: ShipState, task: TaskState, limits: dict, cfg: ShipConfig)
 
     Opt-in, and only with measured capacity; the retry keeps the worktree and the last failure, so
     the stronger model continues the work."""
-    if task.code_reds < ESCALATE_AFTER:
+    if task.code_reds < ESCALATE_AFTER or not task.failing:  # an earlier REIN counted unrelated reds
         return None
     return next((m for m in _stronger(state, task, cfg)
                  if quota.availability(limits, m[0], cfg.brake_percent) == "available"), None)
@@ -1111,7 +1113,8 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         if task.needs_stronger and not stronger:
             _ask_repeated(state, task, actions, "No model of ship.models.escalate has measured capacity. ")
             continue
-        task.needs_stronger, task.escalated, task.rechecked = False, bool(stronger), False
+        # needs_stronger stays until this attempt is judged: a start that never happens keeps the brake.
+        task.escalated, task.rechecked = bool(stronger), False
         agent, model = stronger or chosen
         free = cfg.override is not None or state.forced_implementer  # the owner's own choice
         allowed = [list(m) for m in cfg.models.get("escalate" if stronger else "implement") or () if not free]
@@ -1131,20 +1134,27 @@ def _ask_repeated(state: ShipState, task: TaskState, actions: list, why: str = "
           ["retry", "skip"], "retry_exhausted")
 
 
-def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, actions: list, checks=None) -> None:
+def _forget_defect(task: TaskState) -> None:
+    task.code_reds, task.failing, task.needs_stronger = 0, [], False
+
+
+def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, actions: list, checks=None,
+         defects=()) -> None:
     task.last_failure = triage.clean(reason)[:GATE_FAILURE_CAP]
     sig = triage.signature(reason)
     repeated = bool(sig) and sig == task.failure_sig
     task.failure_sig = sig
-    if triage.is_code(checks):
-        names = triage.failing_names(reason)
+    task.needs_stronger = False
+    if triage.is_code(checks) and defects:
         # Two different failures may be one flaky suite: only the same defect twice says a repair failed.
-        same = repeated or bool(set(names) & set(task.failing))
-        task.code_reds, task.failing = task.code_reds + 1 if same else 1, names
+        same = bool(set(defects) & set(task.failing))
+        task.code_reds, task.failing = task.code_reds + 1 if same else 1, list(defects)
+    else:
+        _forget_defect(task)  # the latest red proves no defect: nothing to escalate on
     if repeated:
         # A fresh worker met exactly what the last one met: the same model would very likely meet it
         # too. Only a stronger one, when the owner authorized it, is worth one of the retries left.
-        task.needs_stronger = (triage.is_code(checks) and task.code_reds >= ESCALATE_AFTER and not task.escalated
+        task.needs_stronger = (task.code_reds >= ESCALATE_AFTER and not task.escalated
                                and task.attempts < cfg.max_retries and bool(_stronger(state, task, cfg)))
         if not task.needs_stronger:
             _ask_repeated(state, task, actions)
@@ -1246,6 +1256,7 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         _release_held(task, actions)
         task.status = "gated"
         task.last_failure = "unresolved activity outside the worktree"
+        _forget_defect(task)  # its checks passed
         _open(state, actions, task.id,
               "Task %s passed its gate, but the guard has something it cannot settle: %s. For activity "
               "outside the worktree (it may include what the worker wrote there and cannot be told apart from "
@@ -1279,7 +1290,7 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         task.check_blocked = triage.clean(event.reason)[:GATE_FAILURE_CAP] or "no reason given"
         _open(state, actions, task.id, check_blocked_question(task), CHECK_OPTIONS, "task_gate")
     else:
-        _red(state, task, event.reason, cfg, actions, event.checks)
+        _red(state, task, event.reason, cfg, actions, event.checks, event.defects)
 
 
 CHECK_OPTIONS = ["retry", "fix", "skip"]
@@ -1417,6 +1428,7 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
                 _release_held(task, actions)
                 if resolution == "fix":
                     task.status, task.attempts, task.last_failure = "pending", 0, blocked
+                    _forget_defect(task)  # the latest check proved none
                 else:
                     task.status = "failed"
         _settle(state, actions)
@@ -1450,7 +1462,9 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
         if task is not None:
             _release_held(task, actions)
             if resolution == "retry":
-                task.status, task.attempts, task.needs_stronger = "pending", 0, False
+                task.status, task.attempts = "pending", 0
+                if not gate.get("auto"):  # Rein's own probe of a dialog is not the owner's word
+                    task.needs_stronger = False
             else:
                 task.status = "failed"
         _settle(state, actions)
@@ -1534,7 +1548,7 @@ def _after_stop(state: ShipState, task: TaskState, resolution: str, actions: lis
     task.stop_unconfirmed = task.refused = ""
     _release_held(task, actions)
     if resolution == "retry":
-        task.status, task.attempts = "pending", 0
+        task.status, task.attempts, task.needs_stronger = "pending", 0, False
     else:
         task.status = "failed"
     _settle(state, actions)
@@ -1654,6 +1668,8 @@ def _on_changes_computed(state: ShipState, event: ChangesComputed, cfg: ShipConf
     if state.audit_dispatch or _owner_gate_open(state, *AUDIT_HOLDS):
         return  # an audit is running, or the owner has not yet decided about the last one
     state.changed_files = list(event.changed_files)
+    state.audit_reviewed = False
+    state.audit_basis = audit_basis(("", ""), state.changed_files, cfg, state.audit_rounds > 0)
     if cfg.models_errors:  # flow.config.json was read again and no longer says who may audit
         _open(state, actions, None, "The audit cannot start: %s. Fix flow.config.json, then retry (Rein reads "
               "it again), or skip the audit (the change stays unapproved)?" % "; ".join(cfg.models_errors),
@@ -1740,6 +1756,7 @@ def _on_audit_verdict(state: ShipState, event: AuditVerdict, cfg: ShipConfig, ac
               % (event.verdict, "; ".join(event.guard)[:QUESTION_DETAIL]),
               ["retry-audit", "accept", "reject"], "audit_guard")
         return
+    state.audit_reviewed = True  # this reviewer's verdict is taken
     approved = event.verdict == "APPROVED" or (
         event.verdict == "CHANGES_REQUESTED" and event.blocking <= 0
     )

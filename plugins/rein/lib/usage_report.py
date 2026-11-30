@@ -59,7 +59,7 @@ IDENTITY = ("reported", "substituted", "unverified", "refused")
 OUTCOMES = ("green", "red", "blocked", "waiting")
 KINDS = ("code", "infra", "unclear", "blocked", "unreadable", "timeout", "unproven", "policy")
 NEXT = ("none", "rerun", "worker", "escalate", "ask", "wait")
-VERDICTS = ("APPROVED", "CHANGES_REQUESTED", "NO_VERDICT")
+VERDICTS = ("APPROVED", "CHANGES_REQUESTED", "NO_VERDICT")  # anything else is "other"
 BASIS = tuple("%s:%s" % (a, b) for a in ("risky", "normal", "reaudit") for b in ("preferred", "alternative", "pending"))
 QUESTION_KINDS = ("question", "retry_exhausted", "task_gate", "outside", "timeout", "stalled", "setup", "brake",
                   "human_review", "admission", "host_registry", "repo_gate", "repo_gate_red", "repo_gate_inconclusive",
@@ -77,7 +77,10 @@ def default_gate_dir() -> str:
 
 
 def _num(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+    try:
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+    except OverflowError:  # an integer too large for a float
+        return None
 
 
 def _int(v):
@@ -229,7 +232,7 @@ def read_sidecar(path: str) -> dict:
     try:
         with open(path[:-len(".jsonl")] + ".meta.json", encoding="utf-8") as fh:
             meta = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         meta = None
     meta = meta if isinstance(meta, dict) else {}
     model = meta.get("model") if isinstance(meta.get("model"), str) and meta.get("model") else None
@@ -411,7 +414,7 @@ def ship_events(dirpath, start: datetime.datetime, end: datetime.datetime):
                 continue
             try:
                 e = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 e = None
             at = _num(e.get("at")) if isinstance(e, dict) else None
             if at is None or e.get("v") != 1 or not isinstance(e.get("event"), str):
@@ -515,7 +518,7 @@ def gate_logs(dirpath, start: datetime.datetime, end: datetime.datetime):
         for line in _lines(path):
             try:
                 e = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             at = _num(e.get("at")) if isinstance(e, dict) else None
             if at is None or not lo <= at <= hi:
@@ -653,13 +656,13 @@ def findings(report: dict) -> list:
                 "compare the tree state (git rev-parse, git status) before each check in a few sessions"))
         if (v["minutes"] or 0) >= SLOW_MINUTES:
             out.append(_finding(
-                "verification-time", _infra_origin(u), "hypothesis",
+                "verification-time", "unknown", "hypothesis",
                 "%s minutes of wall time across %d timed verification commands (includes permission waits)"
                 % (v["minutes"], v["timed"]),
                 "Consider whether the slowest checks can run narrower or in the background.",
                 "separate permission waits from run time with the gate logs before concluding"))
     out += _ship_findings(_have(u.get("ship")))
-    out += _gate_findings(_have(u.get("gate")), _have(u.get("ship")))
+    out += _gate_findings(_have(u.get("gate")))
     err = u["api_errors"]
     if err["total"] >= API_ERRORS:
         provider = sum(err["by_error"][k] for k in ("rate_limit", "overloaded", "server_error"))
@@ -670,11 +673,6 @@ def findings(report: dict) -> list:
             "Consider retry or backoff settings, or timing heavy work away from the busiest hours.",
             "check whether the errors cluster around parallel launches"))
     return out
-
-
-def _infra_origin(u) -> str:
-    kinds = ((u.get("ship") or {}).get("checks") or {}).get("kinds") or {}
-    return "environment" if kinds.get("infra", 0) > kinds.get("code", 0) else "unknown"
 
 
 def _ship_findings(s) -> list:
@@ -697,13 +695,10 @@ def _ship_findings(s) -> list:
     if 0 < implement < MIN_LAUNCHES:
         out.append(_insufficient("ship-launches", implement, MIN_LAUNCHES, "worker launches"))
     if implement >= MIN_LAUNCHES and relaunched >= RELAUNCHES:
-        kinds = set(w["kinds_seen"])
-        origin = "environment" if kinds and kinds <= {"infra", "timeout"} else (
-            "rein" if kinds and kinds <= {"unreadable", "policy"} else "unknown")
         out.append(_finding(
-            "workers-relaunched-without-code-evidence", origin, "demonstrated",
-            "%d worker relaunches followed a check with no code evidence (%d checks, %d worker failures) over %d worker launches"
-            % (relaunched, w["after_check"], w["worker_failed"], implement),
+            "workers-relaunched-without-code-evidence", "unknown", "demonstrated",
+            "after %d checks that proved no code defect and %d worker failures, the task went back for another worker "
+            "(%d worker launches)" % (w["after_check"], w["worker_failed"], implement),
             "Consider rerunning the check, or asking, before a new worker when the evidence is not about code.",
             "read the kinds of those checks to see which one repeats"))
     n = s["checks"]["kinds"]["unreadable"]
@@ -714,7 +709,7 @@ def _ship_findings(s) -> list:
                             "reproduce one unreadable report with a deterministic fixture"))
     ident = s["launches"]["identity"]
     if ident["substituted"] >= SUBSTITUTED:
-        out.append(_finding("agent-identity-substituted", "provider", "demonstrated",
+        out.append(_finding("agent-identity-substituted", "unknown", "demonstrated",
                             "%d launches reported a different agent or model than requested" % ident["substituted"],
                             "Consider checking what the provider launched before trusting the result's model.",
                             "compare requested and reported identity on those launches"))
@@ -733,7 +728,7 @@ def _ship_findings(s) -> list:
     return out
 
 
-def _gate_findings(g, s) -> list:
+def _gate_findings(g) -> list:
     if not g or not g["slots"]:
         return []
     n = sum(r["runs"] for r in g["slots"].values())
@@ -742,9 +737,8 @@ def _gate_findings(g, s) -> list:
     bad = sum(r["failed"] + r["timeout"] + r["not_invocable"] for r in g["slots"].values())
     if (_pct(bad, n) or 0) < GATE_BAD_SHARE:
         return []
-    kinds = ((s or {}).get("checks") or {}).get("kinds") or {}
     return [_finding(
-        "gate-slots-failing", "environment" if kinds.get("infra", 0) > kinds.get("code", 0) else "unknown", "correlation",
+        "gate-slots-failing", "unknown", "correlation",
         "%d of %d gate slot runs (%s%%) failed, timed out or could not be invoked (this host, all projects)" % (bad, n, _pct(bad, n)),
         "Consider reading which slot fails most before deciding whether the cause is the code or the setup.",
         "split by slot and by project with `rein gate-log`")]
@@ -823,10 +817,12 @@ def compare(old: dict, new: dict) -> dict:
         if not isinstance(r, dict) or r.get("mode") != "sessions":
             raise ValueError("not a --sessions report")
     if old.get("counting") != new.get("counting") or old.get("report_schema") != new.get("report_schema"):
-        raise ValueError("not comparable: counting or report_schema differ (saved: %s/%s, now: %s/%s)" % (
-            old.get("counting"), old.get("report_schema"), new.get("counting"), new.get("report_schema")))
-    a, b = figures(old), figures(new)
-    notes, wa, wb = [], _window(old), _window(new)
+        raise ValueError("not comparable: counting or report_schema differ")
+    try:  # the file may hold anything: only numbers leave it
+        a, b = ({k: _num(v) for k, v in figures(r).items()} for r in (old, new))
+        notes, wa, wb = [], _window(old), _window(new)
+    except (TypeError, AttributeError, KeyError, ValueError, OverflowError, RecursionError):
+        raise ValueError("the saved report is malformed") from None
     if wa and wb:
         if wa[0] < wb[1] and wb[0] < wa[1]:
             notes.append("the two windows overlap, so the same sessions are in both")
@@ -883,12 +879,12 @@ def save_json(path: str, report: dict) -> None:
 _OWN_FILES = (("events", re.compile(r"[0-9a-f]{12}\.jsonl$")), ("gates", re.compile(r".+-[0-9a-f]{16}\.jsonl$")))
 
 
-def prune(days: int, events_dir: str, gate_dir: str, ledger: str, now: float, delete: bool) -> dict:
+def prune(days: int, events_dir: str, gate_dir: str, now: float, delete: bool) -> dict:
     """REIN's own records last written more than `days` days ago: how many, deleted when `delete`.
 
-    Only files with the names REIN gives them, and ledger rows by their `ts` (a row without a
-    readable one stays). Never Claude's transcripts, gate caches, baselines or saved reports."""
-    cutoff, out = now - days * 86400, {"events": 0, "gates": 0, "ledger": 0}
+    Whole regular files with the names REIN gives them. Never the ledger (`rein baseline` compares with
+    its rows), Claude's transcripts, gate caches, baselines or saved reports."""
+    cutoff, out = now - days * 86400, {"events": 0, "gates": 0}
     for (what, name), folder in zip(_OWN_FILES, (events_dir, gate_dir)):
         for path in glob.glob(os.path.join(folder, "*.jsonl")):
             try:
@@ -898,24 +894,7 @@ def prune(days: int, events_dir: str, gate_dir: str, ledger: str, now: float, de
                     out[what] += 1
             except OSError:
                 continue
-    limit = datetime.datetime.fromtimestamp(cutoff, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    rows = list(_lines(ledger))
-    kept = [line for line in rows if not _older(line, limit)]
-    out["ledger"] = len(rows) - len(kept)
-    if delete and out["ledger"]:
-        tmp = ledger + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.writelines(kept)
-        os.replace(tmp, ledger)
     return out
-
-
-def _older(line: str, limit: str) -> bool:
-    try:
-        ts = json.loads(line)["ts"]
-    except (ValueError, KeyError, TypeError):
-        return False
-    return isinstance(ts, str) and bool(re.match(r"\d{4}-\d\d-\d\dT", ts)) and ts < limit
 
 
 # ---------------------------------------------------------------- rendering --

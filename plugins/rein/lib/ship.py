@@ -519,23 +519,43 @@ def _red_results(results: dict) -> list:
                      and not (res.get("errorLines") or res.get("outputHead")))]
 
 
-def red_checks(out: str) -> list:
-    """The failure_triage.check_kind of every red slot of a red `rein gate --json` report ([] when none
-    is: a render or review rejection). What cannot be read is "unreadable", beside what can: the part
-    that can be read never speaks for the part that cannot."""
+# Why a gate whose slots all passed may still be red (gate.decide_gate).
+_SLOTLESS_RED = ("the render failed", "review gate not satisfied")
+
+
+def _judged_slots(out: str) -> tuple:
+    """`([(slot, result)] of the red slots that can be read, whether the report is whole)`."""
     try:
         data = json.loads(out or "")
-        results = data["report"]["results"]
-        failed = (data.get("decision") or {}).get("failed") or []
-        named = {str(f).split(" ", 1)[0] for f in failed}
-        missing = not results or not named <= set(results)
-        bad = [s for s, r in results.items() if s in _gate.GATE_SLOTS and not (isinstance(r, dict) and r.get("outcome"))]
-        red = _red_results({s: r for s, r in results.items() if s not in bad})
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return ["unreadable"]
-    return ["unreadable"] * bool(missing or bad) + [
-        _triage.check_kind(slot, str(res["outcome"]), res.get("errorLines"), res.get("outputHead"),
-                           res.get("infraLines"), res.get("exitCode")) for slot, res in red]
+        results, decision = data["report"]["results"], data.get("decision") or {}
+        named = {str(f).split(" ", 1)[0] for f in decision.get("failed") or ()}
+        slots = {s: r for s, r in results.items() if s in _gate.GATE_SLOTS}
+        good = {s: r for s, r in slots.items() if isinstance(r, dict) and isinstance(r.get("outcome"), str)}
+        not_ok = {s for s, r in good.items() if r["outcome"] not in (_verify.OUTCOME_OK, _verify.OUTCOME_SKIPPED)}
+        whole = len(good) == len(slots) and named <= not_ok and bool(
+            not_ok or str(decision.get("reason") or "").startswith(_SLOTLESS_RED))
+        return [(s, good[s]) for s in sorted(not_ok)], whole
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return [], False
+
+
+def _slot_kind(slot: str, r: dict) -> str:
+    return _triage.check_kind(slot, r["outcome"], r.get("errorLines"), r.get("outputHead"), r.get("infraLines"),
+                              r.get("exitCode"))
+
+
+def red_checks(out: str) -> list:
+    """The failure_triage.check_kind of every red slot of a red `rein gate --json` report ([] when none
+    is: a render or review rejection). What is missing, unreadable or contradictory is "unreadable",
+    beside what can be read, which never speaks for it."""
+    red, whole = _judged_slots(out)
+    return ([] if whole else ["unreadable"]) + [_slot_kind(slot, r) for slot, r in red]
+
+
+def red_defects(out: str) -> list:
+    """The failure_triage.defect_ids of the slots that proved the code red."""
+    return [found for slot, r in _judged_slots(out)[0] if _slot_kind(slot, r) == "code"
+            for found in _triage.defect_ids(slot, r.get("errorLines"), r.get("outputHead"))]
 
 
 def failure_detail(out: str) -> str:
@@ -1679,7 +1699,7 @@ class _Driver:
                 self.save()
             return False
         provider = str(((row.get("projection") or {}).get("provider") or {}).get("id") or "")
-        agent, model = self.launched_as(row, provider) if task.allowed else (provider, "")
+        agent, model = self.launched_as(row, provider)
         # Judged before anything is saved, and `starting` is cleared in that same save: a kill at
         # any point leaves either the start still to be judged or the judged worker.
         task.starting, task.dispatch_id, task.status = "", str(row["dispatchId"]), "running"
@@ -1713,6 +1733,7 @@ class _Driver:
         """Mark (the caller saves) a worker Orca launched outside the list its launch was chosen
         from: its result is never taken. The owner's answer to the `timeout` gate stops it with
         proof, or fences it, before any other worker starts."""
+        task.strict, task.allowed = self.restriction(task.strict, task.allowed, task.requested)
         if quota.authorized(task.allowed, agent, model, task.strict):
             return False
         task.refused, task.status = "%s/%s" % (agent or "an unknown agent", model or "?"), "gated"
@@ -1723,6 +1744,12 @@ class _Driver:
                         "fresh worker, once this one is confirmed stopped) or skip." % (
                             task.refused, task.id, refusal(task.strict, model))})
         return True
+
+    def restriction(self, strict: bool, allowed: list, requested: str) -> tuple:
+        """`(strict, allowed)` a launch is judged by: ship.requireReportedModel as it was saved with the
+        launch or as it is now, and then at least the model asked for (none known: nothing passes)."""
+        strict = strict or bool(getattr(getattr(self, "cfg", None), "require_reported_model", False))
+        return strict, allowed or ([list(requested.partition("/")[::2])] if strict else [])
 
     def note_launch(self, task, agent, model) -> None:
         """Record how far Orca's answer confirms what this launch asked for (the caller saves)."""
@@ -1882,9 +1909,8 @@ class _Driver:
             task.dispatches += 1
             # Saved with the start it restricts.
             task.allowed, task.requested = [list(m) for m in a.allowed], "%s/%s" % (a.agent, a.model)
-            task.strict, task.identity = self.cfg.require_reported_model, ""
-            if task.strict and not task.allowed:
-                task.allowed = [[a.agent, a.model]]
+            task.strict, task.allowed = self.restriction(False, task.allowed, task.requested)
+            task.identity = ""
             task.starting = task.orca_task_id  # persisted before the start: a kill mid-start is recoverable
             # An external write already rejected or unresolved stays the base: a retry is not an acceptance.
             task.outside_before = copy.deepcopy(task.outside_held) if task.outside_held else self.outside_snapshot(a.repo)
@@ -2226,7 +2252,7 @@ class _Driver:
 
         def job(cancel=None):
             began = time.monotonic()
-            held, flagged, vchecks, policy = [], False, [], []
+            held, flagged, vchecks, vdefects, policy = [], False, [], [], []
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
             revalidated = revalidate_wait(path, wait_inputs)
@@ -2329,6 +2355,9 @@ class _Driver:
                 elif vcode != 0:
                     if reused is None:  # a reused step is already among the gate's own checks
                         vchecks = [verification_kind(vresult, vtext)]
+                        if vchecks == ["code"]:
+                            vdefects = _triage.defect_ids("verification", vresult.get("errorLines", [vtext]),
+                                                          vresult.get("outputHead"))
                     block = _verification_block(command, vcode, vtext)
                     if code == 0:
                         code, detail = vcode, block[:_FAILURE_CAP]
@@ -2394,7 +2423,8 @@ class _Driver:
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
-                                  checks=checks, seconds=time.monotonic() - began)
+                                  checks=checks, defects=(red_defects(out) if gate_code else []) + vdefects,
+                                  seconds=time.monotonic() - began)
         return job
 
     def run_gate(self, a):
@@ -2516,9 +2546,8 @@ class _Driver:
             self.state.audit_starting = task_id
             self.state.audit_allowed = [list(m) for m in a.allowed]
             self.state.audit_requested, self.state.audit_identity = "%s/%s" % (a.agent, a.model), ""
-            self.state.audit_strict = self.cfg.require_reported_model
-            if self.state.audit_strict and not self.state.audit_allowed:
-                self.state.audit_allowed = [[a.agent, a.model]]
+            self.state.audit_strict, self.state.audit_allowed = self.restriction(
+                False, self.state.audit_allowed, self.state.audit_requested)
             self.state.audit_root = audit_root
             self.state.audit_baseline = _episode_stamp(_gate.latest_episode(audit_root, self.change))
             self.state.audit_guard_before = self.audit_guard_snapshot(repo)
@@ -2536,6 +2565,7 @@ class _Driver:
                 raise  # Orca is restarting: run_ship waits, and the resume adopts or restarts the audit
             if a.agent not in self.state.audit_excluded:
                 self.state.audit_excluded.append(a.agent)
+            self.state.audit_basis = self.state.audit_basis.split(":")[0] + ":pending"
             self.state.pending_gates.append({
                 "task_id": None, "kind": "setup", "message_id": "", "audit": "", "options": ["retry", "skip"],
                 "question": "Orca could not start the audit on %s/%s: %s. Retry picks another reviewer when one "
@@ -2564,6 +2594,8 @@ class _Driver:
     def refused_auditor(self, agent: str, model: str) -> bool:
         """Stop the auditor just started or adopted when the configuration does not allow it."""
         excluded = agent in self.cfg.audit_exclude
+        self.state.audit_strict, self.state.audit_allowed = self.restriction(
+            self.state.audit_strict, self.state.audit_allowed, self.state.audit_requested)
         refused = excluded or not quota.authorized(self.state.audit_allowed, agent, model, self.state.audit_strict)
         self.state.audit_identity = "refused" if refused else quota.identity(self.state.audit_requested, agent, model)
         self.record([_events.launched("audit", "", self.state.audit_requested, "%s/%s" % (agent, model) if agent else "",
@@ -2581,6 +2613,7 @@ class _Driver:
             self.say("could not stop the excluded auditor %s: %s" % (dispatch, exc))
         self.release(dispatch)
         self.state.audit_dispatch, self.state.audit_started_at = "", 0.0
+        self.state.audit_basis = self.state.audit_basis.split(":")[0] + ":pending"
         self.state.pending_gates.append({
             "task_id": None, "kind": "setup", "message_id": "", "audit": "", "options": ["retry", "skip"],
             "question": "Orca launched %s/%s for the audit, %s; Rein stopped it and will not read its verdict. "
@@ -2604,8 +2637,7 @@ class _Driver:
         if row is None and keep:
             return False
         provider = str((((row or {}).get("projection") or {}).get("provider") or {}).get("id") or "")
-        restricted = self.state.audit_allowed or self.cfg.audit_exclude
-        launched = self.launched_as(row, provider) if row is not None and restricted else (provider, "")
+        launched = self.launched_as(row, provider) if row is not None else (provider, "")
         self.state.audit_starting = ""
         if row is not None:
             self.state.audit_dispatch = str(row["dispatchId"])
@@ -3000,7 +3032,9 @@ class _Driver:
         summary = "rein ship %s: %d/%d tasks done, audit %s" % (
             self.change, sum(t.status == "done" for t in tasks), len(tasks),
             "approved" if approved else ("%s (not approved)" % result if result else "not approved"))
-        if self.state.audit_basis:
+        if self.state.audit_basis and not self.state.audit_reviewed:
+            summary += " (%s, with no reviewer's verdict taken)" % audit_words(self.state.audit_basis).split(",")[0]
+        elif self.state.audit_basis:
             summary += " (%s%s)" % (audit_words(self.state.audit_basis), {
                 "unverified": "; its model was not verified", "substituted": "; Orca launched another one",
             }.get(self.state.audit_identity, ""))

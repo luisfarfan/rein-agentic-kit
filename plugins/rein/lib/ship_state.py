@@ -41,8 +41,9 @@ class TaskState:
     # failure_triage.signature of the last red: the same one twice in a row asks the owner instead of
     # starting yet another worker.
     failure_sig: str = ""
-    # Consecutive reds of the SAME code defect (the same failure, or a failing test in common), and the
-    # tests the last one named: what ship.models.escalate counts. Another defect starts again at 1.
+    # Consecutive reds of the SAME proven code defect, and what the last one is recognised by
+    # (failure_triage.defect_ids): what ship.models.escalate counts. Another defect starts again at 1,
+    # and a red that proves none at 0.
     code_reds: int = 0
     failing: list = field(default_factory=list)
     # The same code defect came back word for word: only a model of ship.models.escalate may take it next.
@@ -152,6 +153,8 @@ class ShipState:
     audit_requested: str = ""
     audit_identity: str = ""
     audit_strict: bool = False
+    # A verdict of the reviewer `audit_basis` names was taken (not refused, held or skipped).
+    audit_reviewed: bool = False
     # Why that reviewer (ship_decide.audit_basis): "risky:preferred", "risky:alternative", "risky:pending"...
     audit_basis: str = ""
     # Exact base of each repo whose full gate is delegated to candidate integration.

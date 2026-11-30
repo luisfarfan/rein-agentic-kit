@@ -706,7 +706,9 @@ class TestSessionsOutput(unittest.TestCase):
                     tr.main(argv)
                 self.assertEqual(ctx.exception.code, 2)
         self.assertIsNone(tr.build_parser().parse_args(["--sessions"]).days)
-        self.assertEqual(tr.build_parser().parse_args(["--sessions"]).projects_dir, tr.PROJECTS)
+        for config, root in (("", tr.PROJECTS), ("/cfg", "/cfg/projects")):
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": config}):
+                self.assertEqual(tr.build_parser().parse_args(["--sessions"]).projects_dir, root)
 
 
 if __name__ == "__main__":
