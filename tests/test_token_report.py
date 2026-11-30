@@ -494,6 +494,44 @@ def real_briefs():
     return wrap + worker, wrap + audit
 
 
+class TestSessionsRobustness(unittest.TestCase):
+    TS = (NOW - datetime.timedelta(days=1)).isoformat()
+
+    def test_malformed_records_never_crash_the_report(self):
+        def user(content):
+            return json.dumps({"type": "user", "timestamp": self.TS, "message": content})
+        bad_tool = [{"type": "tool_use", "id": ["x"], "name": n, "input": "oops"} for n in ("Bash", "Skill")]
+        lines = [user("text"), user({"content": [{"type": "text", "text": 7}]}),
+                 json.dumps({"type": "assistant", "timestamp": self.TS, "message": "oops"}),
+                 json.dumps({"type": "system", "subtype": "compact_boundary", "timestamp": self.TS, "uuid": ["x"]}),
+                 rec("a", inp=5, ts=self.TS, blocks=bad_tool)]
+        with Projects({"p/s.jsonl": lines}) as root:
+            out = report(root)
+        self.assertEqual((out["turns"], out["total"], out["compactions"]), (1, 5, 1))
+
+    def test_unknown_model_names_are_not_printed(self):
+        arn = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/claude-opus-5-5"
+        with Projects({"p/s.jsonl": [rec("a", model=arn, inp=5, ts=self.TS),
+                                     rec("b", model="claude-haiku-4-5-20251001", inp=5, ts=self.TS)]}) as root:
+            out = report(root)
+        self.assertNotIn("123456789012", json.dumps(out))
+        self.assertEqual(set(out["categories"]["interactive"]["models"]), {"other", "haiku-4-5"})
+
+    def test_the_owner_takes_the_largest_usage_of_any_copy(self):
+        early = (NOW - datetime.timedelta(days=2)).isoformat()
+        with Projects({"p/a.jsonl": [rec("a", inp=1, out=1, ts=early)],
+                       "p/b.jsonl": [rec("a", inp=1, out=100, ts=self.TS)]}) as root:
+            out = report(root)
+        self.assertEqual((out["turns"], out["total"]), (1, 101))
+
+    def test_the_window_ends_now_and_days_is_bounded(self):
+        future = (NOW + datetime.timedelta(days=90)).isoformat()
+        with Projects({"p/s.jsonl": [rec("a", inp=5, ts=self.TS), rec("b", inp=7, ts=future)]}) as root:
+            self.assertEqual(report(root)["total"], 5)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            tr.main(["--sessions", "--days", "999999999"])
+
+
 class TestSessionCategories(unittest.TestCase):
     def test_markers_are_pinned_to_the_real_brief_builders(self):
         worker, audit = real_briefs()

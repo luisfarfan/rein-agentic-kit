@@ -19,7 +19,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
 2. Understand the request with bounded searches and offset reads. If scope, an interface or a
    trade-off is ambiguous, **ask now**: a wrong assumption is paid for by every worker after it.
 3. **`Repo:` is the registered Orca name, never an absolute path.** One repo: write to `<repo>/openspec/changes/<c>/`. Several:
-   the project's plan repo, as its instructions name it (else ask). One repo per task.
+   the plan repo its instructions name (else ask). One repo per task.
 4. Draft: a short header, then tasks.
 
    ```markdown
@@ -46,11 +46,11 @@ Usage: `/rein:rein-plan <change-name> [description]`
        - reads flow.config.json when present
    ```
 
-   Changing gate config or test setup (flow.config.json, runner files, conftest.py) needs
+   Gate config or test setup changes (flow.config.json, runner files, conftest.py) need
    `Gate config: <path>`. `Gate: full` runs every gate slot (build, e2e) for that task. Short header: `Out` and decision titles ride in every
    worker's prompt. Decisions only where a worker could reverse a choice unnoticed.
-5. **Critique the draft before it is shown or written.** UNCONDITIONAL: every invocation,
-   never behind a flag.
+5. **Critique the draft before it is shown or written.** UNCONDITIONAL: every invocation, never
+   behind a flag, never only when the user asks for it.
    a. If `plan.source` is `openspec` and `command -v openspec` finds it, run
       `openspec validate --strict` and report its output VERBATIM, labeled as openspec's own;
       this skill reimplements none of openspec's structural checks. A missing `openspec` binary
@@ -75,7 +75,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
    human-review gate, and the target path.
 7. **Ask for explicit confirmation** unless already given. Never write without it.
 8. On confirmation, write it to the step 3 location, then re-parse it from the plan's repo: `rein tasks <root> --change <c>`.
-   Report the order; a dependency cycle (`unresolvableDeps`) is fixed now.
+   Report the order; fix any cycle (`unresolvableDeps`).
 9. Stop. Recommend native work, or `/ship <change>` (`/rein:ship` when namespaced) if coordination pays.
 
 ## What makes a task good
@@ -89,4 +89,4 @@ Usage: `/rein:rein-plan <change-name> [description]`
   check; at most 2 per change.
 - A task fits one worker session; `Depends on` is real and drives the order. Each task
   costs an agent start, gate and handoff: split only for parallelism, repos, risk or recovery.
-- If the request is too vague for checkable criteria, say so and ask.
+- If the request is too vague for checkable criteria, ask.

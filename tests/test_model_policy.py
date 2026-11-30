@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -18,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import failure_triage as triage  # noqa: E402
 import gate_execution as execution  # noqa: E402
 import quick  # noqa: E402
+import quick_driver  # noqa: E402
 import quota  # noqa: E402
 import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
@@ -170,12 +172,19 @@ class BlockedChecks(unittest.TestCase):
         self.assertEqual(new.tasks["1"].status, "pending")
         self.assertFalse([a for a in actions if isinstance(a, sd.OpenGate)])
 
-    def test_a_mixed_failure_is_never_environment_only(self):
-        for extra in ("\nE  AssertionError: 1 != 2", "\ntask verification [failed] exit=1 $ pytest y\nboom",
-                      "\nRein's guard rejected the change:\n- flow.config.json"):
-            self.assertFalse(triage.is_infra(INFRA + extra), extra)
-        self.assertTrue(triage.is_infra(INFRA))
-        self.assertTrue(triage.is_infra("task verification [failed] exit=1 $ x\nECONNREFUSED"))
+    def test_each_failed_check_is_judged_on_its_own(self):
+        blocked = "task verification [could not run] exit=126 $ make x\nno make"
+        slow = "testIntegration [timeout] exit=None $ e2e"
+        code = "task verification [failed] exit=2 $ make x\nboom"
+        guard = "Rein's guard rejected the change:\n- flow.config.json"
+        cases = ((INFRA, True, False), ("\n".join((INFRA, blocked)), True, False),
+                 ("\n".join((INFRA, slow)), True, False), (slow, False, False),
+                 (INFRA + "\nTypeError: x", True, False),  # unclear: ask, never a worker
+                 ("test [failed] exit=1 $ t\nAssertionError: health: Connection refused", True, False),
+                 ("\n".join((INFRA, code)), False, True), ("\n".join((INFRA, guard)), False, False),
+                 ("test [failed] exit=1 $ t\nassert 1 == 2", False, True))
+        for text, asks, counts in cases:
+            self.assertEqual((triage.is_blocked(text), triage.is_code(text)), (asks, counts), text)
 
     def test_a_hung_check_is_a_blocked_check_not_a_worker_timeout(self):
         state = state_of(status="gating", dispatch_id="d1", started_at=1.0)
@@ -250,14 +259,70 @@ class BlockedChecks(unittest.TestCase):
 
 
 class Launches(unittest.TestCase):
-    def test_what_may_stand_in_for_the_requested_choice(self):
-        models = {"implement": [("claude", "sonnet")], "escalate": [("claude", "opus")]}
-        may = lambda asked, agent, model: quota.authorized(models, ship.IMPLEMENT_LISTS, asked, agent, model)  # noqa: E731
-        self.assertTrue(may(("claude", "sonnet"), "claude", "claude-sonnet-5-5"))
-        self.assertTrue(may(("claude", "sonnet"), "claude", ""))
-        self.assertFalse(may(("claude", "sonnet"), "claude", "opus"))
-        self.assertFalse(may(("claude", "opus"), "codex", "m"))
-        self.assertTrue(may(("codex", "default"), "antigravity", "x"), "not from a list: no restriction")
+    def test_only_the_list_of_that_launch_counts(self):
+        sonnet = [["claude", "sonnet"]]  # as a saved state holds it
+        for allowed, agent, model, ok in (
+                (sonnet, "claude", "claude-sonnet-5-5", True), (sonnet, "claude", "", True),
+                (sonnet, "claude", "opus", False), (sonnet, "", "", False),
+                ([["claude", "claude-opus-5-5"]], "claude", "opus", True),
+                ([["claude", "claude-opus-5-5"]], "claude", "claude-opus-4-8", False),
+                ([["codex", "gpt"]], "codex", "gpt-9-max", False), ([], "antigravity", "x", True)):
+            self.assertEqual(quota.authorized(allowed, agent, model), ok, (allowed, agent, model))
+
+    def test_each_launch_saves_the_list_it_was_chosen_from(self):
+        cfg = config(implement=["codex/m"], escalate=["codex/m", "claude/opus"])
+        for reds, want in ((0, [["codex", "m"]]), (2, [["codex", "m"], ["claude", "opus"]])):
+            new, _ = sd.decide(state_of(code_reds=reds), sd.Tick(10_000.0, OK), cfg)
+            self.assertEqual(new.tasks["1"].allowed, want)
+        cfg.override = ("codex", "mine")
+        new, _ = sd.decide(state_of(allowed=[["x", "y"]]), sd.Tick(10_000.0, OK), cfg)
+        self.assertEqual(new.tasks["1"].allowed, [])
+        state = state_of(status="done")
+        state.phase = "auditing"
+        new, _ = sd.decide(state, sd.ChangesComputed(["x.py"], OK), config(audit=["codex/m"]))
+        self.assertEqual(new.audit_allowed, [["codex", "m"]])
+
+    def adopting(self, launch, error=None):
+        state = state_of(starting="t1", allowed=[["codex", "m"]], agent="codex", model="m")
+        driver = ship._Driver.__new__(ship._Driver)
+        driver.state, driver.say, driver.open_pending = state, lambda text: None, lambda: None
+        saved = []
+
+        def save():
+            task = state.tasks["1"]
+            saved.append((task.starting, task.dispatch_id, task.status, bool(task.refused)))
+        driver.save = save
+        driver.client = mock.Mock()
+        driver.client.worker_show.side_effect = error
+        driver.client.worker_show.return_value = {"worker": {"startOptions": {"launch": {"effective": launch}}}}
+        row = {"taskId": "t1", "dispatchId": "d9"}
+        return driver, saved, lambda: driver.adopt_started(state.tasks["1"], [row])
+
+    def test_no_save_ever_shows_an_adopted_worker_before_it_is_judged(self):
+        for launch in ({"agent": "antigravity", "model": "x"}, {}):
+            driver, saved, adopt = self.adopting(launch)
+            self.assertTrue(adopt())
+            self.assertEqual(saved, [("", "d9", "gated", True)])
+            driver.client.worker_stop.assert_called_once_with("d9")
+        _, saved, adopt = self.adopting({"agent": "codex", "model": "m"})
+        adopt()
+        self.assertEqual(saved, [("", "d9", "running", False)])
+
+    def test_the_audit_policy_survives_a_bare_main_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda cwd, *a: subprocess.run(  # noqa: E731
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd, check=True, capture_output=True)
+            src, proj = os.path.join(tmp, "src"), os.path.join(tmp, "proj")
+            os.makedirs(src)
+            os.makedirs(proj)
+            git(src, "init", "-q")
+            git(src, "commit", "-q", "--allow-empty", "-m", "x")
+            git(src, "worktree", "add", "-q", os.path.join(tmp, "linked"), "-b", "a")
+            git(proj, "clone", "-q", "--bare", src, ".git")
+            git(os.path.join(proj, ".git"), "worktree", "add", "-q", os.path.join(tmp, "wt"), "-b", "b")
+            same = lambda a, b: self.assertEqual(os.path.realpath(a), os.path.realpath(b))  # noqa: E731
+            same(quick_driver._main_checkout(os.path.join(tmp, "linked")), src)
+            same(quick_driver._main_checkout(os.path.join(tmp, "wt")), os.path.join(tmp, "wt"))
 
     def test_a_refused_worker_result_is_never_taken_until_it_is_stopped(self):
         state = state_of(status="gated", dispatch_id="d1", refused="antigravity/x")

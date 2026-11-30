@@ -53,9 +53,9 @@ _INFRA = re.compile(r"rejected SSL upgrade|ConnectionRefusedError|Connection ref
                     r"Cannot connect to the Docker daemon|address already in use|ECONNREFUSED|ETIMEDOUT")
 # A pytest summary line: `FAILED tests/x.py::test_y - AssertionError` or `ERROR tests/x.py`.
 _FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
-_BLOCK = re.compile(r"^(?:task verification|\w+) \[[\w ]+\] exit=", re.M)
-_JUDGED = re.compile(r"^(?:test|testIntegration|lint|typecheck|build|task verification) \[failed\]", re.M)
-_ASSERTION = re.compile(r"AssertionError|^E\s+assert\b", re.M)
+_BLOCK = re.compile(r"^(task verification|\w+) \[([\w ]+)\] exit=", re.M)
+# What is left of an infrastructure failure once its own lines are set aside, if it may be the code.
+_ERROR = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b|^E\s+assert\b", re.M)
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
 
 
@@ -83,23 +83,44 @@ def red_slots(text: str) -> set:
     return set(_RED_SLOT.findall(clean(text)))
 
 
-def is_infra(text: str) -> bool:
-    """Every failed check shows an environment failure, and nothing says the code or the guard is
-    red too. A mixed failure is never environment-only."""
+def _block_kind(header, body: str) -> str:
+    """code | infra | unclear | blocked | timeout: what one failed check says."""
+    slot, outcome = header.group(1), header.group(2)
+    if outcome != "failed":
+        return "timeout" if outcome == "timeout" else "blocked"
+    if "timed out after" in body and slot == "task verification":
+        return "timeout"
+    if slot in ("lint", "typecheck", "build") or not _INFRA.search(body):
+        return "code"
+    rest = "\n".join(line for line in body.splitlines() if not _INFRA.search(line))
+    return "unclear" if _ERROR.search(rest) else "infra"
+
+
+def _blocks(text: str) -> list:
     t = clean(text)
-    if kind(t) != "infra" or "Rein's guard rejected" in t or _ASSERTION.search(t):
+    heads = list(_BLOCK.finditer(t))
+    ends = [h.start() for h in heads[1:]] + [len(t)]
+    return [_block_kind(h, t[h.end():end]) for h, end in zip(heads, ends)]
+
+
+def _policy(text: str) -> bool:
+    return kind(text) in ("outside", "hook") or "Rein's guard rejected" in clean(text)
+
+
+def is_blocked(text: str) -> bool:
+    """No check proved the code red and at least one could not judge it (infrastructure, not run, or
+    unclear): the owner is asked. A timeout alone stays red, as `rein gate` decides."""
+    if _policy(text):
         return False
-    starts = [m.start() for m in _BLOCK.finditer(t)]
-    blocks = [t[a:b] for a, b in zip(starts, starts[1:] + [len(t)])] or [t]
-    return not red_slots(t) & {"lint", "typecheck", "build"} and all(_INFRA.search(b) for b in blocks)
+    found = _blocks(text)
+    if not found:
+        return kind(text) == "infra"
+    return "code" not in found and any(k in found for k in ("infra", "unclear", "blocked"))
 
 
 def is_code(text: str) -> bool:
-    """A check that ran (a gate slot or the task's Verification) judged the code red: never a
-    timeout, infrastructure, a hook or the guard."""
-    t = clean(text)
-    return (kind(t) not in ("outside", "hook") and "Rein's guard rejected" not in t
-            and bool(_JUDGED.search(t)) and not is_infra(t))
+    """A check that ran (a gate slot or the task's Verification) proved the code red."""
+    return not _policy(text) and "code" in _blocks(text)
 
 
 def hint(text: str) -> str:

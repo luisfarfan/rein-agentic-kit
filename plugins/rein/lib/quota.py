@@ -61,15 +61,18 @@ def parse_models(value) -> tuple:
     return out, problems
 
 
-def authorized(models: dict, names: tuple, asked: tuple, agent: str, model: str) -> bool:
-    """May `agent`/`model` (what Orca launched) stand in for the `asked` choice?
+def _same_model(agent: str, a: str, b: str) -> bool:
+    """Equal, or one is a Claude alias (opus) of the other's full id (claude-opus-5-5)."""
+    a, b = a.lower(), b.lower()
+    return a == b or (agent == "claude" and any(
+        short.isalpha() and full.startswith("claude-%s-" % short) for short, full in ((a, b), (b, a))))
 
-    Only lists that name `asked` restrict it; a choice from the built-in routing has none. A model
-    Orca does not report is judged by its agent; a full id matches its alias (claude-opus-5-5, opus)."""
-    lists = [models[n] for n in names if tuple(asked) in models.get(n, ())]
-    words = (model or "").lower().replace(".", "-").split("-")
-    return not lists or any(agent == a and (not model or model == m or m.lower() in words)
-                            for choices in lists for a, m in choices)
+
+def authorized(allowed, agent: str, model: str) -> bool:
+    """May `agent`/`model` (what Orca launched) run under `allowed`, the list its launch was chosen
+    from? An empty list restricts nothing. An unknown agent never passes a restriction; a model
+    Orca does not report is judged by its agent."""
+    return not allowed or any(agent == a and (not model or _same_model(a, model, m)) for a, m in allowed)
 
 
 WINDOWS = ("session", "weekly")

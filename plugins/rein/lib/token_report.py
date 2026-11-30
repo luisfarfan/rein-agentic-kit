@@ -139,6 +139,7 @@ def _parse_iso_ts(raw) -> datetime.datetime | None:
 # summary and ledger row carries this marker so a number is never compared with
 # one produced by the old per-record counting.
 COUNTING = "message-id"
+MAX_DAYS = 36500
 
 
 class _Msg:
@@ -166,14 +167,23 @@ def _num(value) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _text(block: dict) -> str:
+    return block["text"] if isinstance(block.get("text"), str) else ""
+
+
 def _content_blocks(rec: dict) -> list:
-    content = (rec.get("message") or {}).get("content")
+    content = _dict(rec.get("message")).get("content")
     if isinstance(content, str):
         return [{"type": "text", "text": content}]
     return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
 
 
-def _scan(path: str, *, window_start: datetime.datetime | None = None, sessions: bool = False,
+def _scan(path: str, *, window_start: datetime.datetime | None = None,
+          window_end: datetime.datetime | None = None, sessions: bool = False,
           main: bool = False) -> dict:
     """Stream one transcript into deduplicated messages.
 
@@ -217,8 +227,9 @@ def _scan(path: str, *, window_start: datetime.datetime | None = None, sessions:
             rtype = rec.get("type")
 
             if sessions and rtype == "system" and rec.get("subtype") == "compact_boundary":
-                if ts is not None and ts >= window_start:
-                    compactions.append(rec.get("uuid"))
+                if ts is not None and window_start <= ts <= window_end:
+                    uuid = rec.get("uuid")
+                    compactions.append(uuid if isinstance(uuid, str) else None)
                 continue
 
             if sessions and main and rtype == "user":
@@ -228,7 +239,7 @@ def _scan(path: str, *, window_start: datetime.datetime | None = None, sessions:
                     trigger = new
                     if not first_user_seen and not rec.get("isMeta"):
                         first_user_seen = True
-                        brief = _brief_kind("\n".join(b.get("text") or "" for b in blocks if b.get("type") == "text"))
+                        brief = _brief_kind("\n".join(_text(b) for b in blocks if b.get("type") == "text"))
                 for b in blocks:
                     if b.get("type") == "text" and _is_skill_command(b.get("text")):
                         skill = True
@@ -239,9 +250,9 @@ def _scan(path: str, *, window_start: datetime.datetime | None = None, sessions:
             usage = msg.get("usage") or rec.get("usage")
             if not isinstance(usage, dict) or not usage:
                 continue
-            if sessions and (ts is None or ts < window_start):
+            if sessions and (ts is None or not window_start <= ts <= window_end):
                 continue
-            model = msg.get("model") or "unknown"
+            model = msg.get("model") if isinstance(msg.get("model"), str) and msg.get("model") else "unknown"
             if sessions and model == "<synthetic>":
                 continue
             fresh = (
@@ -262,8 +273,8 @@ def _scan(path: str, *, window_start: datetime.datetime | None = None, sessions:
             if sessions and main:
                 for b in _content_blocks(rec):
                     if b.get("type") == "tool_use":
-                        m.tools[b.get("id") or ("anon", len(m.tools))] = _classify_tool(b)
-                        if b.get("name") == "Skill" and _is_skill_name((b.get("input") or {}).get("skill")):
+                        m.tools[b["id"] if isinstance(b.get("id"), str) else ("anon", len(m.tools))] = _classify_tool(b)
+                        if b.get("name") == "Skill" and _is_skill_name(_dict(b.get("input")).get("skill")):
                             skill = True
 
     return {
@@ -279,15 +290,25 @@ def _claim(scans: list) -> int:
     ids (identical usage) are in two files. The owner is the file whose first
     timestamp is earliest -- the original, since a copy cannot start before what
     it copies -- with the file name as the tie-break. That makes the result
-    independent of listing order and of mtimes. A scan carries its `name`.
+    independent of listing order and of mtimes; with equal timestamps the choice
+    (and so the category) is arbitrary but stable. The owner takes the largest
+    usage any copy has, since its own may be partial. A scan carries its `name`.
     """
     far = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
     seen: set = set()
     dropped = 0
+    largest: dict = {}
+    for scan in scans:
+        for m in scan["msgs"]:
+            if m.mid is not None and (m.mid not in largest or m.total > largest[m.mid][0]):
+                largest[m.mid] = (m.total, m.model, m.cr, m.cw, m.inp, m.out)
     for scan in sorted(scans, key=lambda s: (s["start_ts"] or far, s["name"])):
         kept = [m for m in scan["msgs"] if m.mid is None or m.mid not in seen]
         dropped += len(scan["msgs"]) - len(kept)
-        seen.update(m.mid for m in kept if m.mid is not None)
+        for m in kept:
+            if m.mid is not None:
+                seen.add(m.mid)
+                _, m.model, m.cr, m.cw, m.inp, m.out = largest[m.mid]
         scan["msgs"] = kept
     return dropped
 
@@ -869,7 +890,7 @@ def _user_trigger(rec: dict, blocks: list) -> str | None:
         return kind
     if kind is not None:
         return "unknown"
-    text = "\n".join(b.get("text") or "" for b in blocks if b.get("type") == "text")
+    text = "\n".join(_text(b) for b in blocks if b.get("type") == "text")
     if "<task-notification>" in text[:200]:
         return "task-notification"
     return "human" if text.strip() else "unknown"
@@ -916,10 +937,18 @@ def _classify_tool(block: dict) -> tuple:
     if name in _WAIT_TOOLS:
         return True, False
     if name == "Bash":
-        command = (block.get("input") or {}).get("command")
+        command = _dict(block.get("input")).get("command")
         hits = _wait_parts(command) if isinstance(command, str) else []
         return bool(hits), _WATCH_CMD in hits
     return False, False
+
+
+_MODEL = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-\d+)*")
+
+
+def _public_model(model: str) -> str:
+    """A known model's short name, else "other": a deployment name or ARN may hold an account id."""
+    return _short_model(model) if _MODEL.fullmatch(model) else "other"
 
 
 def _median(values: list) -> int:
@@ -974,7 +1003,7 @@ def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.
         try:
             if os.stat(path).st_mtime < cutoff:
                 continue
-            scan = _scan(path, window_start=window_start, sessions=True, main=is_main)
+            scan = _scan(path, window_start=window_start, window_end=now, sessions=True, main=is_main)
         except OSError:
             # Broken symlink, a file that vanished between listing and reading, a
             # directory named *.jsonl, a permission error: counted, never fatal.
@@ -1011,7 +1040,7 @@ def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.
         cats[cat].add_file(msgs)
         by_model: dict = defaultdict(list)
         for m in msgs:
-            by_model[_short_model(m.model)].append(m)
+            by_model[_public_model(m.model)].append(m)
         for model, group in by_model.items():
             models.setdefault((cat, model), _Bucket()).add_file(group)
         if not scan["main"]:
@@ -1170,6 +1199,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.days is not None and args.days > MAX_DAYS:
+        parser.error("--days must be at most %d" % MAX_DAYS)
     if args.days is not None and not args.sessions:
         parser.error("--days needs --sessions")
     if args.sessions:

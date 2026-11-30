@@ -983,7 +983,7 @@ def _episode_stamp(episode) -> str:
 
 # --- the driver ----------------------------------------------------------------
 
-IMPLEMENT_LISTS, AUDIT_LISTS = ("implement", "escalate"), ("audit", "auditRisky")
+AUDIT_LISTS = ("audit", "auditRisky")  # the ship.models keys an audit retry reads again
 
 
 class GatePool:
@@ -1611,49 +1611,56 @@ class _Driver:
                 task.starting = ""
                 self.save()
             return False
-        asked = (task.agent, task.model)
-        task.starting = ""
-        task.dispatch_id, task.status = str(row["dispatchId"]), "running"
-        self._record_worktree(task.repo, self._row_worktree(row))
         provider = str(((row.get("projection") or {}).get("provider") or {}).get("id") or "")
+        agent, model = self.launched_as(row, provider) if task.allowed else (provider, "")
+        # Judged before anything is saved, and `starting` is cleared in that same save: a kill at
+        # any point leaves either the start still to be judged or the judged worker.
+        task.starting, task.dispatch_id, task.status = "", str(row["dispatchId"]), "running"
+        self._record_worktree(task.repo, self._row_worktree(row))
         if provider:
             task.agent = provider
         if task.agent and task.agent not in self.state.launched_agents:
             self.state.launched_agents.append(task.agent)
+        refused = self.mark_refused(task, agent, model)
         self.save()
         self.say("%s: adopted worker %s, started before the driver could record it" % (task.id, task.dispatch_id))
-        agent, model = self.launched_as(task.dispatch_id, provider)
-        self.refuse_unlisted_worker(task, asked, agent, model)
+        if refused:
+            self.stop_refused(task)
         return True
 
-    def launched_as(self, dispatch_id, provider="") -> tuple:
-        """What Orca says an adopted worker runs: `(agent, model)`, "" for what it does not say."""
+    def launched_as(self, row, provider="") -> tuple:
+        """What Orca says the worker in this worker-list row runs: `(agent, model)`, "" when it does not say."""
         try:
-            worker = self.client.worker_show(dispatch_id).get("worker") or {}
+            worker = self.client.worker_show(str(row["dispatchId"])).get("worker") or {}
             launch = oc.effective_launch_of(worker.get("startOptions") or {})
-        except (OrcaError, AttributeError):  # unreadable: judged by the provider Orca listed
+        except OrcaError as exc:
+            if is_transient(exc):
+                raise  # nothing was saved: the next look judges it
+            launch = {}
+        except AttributeError:
             launch = {}
         return str(launch.get("agent") or provider or ""), str(launch.get("model") or "")
 
-    def refuse_unlisted_worker(self, task, asked, agent, model) -> bool:
-        """Orca launched a worker outside ship.models: never take its result. The owner's answer
-        to a `timeout` gate stops it with proof (or fences it) before any other worker starts."""
-        if (not agent or self.cfg.override is not None or self.state.forced_implementer
-                or quota.authorized(self.cfg.models, IMPLEMENT_LISTS, asked, agent, model)):
+    def mark_refused(self, task, agent, model) -> bool:
+        """Mark (the caller saves) a worker Orca launched outside the list its launch was chosen
+        from: its result is never taken. The owner's answer to the `timeout` gate stops it with
+        proof, or fences it, before any other worker starts."""
+        if quota.authorized(task.allowed, agent, model):
             return False
-        task.refused, task.status = "%s/%s" % (agent, model or "?"), "gated"
+        task.refused, task.status = "%s/%s" % (agent or "an unknown agent", model or "?"), "gated"
         self.state.pending_gates.append({
             "task_id": task.id, "kind": "timeout", "message_id": "", "options": ["retry", "skip"],
             "question": "Orca launched %s for task %s, which ship.models does not authorize. Rein asked it to "
                         "stop and will not take its result. Check what it left in the worktree, then retry (a "
                         "fresh worker, once this one is confirmed stopped) or skip." % (task.refused, task.id)})
-        self.save()  # before the stop: a restart must not take this worker's result either
+        return True
+
+    def stop_refused(self, task) -> None:
         try:
             self.client.worker_stop(task.dispatch_id)
         except OrcaError as exc:
             self.say("could not stop %s: %s" % (task.dispatch_id, exc))
         self.open_pending()
-        return True
 
     def _setup_gate(self, task, question, dialog=False, quiet=False):
         task.dispatch_id = ""
@@ -1862,9 +1869,11 @@ class _Driver:
             task.agent, task.model = launch["agent"], launch.get("model") or a.model
         if task.agent and task.agent not in self.state.launched_agents:
             self.state.launched_agents.append(task.agent)  # the audit avoids the provider that really ran
+        # A start that reports no agent ran the one it was asked for; a model it names is checked.
+        refused = self.mark_refused(task, str(launch.get("agent") or a.agent), str(launch.get("model") or ""))
         self.save()
-        if self.refuse_unlisted_worker(task, (a.agent, a.model), str(launch.get("agent") or ""),
-                                       str(launch.get("model") or "")):
+        if refused:
+            self.stop_refused(task)
             return
         self.say("%s dispatched to %s/%s (%s)" % (task.id, task.agent, task.model, task.dispatch_id))
 
@@ -2392,7 +2401,6 @@ class _Driver:
             # Persisted before the start, with what reading the verdict needs: a kill mid-start
             # is adopted on resume instead of starting a second auditor.
             self.state.audit_starting = task_id
-            self.state.audit_asked = [a.agent, a.model]
             self.state.audit_root = audit_root
             self.state.audit_baseline = _episode_stamp(_gate.latest_episode(audit_root, self.change))
             self.state.audit_guard_before = self.audit_guard_snapshot(repo)
@@ -2427,8 +2435,8 @@ class _Driver:
             self.say("Orca launched %s/%s for the audit, not %s/%s%s" % (
                 agent, model, a.agent, a.model,
                 " -- it also implemented part of this change" if agent in self.state.launched_agents else ""))
-            if self.refused_auditor(agent, str(launch.get("model") or "")):
-                return
+        if self.refused_auditor(agent, str(launch.get("model") or "")):
+            return
         self.save()
         self.say("audit started on %s/%s in %s (%s)" % (agent, model, audit_root, self.state.audit_dispatch))
 
@@ -2436,8 +2444,7 @@ class _Driver:
         """Stop the auditor just started or adopted when the configuration does not allow it."""
         if agent in self.cfg.audit_exclude:
             self.refuse_excluded_auditor(agent, model)
-        elif agent and self.state.audit_asked and not quota.authorized(
-                self.cfg.models, AUDIT_LISTS, tuple(self.state.audit_asked), agent, model):
+        elif not quota.authorized(self.state.audit_allowed, agent, model):
             self.refuse_excluded_auditor(agent, model, "ship.models")
         else:
             return False
@@ -2458,7 +2465,7 @@ class _Driver:
                         "stopped it and will not read its verdict. Retry starts the audit again (change "
                         "%s in flow.config.json first if needed; Rein reads it again), or skip "
                         "ends the audit unapproved." % (
-                            agent, model or "?", "which ship.models does not authorize" if key == "ship.models" else
+                            agent or "an unknown agent", model or "?", "which ship.models does not authorize" if key == "ship.models" else
                             "a provider ship.auditExclude excludes (%s)" % ", ".join(self.cfg.audit_exclude), key)})
         self.save()
         self.say("stopped the auditor %s: %s is %s" % (
@@ -2472,13 +2479,15 @@ class _Driver:
         row = self._started_row(self.state.audit_starting, rows)
         if row is None and keep:
             return False
+        provider = str((((row or {}).get("projection") or {}).get("provider") or {}).get("id") or "")
+        restricted = self.state.audit_allowed or self.cfg.audit_exclude
+        launched = self.launched_as(row, provider) if row is not None and restricted else (provider, "")
         self.state.audit_starting = ""
         if row is not None:
             self.state.audit_dispatch = str(row["dispatchId"])
             self.state.audit_started_at = 0.0
             self.say("adopted audit worker %s, started before the driver could record it" % self.state.audit_dispatch)
-            provider = str(((row.get("projection") or {}).get("provider") or {}).get("id") or "")
-            if self.refused_auditor(*self.launched_as(self.state.audit_dispatch, provider)):
+            if self.refused_auditor(*launched):
                 return True
         self.save()
         return row is not None

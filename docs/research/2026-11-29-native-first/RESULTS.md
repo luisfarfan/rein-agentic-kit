@@ -29,16 +29,16 @@ rows recorded with the old method are shown as not comparable.
 | REIN auditors | 0.32B | 0.7% |
 
 - Cache reads are 98.1% of the total. Opus processed 87.8%.
-- **Subagents running on Opus are the largest single item: 15.83B, 34.9% of everything,
-  and 90% of all subagent turns.** The transcripts do not say how much of that was a
+- **Subagents running on Opus are the second-largest item: 15.83B, 34.9% of everything and
+  90% of all subagent turns.** Interactive sessions on Opus are slightly larger (15.92B). The transcripts do not say how much of that was a
   deliberate choice and how much was inherited.
 - All of REIN's Claude implementation workers ran on Sonnet.
 - The median peak context was 679k in Plan/Discover sessions and 171k in subagents. The
   window had 136 compactions.
 - Turns that followed a background notification took 30.7% of main-session tokens (21.5%
   of turns). They include the real work done after it, so this is **not** all waste.
-- Turns that only waited or polled were at least 0.7% of main-session tokens. The
-  classifier is strict, so this is a lower bound. `rein watch`-only turns were 25, or
+- Turns that only waited or polled were about 0.68% of main-session tokens. The
+  classifier is strict, so some waits are missed. `rein watch`-only turns were 25, or
   0.03%. The 60-second loop was a design defect, but **not** a large cost in this window.
 
 Implementation, planning, supervision and retries inside interactive sessions and
@@ -52,14 +52,15 @@ subagents cannot be separated reliably, so no share is given for them.
 | Infrastructure failure, hung check, gate left by an earlier version | Before: `retry` started another implementer. Now it runs only the check again (`tests/test_model_policy.py`, `tests/test_ship_async_gates.py`) |
 | Lost question after a restart | Asked again from the saved state, with no new worker (`tests/test_model_policy.py`) |
 | Repeated code failures | Opt-in escalation after two, only with measured capacity |
-| Orca launches another model | Stopped, and its work or verdict is never taken (end-to-end tests with a fake Orca) |
+| Orca launches another model | In Ship and Quick audits: asked to stop, and its result is not taken. The allowed list is saved before a Ship launch and checked again on adoption (tests on a fake Orca, no live run). Quick cannot check which implementer Orca started, and code a refused worker left stays in the worktree for the owner to check |
 | Long wait | Before: up to one model turn per 60-second window, so up to 45 in a 45-minute wait. Now an untimed watch needs none while it waits, and a detached run needs none at all. This is how the commands work, not a measured saving |
 | Host with no wake promise | The run stays detached and its questions stay pending (instructions; no live test) |
 | Certification by the consumer | Already supported by `gate.integrationReady`: the repository gate becomes the task tier, and without a valid handoff the full gate runs here |
 
 One real Native + Delegation case is this change itself. An advanced main session directed
 it and wrote the core, a Sonnet subagent wrote the token report, and an independent
-advanced reviewer found 5 blocking defects in the core that its author's tests had missed.
+advanced reviewer found 5 blocking defects that the author's tests had missed, then 4 more
+(mostly incomplete fixes) in the next round.
 That is one case with no control.
 
 ## Limits

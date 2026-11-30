@@ -426,6 +426,7 @@ def start_quick(
     # 5. Record, only after Orca succeeded
     record = quick.new_record(repo_name, workspace, base, base_sha, agent, model,
                               sentence, linear, now(), allow_config=_guard.declared_paths(allow_config))
+    record["policy_root"] = os.path.abspath(repo_path)  # whose ship.models the audit obeys
     if handle:
         record["terminal"] = handle  # where `rein quick answer` types the owner's answers
     record["outside_before"] = {p: v for p, v in outside_before.items() if p != os.path.realpath(workspace)}
@@ -653,7 +654,15 @@ def _main_checkout(workspace: str) -> str:
     except (OSError, subprocess.SubprocessError):
         return workspace
     common = done.stdout.strip()
-    return os.path.dirname(common) if done.returncode == 0 and os.path.basename(common) == ".git" else workspace
+    main = os.path.dirname(common)
+    if done.returncode or os.path.basename(common) != ".git":
+        return workspace
+    try:  # a bare `proj/.git` has no checkout beside it, so no config either
+        inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=main,
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return workspace
+    return main if inside.returncode == 0 and inside.stdout.strip() == "true" else workspace
 
 
 def _audit(workspace: str, record: dict, changed: list, limits: dict, client: OrcaClient,
@@ -663,7 +672,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     name = os.path.basename(workspace)
     change = "quick-" + name
     rounds = int(record.get("audit_rounds") or 0)
-    pick = quick.reviewer(limits, brake_percent, models)
+    pick, allowed = quick.reviewer_choice(limits, brake_percent, models)
     if pick is None:
         for provider in ('claude', 'codex'):
             reason = quota.brake_reason(limits, provider, brake_percent)
@@ -693,7 +702,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     dispatch_id = oc.dispatch_id_of(started)
     launch = oc.effective_launch_of(started)
     agent, model = str(launch.get("agent") or pick[0]), str(launch.get("model") or "")
-    if not quota.authorized(models or {}, ship.AUDIT_LISTS, pick, agent, model):
+    if not quota.authorized(allowed, agent, model):
         _stop_worker(client, dispatch_id, say)
         say("Orca launched %s/%s for the audit, which ship.models does not authorize: stopped, and no "
             "verdict is taken" % (agent, model or "?"))
@@ -906,7 +915,9 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     resolved = _detect.resolve(workspace)
     cfg = ship_decide.ShipConfig.from_flow_config(resolved)
     # Who may audit is the launching checkout's policy: an untracked config is not in this worktree.
-    policy = ship.launch_config(_main_checkout(workspace))
+    saved = record.get("policy_root")
+    policy = ship.launch_config(saved if isinstance(saved, str) and os.path.isdir(saved)
+                                else _main_checkout(workspace))
     if policy.models_errors:
         for line in policy.models_errors:
             say(line)

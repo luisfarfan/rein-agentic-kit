@@ -415,11 +415,18 @@ def _claude_usable(limits: dict, cfg: ShipConfig) -> bool:
 
 def audit_model(changed_files: list, implementer_agents: list, cfg: ShipConfig,
                 limits: dict | None = None, reaudit: bool = False, exclude=()) -> tuple:
+    """The `(agent, model)` of `audit_choice`."""
+    return audit_choice(changed_files, implementer_agents, cfg, limits, reaudit, exclude)[0]
+
+
+def audit_choice(changed_files: list, implementer_agents: list, cfg: ShipConfig,
+                 limits: dict | None = None, reaudit: bool = False, exclude=()) -> tuple:
     """Opus for risky or large changes; otherwise a reviewer under the brake, preferring
     a provider that did not implement. A re-audit (after a fix round) is never Opus: it
     only verifies the earlier findings. Opus obeys the brake like any reviewer, and Claude is
     never picked on unknown usage. When every reviewer is braked, the first one, so the
-    caller can see the brake and ask the owner. `ship.models.audit` / `.auditRisky` replace those choices. `("", "")` when Orca refused every reviewer. `exclude`
+    caller can see the brake and ask the owner. `ship.models.audit` / `.auditRisky` replace those choices. Returns `((agent, model), the list it was chosen
+    from)`, [] for the built-in choices; `("", "")` when no reviewer may run. `exclude`
     (the run's Orca refusals) adds to `cfg.audit_exclude` (ship.auditExclude), never replaces it."""
     limits = limits or {}
     exclude = set(exclude) | set(cfg.audit_exclude)
@@ -431,21 +438,21 @@ def audit_model(changed_files: list, implementer_agents: list, cfg: ShipConfig,
         able = [m for m in cfg.models["auditRisky"] if m[0] not in exclude and (m[0] != "claude" or claude)
                 and quota.availability(limits, m[0], cfg.brake_percent) == "available"]
         if able:
-            return next((m for m in able if m[0] not in used), able[0])
+            return next((m for m in able if m[0] not in used), able[0]), cfg.models["auditRisky"]
         if not cfg.models.get("audit"):
-            return "", ""  # the list is a restriction: never the built-in reviewers
+            return ("", ""), []  # the list is a restriction: never the built-in reviewers
     elif demanding and claude and not cfg.models.get("audit"):
-        return quota.OPUS
+        return quota.OPUS, []
     preferred = cfg.models.get("audit")
     pool = [m for m in (preferred or (quota.SONNET, quota.CODEX)) if m[0] != "claude" or claude]
     if not preferred and (limits.get("antigravity") or {}).get("weekly") is not None and quota.ANTIGRAVITY[0] not in used:
         pool.append(quota.ANTIGRAVITY)  # a last resort, never reviewing its own work
     pool = [m for m in pool if m[0] not in exclude]  # Orca refused to start these
     if not pool:
-        return "", ""
+        return ("", ""), []
     fresh = [m for m in pool if m[0] not in used]
     choices = fresh + [m for m in pool if m not in fresh]
-    return quota.first_unbraked(choices, limits, cfg.brake_percent)
+    return quota.first_unbraked(choices, limits, cfg.brake_percent), preferred or []
 
 
 # --- helpers ----------------------------------------------------------------
@@ -1050,7 +1057,11 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         batch = batch[:max(0, 1 - len(active))]
     chosen = (agent, model)
     for task in batch:
-        agent, model = _escalated(state, task, event.limits, cfg) or chosen
+        stronger = _escalated(state, task, event.limits, cfg)
+        agent, model = stronger or chosen
+        free = cfg.override is not None or state.forced_implementer  # the owner's own choice
+        task.allowed = [list(m) for m in cfg.models.get("escalate" if stronger else "implement") or ()
+                        if not free]
         actions.append(Dispatch(task.id, task.repo, _worktree(state, task.repo), agent, model))
         task.status = "running"
         task.agent, task.model = agent, model
@@ -1193,7 +1204,7 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         _release_held(task, actions)
         task.status = "done"
         _settle(state, actions)
-    elif event.exit_code == 126 or triage.is_infra(event.reason):
+    elif event.exit_code == 126 or triage.is_blocked(event.reason):
         task.status = "gated"
         task.check_blocked = triage.clean(event.reason)[:GATE_FAILURE_CAP] or "no reason given"
         _open(state, actions, task.id, check_blocked_question(task), CHECK_OPTIONS, "task_gate")
@@ -1580,7 +1591,8 @@ def _on_changes_computed(state: ShipState, event: ChangesComputed, cfg: ShipConf
         return
     implementers = state.launched_agents or state.implementer_agents  # what Orca ran, not what was asked
     # audit_model also applies ship.auditExclude: permanent, while the run's Orca refusals are reset below.
-    agent, model = audit_model(state.changed_files, implementers, cfg, event.limits,
+    (agent, model), allowed = audit_choice(
+        state.changed_files, implementers, cfg, event.limits,
                                reaudit=state.audit_rounds > 0, exclude=state.audit_excluded)
     if not agent:
         refused = ", ".join(state.audit_excluded)
@@ -1609,6 +1621,7 @@ def _on_changes_computed(state: ShipState, event: ChangesComputed, cfg: ShipConf
               "usable capacity is reported, or skip the audit (the change stays unapproved)?" % braked,
               ["retry", "skip"], "setup")
         return
+    state.audit_allowed = [list(m) for m in allowed]
     actions.append(StartAudit(agent, model))
 
 
