@@ -65,8 +65,12 @@ independent repositories ([fixture](live/fixture.py)). Hidden checks scored the 
 removed. All three modes passed every
 one, committed their work and left no uncommitted files. For Ship, the same task was written
 as a two-task plan, and an empty `tests/__init__.py` was added so each Verification could run
-one module. Native had 4 tool calls denied by its permission settings, which may have
-affected its time.
+one module. The headless permission settings got in the way of both other modes. Native
+had 4 tool calls denied. In Native + Delegation, each subagent had a command denied and the
+director had to resume both, had two commands blocked itself and made two wrong-path
+errors. That extra work is included in the figures and was not measured separately.
+Native's time is its reported duration, Native + Delegation's is the time between the two
+result files, and Ship's runs from just before launch until the watch ended.
 
 | | Native | Native + Delegation | Ship |
 | --- | ---: | ---: | ---: |
@@ -82,9 +86,10 @@ affected its time.
 work was not measured. Between launch and finish, that session spent no turns waiting: one
 untimed background watch ended when the run did, and the host resumed the session.
 
-- **Delegating this task cost more and used about twice as much Opus.** Directing and
-  reviewing cost more than writing two short functions. Delegate separable work that is
-  large enough to pay for that; a cheaper model alone does not make it cheaper.
+- **In this run, delegating cost more and used about twice as much Opus.** The denied
+  commands and resumed subagents are part of that, so the run does not show how much came
+  from directing and reviewing. It does show that a cheaper implementer does not by itself
+  make a task cheaper.
 - Ship was the slowest and processed the most tokens, but it also ran the gates and an
   independent audit. Its cheap-model policy worked in a live run: each launch saved its
   `claude/sonnet` list and each task needed one dispatch.

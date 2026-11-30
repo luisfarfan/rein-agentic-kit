@@ -122,7 +122,7 @@ criteria goes straight to a quick check and then implementation.
 | Use | When |
 | --- | --- |
 | **Native** (default) | One session can do the work |
-| **Native + delegation** | The main session decides and integrates; native subagents on cheaper models do separable work big enough to repay the briefing and review (on [a small task](docs/research/2026-11-29-native-first/RESULTS.md) delegating cost more) |
+| **Native + delegation** | The main session decides and integrates; native subagents on cheaper models do separable work big enough to repay the coordination (it did not save in [one small, uncontrolled run](docs/research/2026-11-29-native-first/RESULTS.md)) |
 | **Discover / Plan** | An open question could change the solution / requirements or dependencies need a checkable plan |
 | **Quick** | You want one separate worker for a small change |
 | **Ship** | Parallel tasks, several providers, recovery or saved state are worth the coordination |
