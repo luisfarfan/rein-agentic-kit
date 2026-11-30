@@ -726,7 +726,8 @@ account is the owner's choice, within the provider's terms.
 ### What a red check proves
 
 REIN judges each red check from its structured result, and looks for environment failures in its
-**whole** output, not only in the excerpt. No model is involved.
+**whole** output, not only in the excerpt, as a terminal would finally show it: progress text
+that was overwritten doesn't count. No model is involved.
 
 | Verdict | Evidence | What happens |
 |---|---|---|
