@@ -488,7 +488,8 @@ def audit_basis(choice: tuple, changed_files: list, cfg: ShipConfig, reaudit: bo
     else:
         first = (cfg.models.get("audit") or [quota.SONNET])[0]
     return "%s:%s" % ("risky" if demanding else "reaudit" if reaudit else "normal",
-                      "pending" if not choice[0] else "preferred" if tuple(choice) == tuple(first) else "alternative")
+                      "pending" if not choice[0] else "preferred" if quota.authorized([first], *choice, strict=True)
+                      else "alternative")
 
 
 # --- helpers ----------------------------------------------------------------
@@ -509,7 +510,8 @@ def _stronger(state: ShipState, task: TaskState, cfg: ShipConfig) -> list:
     if cfg.override is not None or state.forced_implementer:
         return []
     return [m for m in cfg.models.get("escalate") or ()
-            if task.escalated or not (task.agent and task.model and quota.authorized([m], task.agent, task.model))]
+            if task.failed_escalated or not (task.failed_on and all(task.failed_on)
+                                             and quota.authorized([m], *task.failed_on))]
 
 
 def _escalated(state: ShipState, task: TaskState, limits: dict, cfg: ShipConfig):
@@ -677,6 +679,7 @@ def _start_audit(state: ShipState, actions: list) -> None:
     state.changed_files = []
     # The diff is I/O: the driver computes it and answers with ChangesComputed,
     # which picks the auditor (risky or large changes go to Opus).
+    state.audit_reviewed, state.audit_basis = False, ""  # the last round's reviewer is not this one's
     actions.append(ComputeChanges())
 
 
@@ -1144,7 +1147,10 @@ def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, action
     sig = triage.signature(reason)
     repeated = bool(sig) and sig == task.failure_sig
     task.failure_sig = sig
-    task.needs_stronger = False
+    task.needs_stronger, task.failed_escalated = False, task.escalated
+    task.failed_on = [task.agent, task.model]
+    if not task.model and task.identity == "unverified":
+        task.failed_on = list(task.requested.partition("/")[::2])  # the best that is known
     if triage.is_code(checks) and defects:
         # Two different failures may be one flaky suite: only the same defect twice says a repair failed.
         same = bool(set(defects) & set(task.failing))
@@ -1717,6 +1723,7 @@ def _on_changes_failed(state: ShipState, event: ChangesFailed, actions: list) ->
         return
     if state.audit_dispatch or _owner_gate_open(state, *AUDIT_HOLDS):
         return
+    state.audit_reviewed, state.audit_basis = False, ""
     _open(state, actions, None,
           "Rein could not list the changed files, so the audit cannot start: %s" % event.error[:600],
           ["retry", "skip"], "setup")

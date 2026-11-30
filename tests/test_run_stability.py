@@ -57,7 +57,7 @@ class Classification(unittest.TestCase):
                 self.assertEqual(kind(slot, line, "    at write (node:fs:923:3)"), "infra", (slot, line))
 
     def test_a_compiler_diagnostic_is_code_whatever_else_failed(self):
-        for line in (TS, "app/x.py:3: error: Incompatible types", "  3:14  error  no-unused-vars"):
+        for line in (TS, "app/x.py:3: error: Incompatible types  [assignment]", "  3:14  error  'x' is never used  no-unused-vars"):
             self.assertEqual(kind("build", line, infra_seen=["ECONNREFUSED"]), "code", line)
         self.assertEqual(kind("build", TS, "npm error ENOTFOUND"), "unclear", "both in the failure itself")
 
@@ -77,8 +77,9 @@ class Classification(unittest.TestCase):
             self.assertEqual(kind("test", "E   assert 1 == 2", exit_code=code), "unclear", code)
 
     def test_real_defects_stay_code(self):
-        for slot, line in (("test", "E   assert 1 == 2"), ("test", "AssertionError: x"), ("test", "TypeError: x"),
-                           ("test", "    Expected: 1"), ("test", "x_test.go:9: got 1, want 2"), ("build", TS),
+        for slot, line in (("test", "E   assert 1 == 2"), ("test", "AssertionError: x"),
+                           ("test", "    Expected: 1\n    Received: 2"), ("test", "    - Expected\n    + Received"),
+                           ("test", "    x_test.go:9: got 1, want 2"), ("build", TS),
                            ("test", "assertion `left == right` failed")):
             self.assertEqual(kind(slot, line, exit_code=1), "code", (slot, line))
 
@@ -132,28 +133,49 @@ class RealisticOutput(unittest.TestCase):
                 ("test", "botocore.exceptions.NoCredentialsError: Unable to locate credentials"),
                 ("test", "requests.exceptions.HTTPError: 503 Server Error"), ("test", "TypeError: fetch failed"),
                 ("test", "Received SIGTERM, shutting down"), ("test", "Expected environment is not ready"),
-                ("test", "KeyError: 'DATABASE_URL'"), ("build", "SyntaxError: Unexpected token '??='")):
+                ("test", "KeyError: 'DATABASE_URL'"),
+                ("test", "TypeError: crypto.hash is not a function"),
+                ("build", "x.py:12: DeprecationWarning: old\nerror: command 'gcc' failed: No such file or directory"),
+                ("build", "/v/site-packages/s.py:9: SetuptoolsDeprecationWarning: old"),
+                ("test", "ERR_PNPM_UNSUPPORTED_ENGINE Unsupported environment\nExpected version: >=20\nGot: v18.0.0"),
+                ("test", "Received signal: SIGTERM"),
+                ("build", 'gen.go:12: running "protoc": exec: "protoc": executable file not found in $PATH'),
+                ("lint", "scripts/lint.sh:12: command not found: ruff"), ("build", "gen.py:33: Connection refused"),
+                ("build", "src/gen.ts:10: Can't reach database server"),
+                ("build", "main.go:5:2: missing go.sum entry for module providing package example.org/x"),
+                ("build", "main.go:5:2: module lookup disabled by GOPROXY=off"),
+                ("build", "x.c:1:10: fatal error: openssl/ssl.h: No such file or directory"),
+                ("build", "src/T.java:3: error: package org.junit does not exist"),
+                ("typecheck", 'a.py:1: error: Library stubs not installed for "requests"  [import-untyped]'),
+                ("typecheck", '  /x/a.py:1:8 - error: Import "x" could not be resolved (reportMissingImports)'),
+                ("typecheck", "src/a.ts(1,1): error TS2580: Cannot find name 'require'."),
+                ("lint", "  1:8  error  Unable to resolve path to module 'lodash'  import/no-unresolved"),
+                ("build", "error[E0463]: can't find crate for `std`"),
+                ("build", "SyntaxError: Unexpected token '??='")):
             self.assertNotEqual(kind(slot, *text.splitlines()), "code", (slot, text))
 
     def test_a_diagnostic_that_quotes_an_environment_failure_is_still_one(self):
         for line in ("""src/a.ts(3,5): error TS2345: Argument '"ECONNREFUSED"' is not assignable""",
                      "  3:7  error  'ENOTFOUND' is assigned a value but never used  no-unused-vars",
                      "src/a.py:3:1: F841 Local variable `MemoryError` is assigned", "./a.go:3:4: undefined: foo",
-                     "  --> src/main.rs:3:5", "src/a.py:3: error: Incompatible types"):
+                     "error[E0308]: mismatched types", "src/a.py:3: error: Incompatible types  [assignment]",
+                     "  /x/a.py:3:5 - error: Operator not supported (reportOperatorIssue)"):
             self.assertEqual(kind("build", "# pkg", line, "Found 1 error."), "code", line)
         self.assertEqual(kind("build", "./a.go:3:4: undefined: foo", "proxy: i/o timeout"), "unclear")
 
-    def test_runners_name_tests_not_counts_packages_or_files(self):
+    def test_two_failures_share_an_id_only_for_the_same_proven_defect(self):
+        def ids(text):
+            return set(triage.defect_ids("test", text.splitlines()))
         for a, b in (("FAIL: test_a (t.T.test_a)\nFAILED (failures=1)", "FAIL: test_b (t.T.test_b)\nFAILED (failures=1)"),
-                     ("--- FAIL: TestX/a (0.00s)\n--- FAIL: TestX (0.00s)\nFAIL\nFAIL\tex/pkg\t0.2s",
-                      "--- FAIL: TestX/b (0.00s)\n--- FAIL: TestX (0.00s)\nFAIL\nFAIL\tex/pkg\t0.3s"),
-                     ("FAIL src/a.test.ts\n  ● suite › adds\nTests: 1 failed", "FAIL src/a.test.ts\n  ● suite › takes\nTests: 1 failed"),
-                     (" FAIL  src/a.test.ts > s > adds", " FAIL  src/a.test.ts > s > takes")):
-            found = [triage.failing_names(x) for x in (a, b)]
-            self.assertTrue(all(found), (a, found))
-            self.assertFalse(found[0] & found[1], found)
-            self.assertFalse(set(triage.defect_ids("test", a.splitlines())) & set(triage.defect_ids("test", b.splitlines())))
-            self.assertEqual(triage.failing_names(a), triage.failing_names(a.replace("0.00s", "1.50s")))
+                     ("--- FAIL: TestX/a (0.00s)\nFAIL\tex/pkg\t0.2s", "--- FAIL: TestX/b (0.00s)\nFAIL\tex/pkg\t0.2s"),
+                     ("FAIL src/a.test.ts\n  ● suite › adds", "FAIL src/a.test.ts\n  ● suite › takes"),
+                     ("FAILED t.py::a - assert 1 == 2\nERROR t.py::db - OperationalError: locked",
+                      "FAILED t.py::b - assert 3 == 4\nERROR t.py::db - OperationalError: locked"),
+                     ("FAILED t.py::a - assert 1 == 2\nFAILED t.py::db - OperationalError: locked",
+                      "FAILED t.py::b - assert 3 == 4\nFAILED t.py::db - OperationalError: locked")):
+            self.assertFalse(ids(a) & ids(b), (a, b))
+        self.assertTrue(ids("FAILED t.py::a - assert 1 == 2") & ids("FAILED t.py::a - AssertionError: 5\nother"))
+        self.assertTrue(ids("--- FAIL: TestX (0.01s)") & ids("--- FAIL: TestX (1.20s)"), "only the timing differs")
         self.assertEqual(triage.failing_tests("FAILED (failures=1)"), [], "never run alone as a test")
 
     def test_large_or_hostile_output_stays_fast(self):
@@ -292,6 +314,16 @@ class Escalation(unittest.TestCase):
             new, _ = sd.decide(state, sd.GateResolved("g", "retry"), self.CFG)
             self.assertEqual(new.tasks["1"].needs_stronger, kept)
 
+    def test_a_start_that_never_happened_does_not_hide_the_model_that_failed(self):
+        for failed in (("claude", "sonnet"), ("codex", "m")):
+            cfg = config(escalate=["/".join(failed), "claude/opus"])
+            state, _ = self.twice(cfg)
+            state.tasks["1"].failed_on = list(failed)
+            for now in (1.0, 2.0, 3.0):
+                state, actions = sd.decide(state, sd.Tick(now, OK), cfg)
+                self.assertEqual([(a.agent, a.model) for a in actions if isinstance(a, sd.Dispatch)], [quota.OPUS])
+                state.tasks["1"].status = "pending"
+
     def test_what_is_not_a_proven_defect_never_escalates(self):
         for checks in (("unproven",), ("timeout",), ("policy", "code")):
             state, actions = self.twice(self.CFG, checks)
@@ -339,6 +371,47 @@ class AuditPolicy(unittest.TestCase):
         for basis in ("risky:preferred", "risky:alternative", "risky:pending"):
             self.assertIn("high-risk", ship.audit_words(basis))
         self.assertIn("not recorded", ship.audit_words(""))
+
+
+class AuditorCredit(unittest.TestCase):
+    """Whose audit it was, by the auditor that ran: through adoption, substitution and another round."""
+
+    def driver(self, launch, **state):
+        driver = ship._Driver.__new__(ship._Driver)
+        driver.state, driver.say = state_of(status="done"), lambda text: None
+        values = dict(phase="auditing", audit_starting="t9", audit_requested="claude/sonnet",
+                      audit_start_basis="normal:preferred", changed_files=["x.py"])
+        for key, value in dict(values, **state).items():
+            setattr(driver.state, key, value)
+        driver.cfg = sd.ShipConfig()
+        driver.save = driver.open_pending = lambda: None
+        driver.record, driver.client = lambda events: None, mock.Mock()
+        driver.client.worker_show.return_value = {"worker": {"startOptions": {"launch": {"effective": launch}}}}
+        driver.adopt_audit([{"taskId": "t9", "dispatchId": "d9"}])
+        return driver.state
+
+    def test_an_adopted_auditor_keeps_its_own_basis(self):
+        for later in ("normal:pending", "normal:alternative"):  # its start failed, or the owner retried
+            state = self.driver({"agent": "claude", "model": "claude-sonnet-5-5"}, audit_basis=later)
+            event = sd.AuditVerdict("APPROVED", 0, [], [])
+            new, _ = sd.decide(state, event, sd.ShipConfig())
+            [found] = run_events.of(state, event, new, 1.0)
+            self.assertEqual((found["basis"], new.audit_basis, new.audit_reviewed),
+                             ("normal:preferred", "normal:preferred", True))
+
+    def test_a_substituted_auditor_is_not_the_preferred_one(self):
+        state = self.driver({"agent": "codex", "model": "x"}, audit_basis="normal:preferred")
+        self.assertEqual((state.audit_identity, state.audit_basis), ("substituted", "normal:alternative"))
+
+    def test_the_next_round_does_not_inherit_the_last_reviewer(self):
+        state = state_of(status="done")
+        state.phase, state.audit_basis, state.audit_reviewed, state.audit_rounds = "auditing", "normal:preferred", True, 1
+        new, _ = sd.decide(state, sd.ChangesFailed("git"), sd.ShipConfig())
+        self.assertEqual((new.audit_reviewed, new.audit_basis), (False, ""))
+        state.phase, state.worktrees = "fixing", {}
+        new, actions = sd.decide(state, sd.Tick(1.0, OK), sd.ShipConfig())
+        self.assertIn(sd.ComputeChanges(), actions)
+        self.assertEqual((new.audit_reviewed, new.audit_basis), (False, ""))
 
 
 class Adoption(unittest.TestCase):
@@ -511,7 +584,8 @@ class Hygiene(unittest.TestCase):
             self.assertEqual(([e["verdict"] for e in found], new.audit_reviewed), (want, bool(want)))
 
     def test_a_private_model_name_never_reaches_a_record(self):
-        for name in ("claude/acme-corp-prod", "codex/123456789012", "claude/claude-sonnet-123456789012"):
+        for name in ("claude/acme-corp-prod", "codex/123456789012", "claude/claude-sonnet-123456789012",
+                     "claude/sonnet-12-34-56-78-90-12"):
             self.assertEqual(run_events._public(name).split("/")[1], "other", name)
         self.assertEqual(run_events._public("claude/claude-sonnet-5-5"), "claude/claude-sonnet-5-5")
         e = run_events.launched("audit", "", "claude/arn:aws:bedrock:us:123456789012:x", "my-host/secret", "substituted")

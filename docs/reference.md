@@ -703,7 +703,7 @@ never pass. Without `gate.outsideIgnore` every change counts.
   that weekly capacity for advanced work. If the list only has Claude entries, only the brake applies.
 - `escalate`: when the **same code defect** comes back after a worker tried to fix it, the next worker
   uses this list, but only with measured capacity and within `ship.maxRetries`. The same defect means an
-  identical failure, or a failing test in common; a different one starts the count again, so two
+  identical failure in the same check, or a pytest test whose summary line shows its unmet assertion both times; a different one starts the count again, so two
   different flaky tests don't escalate. Infrastructure, hooks, the guard, capacity waits, timeouts and
   failures with no readable cause never count. An identical failure otherwise asks you, as it does
   without this list, when no listed model has measured capacity, when the only ones listed are the one
@@ -730,11 +730,11 @@ REIN judges each red check from its structured result, and looks for environment
 
 | Verdict | Evidence | What happens |
 |---|---|---|
-| code | an unmet expectation, an exception or, in `lint`, `typecheck` and `build`, a diagnostic at a file's line | a worker retries, and it counts towards `escalate` |
+| code | an unmet assertion in a test's output or, in `lint`, `typecheck` and `build`, a finding in the exact format of tsc, ruff, flake8, pylint, mypy, pyright, eslint, rustc or the Go compiler that isn't about an uninstalled dependency | a worker retries, and it counts towards `escalate` |
 | infra | only an environment failure (connection, port, DNS, disk, Docker), in any slot, including `build` | the check runs again once, then you're asked |
 | unclear | an environment failure beside other errors or elsewhere in the output, a killed or out-of-memory process, a missing tool (exit 127), or no output | you're asked |
-| unreadable | the gate's report can't be read, or lacks a slot it says failed. The checks that can be read don't speak for it | you're asked, unless another check proves the code red |
-| unproven | the check rejected the work, but nothing readable says why | a worker retries, but it never counts towards `escalate` |
+| unreadable | the gate's report can't be read, lacks a slot it says failed, or contradicts itself. The checks that can be read don't speak for it | you're asked, unless another check proves the code red |
+| unproven | any other failure: an exception, a tool REIN doesn't recognise or a missing dependency. The check rejected the work, but that doesn't prove the code is wrong | a worker retries, but it never counts towards `escalate` |
 
 A repository's full gate follows the same rules. If you're asked there, the gate is `repo_gate_inconclusive`.
 A suite that prints connection errors while it passes will ask more often.

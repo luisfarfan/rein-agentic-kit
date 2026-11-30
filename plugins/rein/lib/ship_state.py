@@ -48,8 +48,12 @@ class TaskState:
     failing: list = field(default_factory=list)
     # The same code defect came back word for word: only a model of ship.models.escalate may take it next.
     needs_stronger: bool = False
-    # The current worker was chosen from ship.models.escalate.
+    # The last launch was chosen from ship.models.escalate.
     escalated: bool = False
+    # The [agent, model] the last red was judged on, and whether that was an escalation: kept apart
+    # from the next launch, which may be decided and never happen.
+    failed_on: list = field(default_factory=list)
+    failed_escalated: bool = False
     # This attempt's check already ran again by itself after an infrastructure failure (once per attempt).
     rechecked: bool = False
     # Why this task's check could not judge the code (a `task_gate` question is open); "" otherwise.
@@ -155,6 +159,8 @@ class ShipState:
     audit_strict: bool = False
     # A verdict of the reviewer `audit_basis` names was taken (not refused, held or skipped).
     audit_reviewed: bool = False
+    # `audit_basis` as it was when that audit's start was saved: what adopting it restores.
+    audit_start_basis: str = ""
     # Why that reviewer (ship_decide.audit_basis): "risky:preferred", "risky:alternative", "risky:pending"...
     audit_basis: str = ""
     # Exact base of each repo whose full gate is delegated to candidate integration.

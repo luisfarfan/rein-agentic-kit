@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import stat
 import statistics
 import tempfile
 from collections import defaultdict
@@ -888,7 +889,8 @@ def prune(days: int, events_dir: str, gate_dir: str, now: float, delete: bool) -
     for (what, name), folder in zip(_OWN_FILES, (events_dir, gate_dir)):
         for path in glob.glob(os.path.join(folder, "*.jsonl")):
             try:
-                if name.match(os.path.basename(path)) and not os.path.islink(path) and os.stat(path).st_mtime < cutoff:
+                found = os.lstat(path)
+                if name.match(os.path.basename(path)) and stat.S_ISREG(found.st_mode) and found.st_mtime < cutoff:
                     if delete:
                         os.unlink(path)
                     out[what] += 1

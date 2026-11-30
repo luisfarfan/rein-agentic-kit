@@ -65,33 +65,31 @@ _KILLED = (127, 134, 137, 139, 143)  # the tool is missing, or a signal ended it
 INFRA_LINES = 3
 # A pytest summary line: `FAILED tests/x.py::test_y - AssertionError` or `ERROR tests/x.py`.
 _FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) ((?!\()\S+)", re.M)  # never unittest's `FAILED (failures=1)`
-# One failing test as its runner names it: never a count, a package or a whole file, which two
-# different failures share. Matches stay on one line.
-_NAMED_TEST = re.compile(r"^(?:FAILED|ERROR)[ \t]+(\S+::\S+)|^(?:FAIL|ERROR):[ \t]+(\S+[ \t]+\([^)\s]+\))|"
-                         r"^[ \t]*--- FAIL:[ \t]+(\S+)|"
-                         r"^[ \t]*(?:FAIL|[\u00d7\u2717\u2715\u25cf])[ \t]+(\S.*(?: > | \u203a )\S.*?)"
-                         r"(?:[ \t]+\(?[\d.]+ ?m?s\)?)?[ \t]*$", re.M)
-# Positive evidence that the code is wrong, and nothing else is: an unmet expectation as a runner
-# prints it, or an exception only a mistake in code raises. Any other exception may be the setup's.
-_DEFECT = re.compile(
-    r"\b(?:AssertionError|TypeError|AttributeError|NameError|UnboundLocalError|IndexError|ZeroDivisionError|"
-    r"SyntaxError|IndentationError|ReferenceError|RangeError|NullPointerException|ClassCastException|"
-    r"ComparisonFailure)\b|^(?:E\s+)?assert\b|^\s*[-+]?\s*(?:Expected|Received)\b[^:\n]{0,60}:|"
-    r"^\s*[-+] (?:Expected|Received)\s*$|\bgot\b.*\bwant\b|\bwant\b.*\bgot\b|\bexpected:? ?<.*but was|"
-    r"\bassertion\b.{0,200}\bfailed\b", re.M)
+# An unmet assertion, as a test runner prints it: the only thing a test's output can prove about the
+# code. Any exception may be a broken setup's (a missing variable, another runtime version).
+_ASSERTION = (r"\b(?:AssertionError|AssertionFailedError|ComparisonFailure)\b|"
+              r"\bexpected:? ?<.*but was|\b[Aa]ssertion `.{0,200}\bfailed\b")
+_DEFECT = re.compile(_ASSERTION + r"|^(?:E\s+)?assert\b|^\s*Expected\b[^:\n]{0,60}:.*\n\s*Received\b[^:\n]{0,60}:|"
+                     r"^\s*- Expected\s*\n\s*\+ Received|"
+                     r"^\s+\w+_test\.go:\d+:.*(?:\bgot\b.*\bwant\b|\bwant\b.*\bgot\b)", re.M)
+# A pytest summary line that names a test together with its unmet assertion.
+_ASSERTED_TEST = re.compile(r"^FAILED (\S+::\S+) - (?:assert\b|AssertionError\b)", re.M)
 # What else is left of an infrastructure failure once its own lines are set aside.
 _ERROR = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b|^E\s+assert\b", re.M)
-STATIC = ("lint", "typecheck", "build")  # only a diagnostic about a source line proves these red
-_EXT = (r"\.(?:py|[cm]?[jt]sx?|vue|svelte|go|rs|java|kts?|rb|php|cc?|cpp|h|hpp|cs|swift|scala|html?|s?css|json|"
-        r"ya?ml|toml|sql|sh)")
-# `file:line[:col]: message`, `file(line,col): message`, rustc's and ruff's `--> file:line:col`, an
-# eslint item. A location with no message is a stack frame or a runtime's crash header.
-_DIAGNOSTIC = re.compile(r"^\s*\S+%s(?::\d+(?::\d+)?:?\s+(?:-\s+)?\S|:\d+(?::\d+)?:\S|\(\d+,\d+\):\s*\S)|"
-                         r"^\s*-->\s+\S+%s:\d+:\d+|^\s+\d+:\d+\s+error\b" % (_EXT, _EXT))
-# Located, but about fetching or installing a dependency, someone else's code, or a warning: no proof.
-_NO_PROOF = re.compile(r"node_modules|\b[Ww]arn|dial tcp|no such host|proxyconnect|Get \"https?:|i/o timeout|"
-                       r"TLS handshake|Cannot find (?:module|package) ['\"][^./]|Cannot find implementation|"
-                       r"no required module provides|ERR_MODULE_NOT_FOUND|ModuleNotFoundError")
+STATIC = ("lint", "typecheck", "build")  # only a known tool's diagnostic proves these red
+# One finding about a source line, in the exact format of a known tool: tsc, ruff/flake8/pylint, mypy,
+# pyright, an eslint item with its rule, rustc, and Go's own compile errors. Any other "file:line:
+# text" may be a warning, a stack frame, a missing tool or a dependency.
+_DIAGNOSTIC = re.compile(
+    r"\.[cm]?tsx?(?:\(\d+,\d+\):|:\d+:\d+ -) error TS\d+:|\.pyi?:\d+:\d+: [A-Z]{1,4}\d{2,4}\b|"
+    r"\.pyi?:\d+(?::\d+)?: error: .*\[[a-z-]+\]$|\.pyi?:\d+:\d+ - error: .*\(report\w+\)$|"
+    r"^\s+\d+:\d+\s+error\s+\S.*\s[@\w/-]+$|^error\[E\d{4}\]:|"
+    r"\.go:\d+:\d+: (?:undefined: |cannot use |declared and not used|missing return|syntax error|invalid operation|"
+    r"not enough arguments|too many arguments|assignment mismatch|\S+ (?:declared|imported) and not used)")
+# The same formats when what they report is a dependency nobody installed, or a file they could not read.
+_UNINSTALLED = re.compile(r"node_modules|site-packages|\bTS(?:2307|2580|2582|2591|2688|2792|7016)\b|"
+                          r": (?:E902|[EF]0401|E0611)\b|\[import[a-z-]*\]$|\(reportMissing\w+\)$|"
+                          r"\[E0(?:432|433|463)\]|Unable to resolve|Cannot find (?:module|package)|no-unresolved")
 _RED_SLOT = re.compile(r"^(\w+) \[failed\]", re.M)
 
 
@@ -119,18 +117,12 @@ def red_slots(text: str) -> set:
     return set(_RED_SLOT.findall(clean(text)))
 
 
-def failing_names(text: str) -> set:
-    """The failing tests any known runner names: to compare two failures, never to run them."""
-    names = {next(g for g in m if g) for m in _NAMED_TEST.findall(clean(text))}
-    return {n for n in names if not any(o.startswith(n + "/") for o in names)}  # Go names a subtest's parents too
-
-
 def defect_ids(slot: str, error_lines, output_head=()) -> list:
-    """What one check that proved the code red is recognised by next time: the tests it names, and
-    its own failure. Never read from another check's output."""
-    errors, head = ("\n".join(str(x) for x in lines or ()) for lines in (error_lines, output_head))
+    """What one check that proved the code red is recognised by next time: the tests whose unmet
+    assertion it shows, and its whole failure. Never a test that failed some other way."""
+    errors, head = (clean("\n".join(str(x) for x in lines or ())) for lines in (error_lines, output_head))
     body = errors if errors.strip() else head
-    return sorted("%s %s" % (slot, name) for name in failing_names(body)) + ["%s =%s" % (slot, signature(body))]
+    return sorted({"%s %s" % (slot, t) for t in _ASSERTED_TEST.findall(body)}) + ["%s =%s" % (slot, signature(body))]
 
 
 def infra_lines(text: str) -> list:
@@ -158,7 +150,7 @@ def check_kind(slot: str, outcome: str, error_lines, output_head=(), infra_seen=
     if not body.strip() or isinstance(exit_code, int) and (exit_code < 0 or exit_code in _KILLED):
         return "unclear"
     lines = body.splitlines()
-    proof = [x for x in lines if slot in STATIC and _DIAGNOSTIC.search(x) and not _NO_PROOF.search(x)]
+    proof = [x for x in lines if slot in STATIC and _DIAGNOSTIC.search(x) and not _UNINSTALLED.search(x)]
     # A diagnostic may quote anything ('"ECONNREFUSED"'): only the other lines show the environment.
     others = [x for x in lines if x not in proof]
     if any(_STARVED.search(x) for x in others):

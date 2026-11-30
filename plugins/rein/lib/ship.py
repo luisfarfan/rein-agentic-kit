@@ -1890,6 +1890,8 @@ class _Driver:
                 if self.adopt_started(task):
                     return
             except OrcaError as exc:
+                if is_transient(exc):
+                    raise  # Orca is restarting: `starting` stays, and the resume looks again
                 self._setup_gate(task, "Rein cannot tell whether Orca started the earlier worker for %s (%s). "
                                        "Check Orca, then retry or skip." % (task.id, exc))
                 return
@@ -2546,6 +2548,7 @@ class _Driver:
             self.state.audit_starting = task_id
             self.state.audit_allowed = [list(m) for m in a.allowed]
             self.state.audit_requested, self.state.audit_identity = "%s/%s" % (a.agent, a.model), ""
+            self.state.audit_start_basis = self.state.audit_basis
             self.state.audit_strict, self.state.audit_allowed = self.restriction(
                 False, self.state.audit_allowed, self.state.audit_requested)
             self.state.audit_root = audit_root
@@ -2600,6 +2603,10 @@ class _Driver:
         self.state.audit_identity = "refused" if refused else quota.identity(self.state.audit_requested, agent, model)
         self.record([_events.launched("audit", "", self.state.audit_requested, "%s/%s" % (agent, model) if agent else "",
                                       self.state.audit_identity, attempt=self.state.audit_rounds + 1)])
+        self.state.audit_basis = self.state.audit_start_basis  # this auditor's, not a later choice's
+        if self.state.audit_identity == "substituted" and self.state.audit_basis:
+            self.state.audit_basis = sd.audit_basis((agent, model), self.state.changed_files, self.cfg,
+                                                    self.state.audit_rounds > 0)
         if refused:
             self.refuse_excluded_auditor(agent, model, "ship.auditExclude" if excluded else "ship.models")
         return refused
@@ -3032,8 +3039,8 @@ class _Driver:
         summary = "rein ship %s: %d/%d tasks done, audit %s" % (
             self.change, sum(t.status == "done" for t in tasks), len(tasks),
             "approved" if approved else ("%s (not approved)" % result if result else "not approved"))
-        if self.state.audit_basis and not self.state.audit_reviewed:
-            summary += " (%s, with no reviewer's verdict taken)" % audit_words(self.state.audit_basis).split(",")[0]
+        if not self.state.audit_reviewed and self.state.audit_start_basis:  # an earlier REIN kept neither
+            summary += " (no reviewer's verdict taken)"
         elif self.state.audit_basis:
             summary += " (%s%s)" % (audit_words(self.state.audit_basis), {
                 "unverified": "; its model was not verified", "substituted": "; Orca launched another one",

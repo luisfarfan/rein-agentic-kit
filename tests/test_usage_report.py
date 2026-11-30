@@ -1090,6 +1090,10 @@ class TestPrune(unittest.TestCase):
             spit(victim, "PRECIOUS")
             os.utime(victim, (old, old))
             os.symlink(victim, os.path.join(events, "c" * 12 + ".jsonl"))
+            os.mkdir(os.path.join(events, "d" * 12 + ".jsonl"))
+            os.mkfifo(os.path.join(events, "e" * 12 + ".jsonl"))
+            for odd in "de":
+                os.utime(os.path.join(events, odd * 12 + ".jsonl"), (old, old))
             want = {"events": 1, "gates": 1}
             self.assertEqual(ur.prune(30, events, gates, now, False), want)
             self.assertTrue(all(map(os.path.exists, keep + gone)))
@@ -1099,6 +1103,11 @@ class TestPrune(unittest.TestCase):
 
 
 class TestHostileFiles(CliCase):
+    def test_an_extreme_since_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            tr.main(["--sessions", "--since", "0001-01-01T00:00:00+14:00"])
+        self.assertEqual(caught.exception.code, 2)
+
     def test_compare_prints_only_numbers_and_never_crashes(self):
         now = blank(100)
         now.update(mode="sessions", counting="c", report_schema=1, window={}, categories={})

@@ -21,7 +21,7 @@ import quota as _quota
 VERSION = 1
 MODES = 0o600
 VERDICTS = ("APPROVED", "CHANGES_REQUESTED", "NO_VERDICT")  # the episode file may hold anything
-_CLAUDE = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-(?:\d{1,2}|20\d{6}))*")
+_CLAUDE = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-\d{1,2}){0,2}(?:-20\d{6})?")
 
 
 def events_dir() -> str:
