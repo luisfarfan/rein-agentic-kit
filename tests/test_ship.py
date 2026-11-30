@@ -31,6 +31,7 @@ ENV = {"ORCA_TERMINAL_HANDLE": "term_coordinator"}
 # Every driver these tests start records its live workers in a host-wide registry (worker_leases):
 # never the owner's real one, which live ship runs on this machine also use.
 os.environ.setdefault("REIN_STATE_DIR", tempfile.mkdtemp(prefix="rein-test-state-"))
+os.environ.setdefault("REIN_EVENTS_DIR", tempfile.mkdtemp(prefix="rein-test-events-"))
 
 PLAN = """# Change: demo
 
@@ -258,6 +259,15 @@ class FakeOrca:
         raise Drained()
 
 
+def gate_report(code, text, slot="test"):
+    """What `rein gate --json` prints: a red gate always says which slot, with its lines."""
+    failed = code == 1
+    return json.dumps({"decision": {"failed": ["%s [failed] exit=1" % slot] if failed else [], "reason": text},
+                       "report": {"results": {slot: {
+                           "slot": slot, "outcome": "failed" if failed else "ok" if code == 0 else "not_invocable",
+                           "exitCode": code, "command": "check", "errorLines": [text] if code else []}}}})
+
+
 def scripted_gate(*codes, full=()):
     """Task gates answer `codes` in order (then 0); a repo's full gate before the audit
     answers `full` in order (then 0) and is recorded apart, in `full_calls`."""
@@ -269,11 +279,11 @@ def scripted_gate(*codes, full=()):
         if tier == "full":
             run.full_calls.append(path)
             code = full_queue.pop(0) if full_queue else 0
-            return code, "full gate output: exit %d" % code
+            return code, gate_report(code, "full gate output: exit %d" % code)
         calls.append((path, unit_only))
         run.timeouts.append(timeout)
         code = queue.pop(0) if queue else 0
-        return code, "gate output: exit %d" % code
+        return code, gate_report(code, "gate output: exit %d" % code)
 
     run.calls = calls
     run.full_calls = []

@@ -41,13 +41,33 @@ class TaskState:
     # failure_triage.signature of the last red: the same one twice in a row asks the owner instead of
     # starting yet another worker.
     failure_sig: str = ""
-    # Reds of this task the code caused (failure_triage.is_code): what ship.models.escalate counts.
+    # Consecutive reds of the SAME proven code defect, and what the last one is recognised by
+    # (failure_triage.defect_ids): what ship.models.escalate counts. Another defect starts again at 1,
+    # and a red that proves none at 0.
     code_reds: int = 0
+    failing: list = field(default_factory=list)
+    # The same code defect came back word for word: only a model of ship.models.escalate may take it next.
+    needs_stronger: bool = False
+    # That launch was chosen from ship.models.escalate: saved with `requested`, never by a decision
+    # alone (a launch may not happen, or an earlier one be adopted instead).
+    escalated: bool = False
+    # The [agent, model] the last red was judged on, and whether that was an escalation: kept apart
+    # from the next launch, which may be decided and never happen.
+    failed_on: list = field(default_factory=list)
+    failed_escalated: bool = False
+    # This attempt's check already ran again by itself after an infrastructure failure (once per attempt).
+    rechecked: bool = False
     # Why this task's check could not judge the code (a `task_gate` question is open); "" otherwise.
     # Survives a restart, so a lost question is asked again instead of becoming a new worker.
     check_blocked: str = ""
     # The [agent, model] choices ship.models allows this launch (saved before it); [] = no restriction.
     allowed: list = field(default_factory=list)
+    # What the launch asked for ("agent/model", saved before it) and whether Orca reported that model:
+    # "reported", "substituted", "unverified" (it named no model) or "refused". "" = not launched.
+    requested: str = ""
+    identity: str = ""
+    # ship.requireReportedModel as it was for this launch.
+    strict: bool = False
     # "agent/model" Orca launched outside ship.models: its result is never taken; "" otherwise.
     refused: str = ""
     # Worker starts attempted on this plan task. Every start consumes an Orca task,
@@ -134,6 +154,16 @@ class ShipState:
     audit_root: str = ""
     # The [agent, model] choices ship.models allows the audit being started; [] = no restriction.
     audit_allowed: list = field(default_factory=list)
+    # As TaskState.requested / identity / strict, for the audit being run.
+    audit_requested: str = ""
+    audit_identity: str = ""
+    audit_strict: bool = False
+    # A verdict of the reviewer `audit_basis` names was taken (not refused, held or skipped).
+    audit_reviewed: bool = False
+    # `audit_basis` as it was when that audit's start was saved: what adopting it restores.
+    audit_start_basis: str = ""
+    # Why that reviewer (ship_decide.audit_basis): "risky:preferred", "risky:alternative", "risky:pending"...
+    audit_basis: str = ""
     # Exact base of each repo whose full gate is delegated to candidate integration.
     integration_bases: dict = field(default_factory=dict)
     # `{repo: sha}`: the worktree HEAD when the run first launched a worker in that repo -- where the
@@ -174,6 +204,8 @@ class ShipState:
     # A red full gate whose failing tests are being run alone (RunRepoGate.recheck): kept until
     # the recheck says FAIL or INCONCLUSIVE, the gate passes, or a fix task takes it.
     repo_gate_reds: dict = field(default_factory=dict)
+    # Repos whose full gate already ran again by itself after an infrastructure failure.
+    repo_rechecked: list = field(default_factory=list)
     # `{repo: wait}` of each full gate waiting for execution capacity (repo_gates "waiting"), as
     # TaskState.admission_wait, plus the `recheck` it re-runs.
     repo_waits: dict = field(default_factory=dict)

@@ -22,6 +22,7 @@ import time
 from typing import Callable
 
 import affected as _affected
+import failure_triage as _triage
 import gate_cache as _cache
 import gate_execution as _execution
 import verify as _verify
@@ -264,6 +265,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         entry["budgetSeconds"] = budget
         if res.outcome != _verify.OUTCOME_OK:
             entry["errorLines"] = _verify.failure_lines(res.output)
+            entry.update(_triage.capture_evidence(res.output))  # the excerpt may leave it out
             if fail_fast:
                 stopped_by = slot
         else:

@@ -339,6 +339,10 @@ def start_quick(
         for line in cfg.models_errors:
             say(line)
         return 2
+    if cfg.require_reported_model:
+        say("ship.requireReportedModel is on, and Orca does not report which model a Quick implementer runs: "
+            "nothing was launched. Work natively, or use `rein ship`")
+        return 2
     preferred = cfg.models.get("implement") or ()
     if not agent:
         agent, model = quota.choose_implementer(
@@ -449,7 +453,7 @@ def start_quick(
 
     # 6. Report
     say("agent: %s" % agent)
-    say("model: %s" % model)
+    say("model: %s (requested; Orca does not report which one a Quick implementer runs)" % model)
     say("workspace: %s" % workspace)
     if handle:
         say("tab: %s" % handle)
@@ -677,7 +681,8 @@ def _main_checkout(workspace: str) -> str:
 
 def _audit(workspace: str, record: dict, changed: list, limits: dict, client: OrcaClient,
            clock: Callable[[], float], say: Callable[[str], None], accept_outside: bool = False,
-           brake_percent: float = 90.0, task_base: str = "", models: dict | None = None) -> int:
+           brake_percent: float = 90.0, task_base: str = "", models: dict | None = None,
+           strict: bool = False) -> int:
     """One audit round over `changed`; the exit code of `done` (0 approved)."""
     name = os.path.basename(workspace)
     change = "quick-" + name
@@ -712,13 +717,16 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     dispatch_id = oc.dispatch_id_of(started)
     launch = oc.effective_launch_of(started)
     agent, model = str(launch.get("agent") or pick[0]), str(launch.get("model") or "")
-    if not quota.authorized(allowed, agent, model):
+    if not quota.authorized(allowed or ([pick] if strict else []), agent, model, strict):
         _stop_worker(client, dispatch_id, say)
-        say("Orca launched %s/%s for the audit, which ship.models does not authorize: stopped, and no "
-            "verdict is taken" % (agent, model or "?"))
+        say("Orca launched %s/%s for the audit, %s: stopped, and no "
+            "verdict is taken" % (agent, model or "?", ship.refusal(strict, model)))
         return 126
-    say("audit round %d started on %s/%s (%s); waiting up to %d minutes"
-        % (rounds + 1, pick[0], pick[1], dispatch_id, AUDIT_WAIT_SECONDS // 60))
+    first = next((models[n][0] for n in ("auditRisky", "audit") if (models or {}).get(n)), quota.OPUS)
+    say("audit round %d started on %s/%s (%s); %s%s; waiting up to %d minutes"
+        % (rounds + 1, agent, model or pick[1], dispatch_id,
+           ship.audit_words("risky:%s" % ("preferred" if tuple(pick) == tuple(first) else "alternative")),
+           "" if model else "; model not verified: Orca did not report it", AUDIT_WAIT_SECONDS // 60))
 
     previous = _install_handler(_stop_on_signal(client, dispatch_id, say))
     try:
@@ -1065,7 +1073,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     try:
         options = {"task_base": handoff_base} if handoff_base else {}
         status = _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
-                        brake_percent=cfg.brake_percent, models=policy.models, **options)
+                        brake_percent=cfg.brake_percent, models=policy.models,
+                        strict=policy.require_reported_model, **options)
         return _hand_off(workspace, handoff_base, change, say) if status == 0 else status
     except OrcaError as error:
         return _failed(say, error)

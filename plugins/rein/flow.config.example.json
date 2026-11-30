@@ -46,8 +46,10 @@
     "largeChangeFiles": 25,
     "riskyPaths": ["**/auth/**", "**/payments/**", "**/migrations/**"],
     "auditExclude": [],
-    "$models": "Optional. Authorized choices per responsibility, in order of preference, as \"agent/model\" (agents: claude, codex, antigravity). implement: workers (Claude still yields above claudeWeeklyThreshold when another entry exists). escalate: a task whose code failed its checks twice, only with measured capacity, never for infrastructure. audit: normal reviews. auditRisky: risky or large changes (and quick audits). A responsibility left out keeps the built-in routing. A malformed value launches nothing. Example: {\"implement\": [\"claude/sonnet\", \"codex/<model>\"], \"escalate\": [\"claude/opus\"], \"auditRisky\": [\"claude/opus\"]}",
-    "models": {}
+    "$models": "Optional. Authorized choices per responsibility, in order of preference, as \"agent/model\" (agents: claude, codex, antigravity). implement: workers (Claude still yields above claudeWeeklyThreshold when another entry exists). escalate: a task whose same code defect came back after a repair, only with measured capacity, never for infrastructure or an unreadable failure. audit: normal reviews. auditRisky: risky or large changes (and quick audits). A responsibility left out keeps the built-in routing. A malformed value launches nothing. Example: {\"implement\": [\"claude/sonnet\", \"codex/<model>\"], \"escalate\": [\"claude/opus\"], \"auditRisky\": [\"claude/opus\"]}",
+    "models": {},
+    "$requireReportedModel": "true = refuse a launch whose model Orca does not report, or is not an authorized one (quick then launches nothing). Any other non-boolean value launches nothing.",
+    "requireReportedModel": false
   },
 
   "gate": {

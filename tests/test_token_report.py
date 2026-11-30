@@ -671,19 +671,23 @@ class TestSessionsOutput(unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertEqual(
             set(json.loads(out)),
-            {"mode", "counting", "window", "files", "duplicate_messages_dropped", "turns", "total",
-             "compactions", "categories", "main_sessions"},
+            {"mode", "counting", "report_schema", "window", "files", "duplicate_messages_dropped", "turns", "total",
+             "compactions", "categories", "main_sessions", "usage", "findings", "unavailable"},
         )
 
     def test_cli_json_reads_the_projects_dir_and_never_writes_the_ledger(self):
         ledger = os.path.join(tempfile.mkdtemp(), "runs.jsonl")
         self.addCleanup(lambda: shutil.rmtree(os.path.dirname(ledger), ignore_errors=True))
+        empty = tempfile.mkdtemp()  # the real ship events and gate logs are never read by a test
+        self.addCleanup(lambda: shutil.rmtree(empty, ignore_errors=True))
         with Projects(self.tree()) as root:
             with contextlib.redirect_stdout(io.StringIO()) as buf:
-                code = tr.main(["--sessions", "--days", "36500", "--projects-dir", root, "--ledger", ledger, "--json"])
+                code = tr.main(["--sessions", "--days", "36500", "--projects-dir", root, "--ledger", ledger, "--json",
+                                "--events-dir", empty, "--gate-log-dir", empty])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(buf.getvalue())["window"]["days"], 36500)
         self.assertEqual(os.listdir(os.path.dirname(ledger)), [])  # no ledger, no baseline, nothing
+        self.assertEqual(os.listdir(empty), [])
 
     def test_text_output_ends_with_the_notes(self):
         with Projects(self.tree()) as root:
@@ -702,7 +706,9 @@ class TestSessionsOutput(unittest.TestCase):
                     tr.main(argv)
                 self.assertEqual(ctx.exception.code, 2)
         self.assertIsNone(tr.build_parser().parse_args(["--sessions"]).days)
-        self.assertEqual(tr.build_parser().parse_args(["--sessions"]).projects_dir, tr.PROJECTS)
+        for config, root in (("", tr.PROJECTS), ("/cfg", "/cfg/projects")):
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": config}):
+                self.assertEqual(tr.build_parser().parse_args(["--sessions"]).projects_dir, root)
 
 
 if __name__ == "__main__":

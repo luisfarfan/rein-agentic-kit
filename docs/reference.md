@@ -210,7 +210,9 @@ rein review      # record / check a verdict bound to a code state (record|check)
                  # a BLOCKING that is not confirmed (file:line, expected, observed,
                  # evidence, breaks): a suspicion is IMPORTANT; a red gate is no finding
 rein token-report # what a run really cost, per agent and per model
-rein token-report --sessions [--days N] [--json]  # read-only totals over local Claude transcripts
+rein token-report --sessions [--days N | --since ISO] [--json] [--findings-only] [--save F] [--compare F] [--case ID]
+                 # how REIN and native sessions were used, with findings (see "Usage measurement")
+rein token-report --prune DAYS [--yes]  # count (or delete) REIN's own records older than DAYS
 rein ledger      # history across projects, with deltas vs a marked baseline (--json: {"runs": [...]},
                  # {"runs": []} when there is none yet; without --json an empty ledger is a text line, exit 0)
 rein baseline    # mark the run everything is compared against (mark|show|clear)
@@ -267,6 +269,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.riskyPaths` | `["**/auth/**", "**/payments/**", "**/migrations/**"]` | Globs that route the audit to Opus; in `rein quick done` they are what makes it run the full suite and an audit |
 | `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list keeps the default |
 | `ship.models` | `{}` | Authorized `"agent/model"` choices per responsibility, in order of preference: `implement`, `escalate`, `audit`, `auditRisky` (see "Model policy") |
+| `ship.requireReportedModel` | `false` | Refuse a launch whose model Orca does not report, or is not an authorized one (see "Model policy") |
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
 | `gate.integrationReady` · `gate.integrationBranch` | unset · `develop` | Hand an independently approved change to the project's integration queue (see "Integration handoff") |
@@ -423,6 +426,13 @@ unknown provenance; queue timeouts, failures and admission errors never are (the
 `pnpm` unless a `versions` command shows it, the modules the runner script imports, and the state
 of external services (databases, APIs). Opt in only when those are fixed or declared. Reuse of
 admitted work by the runner itself (its evidence) is unchanged.
+
+**Where a project's own certification plugs in.** REIN adds no cache or certification protocol of its
+own. A pipeline connects through what already exists: `gate.integrationReady` (below) takes the full
+certification off this host; `gate.execution` admits each check and may reuse its evidence, with
+`REIN_EXEC_*` describing the request; `gate.cacheInputs` says what makes a pass reusable. A worker's own
+run is never trusted evidence, so to avoid running it again here, give both runs the same runner and let it
+decide whether the earlier evidence still holds.
 
 **Integration handoff.** `gate.integrationReady` is a command prefix the project owns, e.g.
 `["sh", "scripts/integration-queue-hook.sh"]`. Rein uses it only as it is at the change's exact base,
@@ -677,25 +687,58 @@ never pass. Without `gate.outsideIgnore` every change counts.
   left out. REIN saves the list each Ship launch was chosen from. If Orca launches something outside it, REIN
   asks that worker or auditor to stop and doesn't take its result, also when it adopts it after an
   interruption. A Claude alias matches its full id (`opus`, `claude-opus-5-5`); any other model must
-  match exactly. If Orca doesn't report the model, REIN checks only the agent. An adopted worker
-  whose agent is unknown is refused. Quick checks its auditor the same way, and refuses to launch from a bare repository, where there is
+  match exactly. An adopted worker whose agent is unknown is refused.
+- REIN compares each Ship launch with what Orca answers and says which case it was: **reported** (Orca
+  named that model), **substituted** (another one) or **unverified** (Orca named none, so only the agent
+  was checked). A requested model is never shown as a confirmed one. Even a reported model is what Orca
+  configured: only a transcript shows what the provider served (`rein token-report --sessions`). With
+  `ship.requireReportedModel: true`, an unverified launch is refused like an unauthorized one, and so
+  is a model other than the one asked for when no list applies. It is off by default, because many
+  launches report no model. It is fixed when `rein ship` starts, and any value other than `true` or
+  `false` launches nothing. With it on, Quick launches nothing, because Orca doesn't report its implementer.
+- Quick checks its auditor the same way, and refuses to launch from a bare repository, where there is
   no `flow.config.json` to read. Quick's implementer launch doesn't report what actually started, so REIN can't check it. An explicit `--agent`/`--model` still wins for
   implementation. Every choice obeys `ship.brakePercent`.
 - `implement`: above `ship.claudeWeeklyThreshold`, Claude entries give way to the others, which keeps
   that weekly capacity for advanced work. If the list only has Claude entries, only the brake applies.
-- `escalate`: after two checks of the same task judged its code red (its Verification counts; a timeout doesn't), the next worker uses this list,
-  but only with measured capacity. Infrastructure, hooks, the guard and capacity waits never count. A
-  flaky suite that fails twice in different ways does count, because one task can't tell it from real
-  difficulty. The worktree and the last failure carry over.
+- `escalate`: when the **same code defect** comes back after a worker tried to fix it, the next worker
+  uses this list, but only with measured capacity and within `ship.maxRetries`. The same defect means an
+  identical failure in the same check, or a pytest test whose summary line shows its unmet assertion both times; a different one starts the count again, so two
+  different flaky tests don't escalate. Infrastructure, hooks, the guard, capacity waits, timeouts and
+  failures with no readable cause never count. An identical failure otherwise asks you, as it does
+  without this list, when no listed model has measured capacity, when the only ones listed are the one
+  that failed, or when the escalated worker meets it too. The worktree and the last failure carry over.
+  One test that is flaky in the same way twice still counts.
 - `auditRisky`: changes over `ship.riskyPaths` or `ship.largeChangeFiles`, and quick audits. When none
   of its choices can run, only an explicit `audit` list is used; without one, the owner is asked. A re-audit always uses `audit`. If you set only `audit`,
   it also covers risky changes. In Ship, both prefer a provider that did not implement, and
   `ship.auditExclude` still applies.
+- Every audit says why that reviewer ran it, when it starts and in the final summary: a high-risk, normal
+  or follow-up audit, **by the preferred reviewer** (the first of its list; built in, Opus for a
+  high-risk change, else Sonnet) or **by an authorized alternative** (capacity, or a provider that did not
+  implement). If no reviewer can run, it stays pending and you're asked. It's never reported as done.
 
 **Accounts.** Orca reports one active account per provider, plus `inactiveClaudeAccounts` with their
 own observations. `orca account select` changes the account for **every** new launch on that host, not
 for one worker. REIN reads the active provider observation and never switches accounts. Changing
 account is the owner's choice, within the provider's terms.
+
+### What a red check proves
+
+REIN judges each red check from its structured result, and looks for environment failures in its
+**whole** output, not only in the excerpt, as a terminal would finally show it: progress text
+that was overwritten doesn't count. No model is involved.
+
+| Verdict | Evidence | What happens |
+|---|---|---|
+| code | an unmet assertion in a test's output or, in `lint`, `typecheck` and `build`, a known tool's finding: tsc, one-line ruff, flake8, pylint, mypy or pyright, an eslint item with its rule, rustc with its code, or a common Go compile error. In `lint`, `typecheck` and `build`, if a known message anywhere in the whole output shows a missing dependency, a tool's own configuration or crash, third-party code or another toolchain version, the check can't be `code`, even if that message is only a warning. A setup message REIN doesn't know can still appear beside a recognised finding | a worker retries, and it counts towards `escalate` |
+| infra | only an environment failure (connection, port, DNS, disk, Docker), in any slot, including `build` | the check runs again once, then you're asked |
+| unclear | an environment failure beside other errors or elsewhere in the output, a killed or out-of-memory process, a missing tool (exit 127), or no output | you're asked |
+| unreadable | the gate's report can't be read, lacks a slot it says failed, or contradicts itself. The checks that can be read don't speak for it | you're asked, unless another check proves the code red |
+| unproven | any other failure: an exception, a tool REIN doesn't recognise or a missing dependency. The check rejected the work, but that doesn't prove the code is wrong | a worker retries, but it never counts towards `escalate` |
+
+A repository's full gate follows the same rules. If you're asked there, the gate is `repo_gate_inconclusive`.
+A suite that prints connection errors while it passes will ask more often.
 
 ### Questions and decision gates
 
@@ -710,7 +753,7 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | `timeout` | a worker passed `taskTimeoutMinutes`, or Orca launched one `ship.models` does not authorize (stopped; its result is never taken) | `retry` · `skip` |
 | `stalled` | no sign of work `stallMinutes` after launch | `wait` · `resend` · `retry` |
 | `setup` | a worker failed or was aborted on a startup dialog | `retry` · `skip` |
-| `task_gate` | the gate exits 126 (a check could not run, whatever the others found; a capacity wait is retried by itself and only asks through `admission`) or passes `taskTimeoutMinutes`, or it fails with another exit, no check proved the code red and at least one was blocked, failed on infrastructure (a connection, a port, Docker) or is unclear (infrastructure and other errors in the same check, or infrastructure only in its first lines). With an exit other than 126, a check that proves the code red, or a guard rejection, makes the task red instead. Judged on the excerpts a check reports: infrastructure evidence only in the middle of a long output can be missed, and then the failure counts as code. If the gate report is unreadable but a Verification result is not, only the Verification is judged | `retry` (the check again on the same work, no new worker) · `fix` (a worker takes it as a real failure) · `skip` |
+| `task_gate` | a check gave no verdict on the code: the gate exits 126 or passes `taskTimeoutMinutes`, or no check proved the code red and at least one was blocked, failed on infrastructure, is unclear or left an unreadable or incomplete report (see "What a red check proves"). When infrastructure is all there is, the check first runs again once by itself, with no worker and no retry spent | `retry` (the check again on the same work, no new worker) · `fix` (a worker takes it as a real failure) · `skip` |
 | `human_review` | a `Human review` task (below) | `approve` · `reject` |
 | `repo_gate` · `repo_gate_red` | a repo's full gate could not run / is red | `retry` · `skip` |
 | `repo_gate_inconclusive` | a repo's full gate is red for a reason no worker should be sent to fix | `retry` · `fix` · `skip` |
@@ -816,6 +859,55 @@ Reads Claude Code's own JSONL transcripts (including `cache_read`) and breaks a 
 agent and **per model**. A run is summarized into `~/.claude/rein/runs.jsonl` by `rein token-report`; `rein ship`
 appends a row per repo it worked in when Claude transcripts for it exist (otherwise it prints that it has
 none and goes on; a Codex-only run leaves no row) and prints the usage delta per provider when it finishes.
+
+### How you use REIN, and what to change
+
+```bash
+rein token-report --sessions --days 7                  # tables, usage, findings, what can't be seen
+rein token-report --sessions --days 7 --findings-only
+rein token-report --sessions --since 2026-12-01 --save ~/rein-baseline.json    # a baseline
+rein token-report --sessions --days 7 --compare ~/rein-baseline.json           # two windows, per day
+rein token-report --sessions --days 7 --case long-context-turns > case.md      # start an experiment
+```
+
+It runs only when you ask, spends no model turns, sends nothing and writes only the `--save` file, which it
+never overwrites. It reads:
+
+| Source | What it gives |
+|---|---|
+| Claude Code transcripts (`$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`; `--projects-dir` for another), including native sessions | tokens and the model observed in each turn, context size, compactions, subagents, API errors, verification commands and repeated reads |
+| Each subagent's `.meta.json`, written by Claude Code | whether its launch **named** a model. Some launches record only a resolved model, so they stay unknown |
+| Ship events (`~/.claude/rein/ship-events/`) | launches and their model identity, checks and what followed, questions, waiting time, audits, plan size and delivery |
+| Gate logs (`~/.claude/rein/verify/log/`) | time, cache, failures and queue per slot. They cover the whole host, including temporary checkouts |
+
+Every section is labelled **observed** or **inferred**, and what's missing is listed as **not
+observable**, never as 0. Execution mode, verification commands and repeated work are inferred.
+Repeated checks are a range, because the text of a shell command only hints at whether it changed files.
+
+**Findings** come from fixed thresholds in `usage_report.py`, each with a minimum sample. Each one gives
+its evidence, a recommendation and what to measure next, plus:
+
+- its origin: `workflow`, `rein`, `provider`, `environment` or `unknown`. Nothing here can show that
+  your harness caused something, so no finding blames it;
+- its certainty: `demonstrated` (that event was recorded), `correlation`, `hypothesis` or
+  `insufficient-data`.
+
+They're advice, not rules, and never claim savings, quality or a cause. Tokens processed aren't quota or billing.
+
+**Comparing windows.** `--save` keeps the aggregate, so a baseline outlives the transcripts Claude Code
+deletes. `--compare` refuses a report counted differently, warns when windows overlap or differ in
+length, and never calls a change better or worse. `rein baseline` is different: it marks one run in the ledger.
+
+**Improving REIN from it:** see [the laboratory](laboratory.md).
+
+**Privacy and retention.** Ship events are REIN's only new record. They hold numbers, model names, words
+from REIN's own vocabulary and hashed ids, never projects, paths, prompts, output, answers or accounts.
+Only significant changes are recorded, never a poll. `REIN_EVENTS=0` turns them off, and
+`REIN_EVENTS_DIR` moves them. The `--save` file and `--json` hold anonymous totals, so they're also the
+export to share. The ledger and gate logs do name local projects and paths, so don't share those. Nothing
+expires by itself: `--prune DAYS` counts the events and gate logs that old, and `--yes`
+deletes them. It never touches the ledger (`rein baseline` compares with its rows; delete the file yourself
+to clear it), transcripts, gate caches, baselines or saved reports.
 
 **On the word "savings":** this measures *consumption*. A saving needs a baseline. Mark one with
 `rein baseline mark` and every later run in that project gets a signed delta.

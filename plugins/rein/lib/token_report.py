@@ -21,7 +21,11 @@ Usage:
     rein token-report --record           # also append to the ledger
     rein token-report --no-record        # never touch the ledger
     rein token-report --record --change measure-itself  # label the row (D2)
-    rein token-report --sessions [--days N]  # read-only aggregate of local Claude transcripts
+    rein token-report --sessions [--days N | --since ISO]  # read-only aggregate of local Claude transcripts
+    rein token-report --sessions --save FILE      # keep the aggregate (a baseline, and an anonymised export)
+    rein token-report --sessions --compare FILE   # per-day figures next to a saved report
+    rein token-report --prune DAYS [--yes]        # REIN's own old records: count them, or delete them
+    rein token-report --sessions --findings-only  # just the findings; --case ID: skeleton of an experiment
 
 The ledger (~/.claude/rein/runs.jsonl) is what makes cross-project, cross-session
 history possible: raw transcripts get rotated away, a summarized record does not.
@@ -36,7 +40,18 @@ import json
 import os
 import re
 import statistics
+import sys
 from collections import defaultdict
+
+import usage_report as _ur
+
+
+def default_projects() -> str:
+    """Where `--sessions` looks: $CLAUDE_CONFIG_DIR/projects when set, else ~/.claude/projects. Ship's
+    own report keeps PROJECTS: its workers need not share the driver's config dir."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    return os.path.join(os.path.expanduser(base), "projects") if base else os.path.expanduser("~/.claude/projects")
+
 
 PROJECTS = os.path.expanduser("~/.claude/projects")
 LEDGER_DIR = os.path.expanduser("~/.claude/rein")
@@ -145,13 +160,15 @@ MAX_DAYS = 36500
 class _Msg:
     """One assistant message: the deduplicated unit everything is counted in."""
 
-    __slots__ = ("mid", "model", "cr", "cw", "inp", "out", "ts", "trigger", "tools")
+    __slots__ = ("mid", "model", "cr", "cw", "inp", "out", "ts", "trigger", "tools", "events")
 
     def __init__(self, mid, model, cr, cw, inp, out, ts, trigger):
         self.mid, self.model, self.cr, self.cw, self.inp, self.out = mid, model, cr, cw, inp, out
         self.ts, self.trigger = ts, trigger
         # tool_use block id -> (is_wait, is_watch); filled only by session scans.
         self.tools: dict = {}
+        # tool_use id -> usage_report.Ev (reads, edits, verifications...); same scans only.
+        self.events: dict = {}
 
     @property
     def ctx(self) -> int:
@@ -206,16 +223,23 @@ def _scan(path: str, *, window_start: datetime.datetime | None = None,
     brief = None  # worker kind when the first user text is an Orca-dispatched REIN brief
     first_user_seen = False
     skill = False
+    first_len = 0  # length of the first human message (only the number is kept)
+    seq = 0  # file order of every record read: tool events and compactions are ordered by it
+    compact_seqs: list = []
+    commands: list = []  # (skill, record uuid) of slash-command skill calls
+    errors: list = []  # (record uuid, allowlisted error) of API error records
+    pending: dict = {}  # tool_use id -> verification event still waiting for its result
 
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             if sessions and start_ts is not None and not (
                 '"usage"' in line or 'compact_boundary' in line or (main and '"user"' in line)
+                or 'isApiErrorMessage' in line or (pending and any(t in line for t in pending))
             ):
                 continue
             try:
                 rec = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(rec, dict):
                 continue
@@ -225,24 +249,45 @@ def _scan(path: str, *, window_start: datetime.datetime | None = None,
                     start_ts = ts
                 end_ts = ts
             rtype = rec.get("type")
+            seq += 1
 
             if sessions and rtype == "system" and rec.get("subtype") == "compact_boundary":
                 if ts is not None and window_start <= ts <= window_end:
                     uuid = rec.get("uuid")
                     compactions.append(uuid if isinstance(uuid, str) else None)
+                    compact_seqs.append(seq)
                 continue
 
-            if sessions and main and rtype == "user":
+            if sessions and rec.get("isApiErrorMessage") is True:
+                if ts is not None and window_start <= ts <= window_end:
+                    uuid = rec.get("uuid")
+                    errors.append((uuid if isinstance(uuid, str) else None, _ur.api_error_kind(rec.get("error"))))
+                continue
+
+            if sessions and rtype == "user":
                 blocks = _content_blocks(rec)
+                for b in blocks:  # the result of a verification command: when it came back, and whether it failed
+                    ev = pending.pop(b.get("tool_use_id"), None) if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str) else None
+                    if ev is not None:
+                        ev.done, ev.err = ts or True, b.get("is_error") is True
+                if not main:
+                    continue
                 new = _user_trigger(rec, blocks)
                 if new is not None:
                     trigger = new
                     if not first_user_seen and not rec.get("isMeta"):
                         first_user_seen = True
-                        brief = _brief_kind("\n".join(_text(b) for b in blocks if b.get("type") == "text"))
+                        joined = "\n".join(_text(b) for b in blocks if b.get("type") == "text")
+                        brief = _brief_kind(joined)
+                        first_len = len(joined) if new == "human" else 0
                 for b in blocks:
                     if b.get("type") == "text" and _is_skill_command(b.get("text")):
                         skill = True
+                        if ts is not None and window_start <= ts <= window_end:
+                            for tag in _COMMAND_TAG.findall(b["text"]):
+                                if _ur.skill_name(tag):
+                                    uuid = rec.get("uuid")
+                                    commands.append((_ur.skill_name(tag), uuid if isinstance(uuid, str) else None))
                 continue
 
             msg = rec.get("message")
@@ -270,16 +315,26 @@ def _scan(path: str, *, window_start: datetime.datetime | None = None,
                 m = msgs[key] = _Msg(mid, model, *fresh, ts, trigger)
             elif sum(fresh) > m.total:
                 m.model, (m.cr, m.cw, m.inp, m.out) = model, fresh
-            if sessions and main:
+            if sessions:
                 for b in _content_blocks(rec):
-                    if b.get("type") == "tool_use":
-                        m.tools[b["id"] if isinstance(b.get("id"), str) else ("anon", len(m.tools))] = _classify_tool(b)
+                    if b.get("type") != "tool_use":
+                        continue
+                    tid = b.get("id") if isinstance(b.get("id"), str) else None
+                    if main:
+                        m.tools[tid if tid else ("anon", len(m.tools))] = _classify_tool(b)
                         if b.get("name") == "Skill" and _is_skill_name(_dict(b.get("input")).get("skill")):
                             skill = True
+                    if tid and tid not in m.events:
+                        ev = _ur.tool_event(b, seq, ts)
+                        if ev is not None:
+                            m.events[tid] = ev
+                            if ev.kind == "verify":
+                                pending[tid] = ev
 
     return {
         "msgs": list(msgs.values()), "start_ts": start_ts, "end_ts": end_ts,
-        "compactions": compactions, "brief": brief, "skill": skill,
+        "compactions": compactions, "brief": brief, "skill": skill, "first_len": first_len,
+        "compact_seqs": compact_seqs, "commands": commands, "errors": errors,
     }
 
 
@@ -847,7 +902,6 @@ _DISPATCH_MARK = "Dispatch ID"
 _WORKER_MARK = "You are a Rein ship worker with exactly one task."
 _AUDIT_MARK = "Record the verdict with exactly this command"
 
-_SKILLS = {"rein-plan", "rein-discover"}
 _COMMAND_TAG = re.compile(r"<command-name>([^<]*)</command-name>")
 _KNOWN_ORIGINS = ("human", "task-notification", "peer")
 
@@ -864,10 +918,7 @@ def _brief_kind(text: str) -> str | None:
 
 def _is_skill_name(raw) -> bool:
     """`rein-plan`, `rein:rein-plan`, `/rein:rein-discover`... -- with or without the prefix."""
-    if not isinstance(raw, str):
-        return False
-    name = raw.strip().lstrip("/")
-    return (name[5:] if name.startswith("rein:") else name) in _SKILLS
+    return _ur.skill_name(raw) is not None
 
 
 def _is_skill_command(text) -> bool:
@@ -981,6 +1032,7 @@ class _Bucket:
             "total": self.input + self.cache_read + self.cache_write + self.output,
             "median_first_turn_in_window_ctx": _median(self.first),
             "median_max_ctx": _median(self.peak),
+            "files_peak_ge_200k": sum(1 for p in self.peak if p >= _ur.LONG_CTX),
         }
 
 
@@ -991,10 +1043,18 @@ def _session_files(projects_dir: str) -> list:
     return [(p, True) for p in sorted(mains)] + [(p, False) for p in sorted(subs)]
 
 
-def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.datetime | None = None) -> dict:
-    """Aggregate the local Claude transcripts of the last `days` days. Read-only."""
+def sessions_report(days: float = 30, projects_dir: str | None = None, now: datetime.datetime | None = None, *,
+                    since: datetime.datetime | None = None, events_dir: str | None = None,
+                    gate_dir: str | None = None) -> dict:
+    """Aggregate the local Claude transcripts of the last `days` days (or since `since`). Read-only.
+
+    `events_dir` (ship events) and `gate_dir` (gate logs) are read only when given: the CLI passes
+    the defaults, so a direct call never reads the real home by accident."""
+    projects_dir = projects_dir or default_projects()
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    window_start = now - datetime.timedelta(days=days)
+    window_start = since if since is not None else now - datetime.timedelta(days=days)
+    if since is not None:
+        days = round((now - since).total_seconds() / 86400, 4)
     cutoff = window_start.timestamp()
 
     scans: list = []
@@ -1010,6 +1070,7 @@ def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.
             unreadable += 1
             continue
         scan["name"] = os.path.relpath(path, projects_dir)  # tie-break only, never reported
+        scan["path"] = path  # to find a subagent's sidecar; never reported
         scan["category"] = (
             scan["brief"] or ("plan-discover" if scan["skill"] else "interactive")
         ) if is_main else "subagent"
@@ -1026,6 +1087,7 @@ def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.
     compaction_ids: set = set()
     compactions = {c: 0 for c in CATEGORIES}
     n_compactions = 0
+    usage = _ur.Usage()
 
     for scan in scans:
         for uuid in scan["compactions"]:
@@ -1033,10 +1095,19 @@ def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.
                 compaction_ids.add(uuid)
                 compactions[scan["category"]] += 1
                 n_compactions += 1
+        usage.add_errors(scan["errors"])
+        new_commands = usage.add_commands(scan["commands"])
         msgs = scan["msgs"]
         if not msgs:
             continue
         cat = scan["category"]
+        stats = _ur.file_stats(msgs, scan["compact_seqs"])
+        if scan["main"]:
+            usage.add_main(cat, msgs, stats, scan["first_len"], new_commands)
+        else:
+            raw = [m.model for m in msgs]
+            observed = max(set(raw), key=raw.count)
+            usage.add_sub(msgs, stats, _ur.read_sidecar(scan["path"]), _public_model(observed), observed)
         cats[cat].add_file(msgs)
         by_model: dict = defaultdict(list)
         for m in msgs:
@@ -1069,9 +1140,13 @@ def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.
         }
         categories[cat] = row
 
-    return {
+    sections = usage.as_dict()
+    sections["ship"] = _ur.ship_events(events_dir, window_start, now) or {"evidence": "unavailable"}
+    sections["gate"] = _ur.gate_logs(gate_dir, window_start, now) or {"evidence": "unavailable"}
+    report = {
         "mode": "sessions",
         "counting": COUNTING,
+        "report_schema": _ur.REPORT_SCHEMA,
         "window": {
             "days": days,
             "start": window_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1090,7 +1165,11 @@ def sessions_report(days: int = 30, projects_dir: str = PROJECTS, now: datetime.
             "by_trigger": {k: triggers[k] for k in sorted(triggers, key=lambda k: -triggers[k]["total"])},
             "wait_turns": wait,
         },
+        "usage": sections,
     }
+    report["findings"] = _ur.findings(report)
+    report["unavailable"] = _ur.unavailable(report)
+    return report
 
 
 def _h(n: int) -> str:
@@ -1146,6 +1225,9 @@ def render_sessions(report: dict) -> str:
         "  - Categories are heuristics (the first message of the session, skills it invoked); a wait turn is "
         "counted only when every tool call in it is a pure wait or status poll.",
     ]
+    if "usage" in report:  # the analysis goes between the tables and the notes
+        at = lines.index("Notes:") - 1
+        lines[at:at] = [""] + _ur.render_usage(report)
     return "\n".join(lines)
 
 
@@ -1162,6 +1244,16 @@ def _positive_int(raw: str) -> int:
     return value
 
 
+def _since(raw: str) -> datetime.datetime:
+    """An ISO date or datetime; a naive one is UTC."""
+    text = raw.strip()
+    try:
+        dt = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        return (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError):
+        raise argparse.ArgumentTypeError(f"must be an ISO date or datetime, got {raw!r}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="rein token-report", description=__doc__)
     p.add_argument(
@@ -1174,7 +1266,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sessions", action="store_true",
                    help="read-only aggregate of the local Claude transcripts (never writes the ledger)")
     p.add_argument("--days", type=_positive_int, default=None, help="with --sessions: window in days (default 30)")
-    p.add_argument("--projects-dir", default=PROJECTS, help=f"with --sessions: transcripts root (default: {PROJECTS})")
+    p.add_argument("--since", type=_since, default=None, metavar="ISO",
+                   help="with --sessions: window start, a date or datetime (naive = UTC); not with --days")
+    p.add_argument("--projects-dir", default=default_projects(),
+                   help="with --sessions: transcripts root (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)")
+    p.add_argument("--events-dir", default=_ur.default_events_dir(),
+                   help="with --sessions: Ship events folder (default: $REIN_EVENTS_DIR, else ~/.claude/rein/ship-events)")
+    p.add_argument("--gate-log-dir", default=_ur.default_gate_dir(),
+                   help="with --sessions: gate logs folder (default: $REIN_GATE_LOG_DIR, else ~/.claude/rein/verify/log)")
+    p.add_argument("--save", default=None, metavar="FILE",
+                   help="with --sessions: write the aggregate JSON to FILE (never overwrites): a baseline and an anonymised export")
+    p.add_argument("--compare", default=None, metavar="FILE",
+                   help="with --sessions: per-day figures next to a report saved with --save")
+    p.add_argument("--case", default=None, metavar="ID",
+                   help="with --sessions: Markdown skeleton of an experiment for the finding ID")
+    p.add_argument("--findings-only", action="store_true", help="with --sessions: print only the findings")
+    p.add_argument("--prune", type=_positive_int, default=None, metavar="DAYS",
+                   help="count REIN's own records (Ship events, gate logs) older than DAYS; "
+                        "with --yes, delete them")
+    p.add_argument("--yes", action="store_true", help="with --prune: delete")
     p.add_argument("--json", action="store_true", dest="as_json", help="machine-readable output")
     p.add_argument("--record", action="store_true", help="force append to the ledger")
     p.add_argument("--no-record", action="store_true", help="never touch the ledger")
@@ -1201,16 +1311,79 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.days is not None and args.days > MAX_DAYS:
         parser.error("--days must be at most %d" % MAX_DAYS)
-    if args.days is not None and not args.sessions:
-        parser.error("--days needs --sessions")
+    only_sessions = (("--days", args.days), ("--since", args.since), ("--save", args.save), ("--compare", args.compare),
+                     ("--case", args.case), ("--findings-only", args.findings_only or None))
+    for flag, value in only_sessions:
+        if value is not None and not args.sessions:
+            parser.error(f"{flag} needs --sessions")
+    if args.yes and args.prune is None:
+        parser.error("--yes needs --prune")
+    if args.prune is not None:
+        if args.sessions or args.target or args.record or args.prune > MAX_DAYS:
+            parser.error("--prune takes a number of days up to %d, and only --yes" % MAX_DAYS)
+        found = _ur.prune(args.prune, args.events_dir, args.gate_log_dir, datetime.datetime.now().timestamp(), args.yes)
+        print("%s: %d Ship event file(s) and %d gate log(s) older than %d days%s" % (
+            "deleted" if args.yes else "would delete", found["events"], found["gates"],
+            args.prune, "" if args.yes else "; add --yes to delete them"))
+        return 0
     if args.sessions:
         if args.target or args.record or args.change or args.groups or args.parallel_path is not None:
             parser.error("--sessions is a read-only aggregate: it takes no target and records nothing")
+        if args.since is not None and args.days is not None:
+            parser.error("--since and --days exclude each other")
+        if args.compare and (args.case is not None or args.findings_only):
+            parser.error("--compare goes with the full report, not --case or --findings-only")
+        if args.case is not None and args.findings_only:
+            parser.error("--case and --findings-only exclude each other")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if args.since is not None and not args.since < now:
+            parser.error("--since must be in the past")
+        if args.since is not None and (now - args.since).days > MAX_DAYS:
+            parser.error("--since must be at most %d days ago" % MAX_DAYS)
         if not os.path.isdir(args.projects_dir):
             print(f"not found: {args.projects_dir}")
             return 1
-        report = sessions_report(args.days or 30, args.projects_dir)
-        print(json.dumps(report, indent=2, ensure_ascii=False) if args.as_json else render_sessions(report))
+        report = sessions_report(args.days or 30, args.projects_dir, now, since=args.since,
+                                 events_dir=args.events_dir, gate_dir=args.gate_log_dir)
+        comparison = None
+        if args.compare:
+            try:
+                with open(args.compare, encoding="utf-8") as fh:
+                    saved = json.load(fh)
+            except OSError as exc:
+                print(f"--compare: {exc.strerror or 'cannot read'}", file=sys.stderr)
+                return 1
+            except (ValueError, RecursionError):
+                print("--compare: not a JSON report", file=sys.stderr)
+                return 1
+            try:
+                comparison = _ur.compare(saved, report)
+            except ValueError as exc:  # fixed messages: nothing from the file
+                print(f"--compare: {exc}", file=sys.stderr)
+                return 1
+        if args.save:
+            try:
+                _ur.save_json(args.save, report)
+            except FileExistsError:
+                print("--save: refusing to overwrite an existing file", file=sys.stderr)
+                return 1
+            except OSError as exc:
+                print(f"--save: {exc.strerror or 'cannot write'}", file=sys.stderr)
+                return 1
+            print("saved the aggregate report", file=sys.stderr)
+        if args.case is not None:
+            case = _ur.case_markdown(report, args.case)
+            if case is None:
+                ids = ", ".join(f["id"] for f in report["findings"]) or "none raised in this window"
+                print(f"--case: no finding {args.case!r}; available: {ids}", file=sys.stderr)
+                return 1
+            print(case)
+        elif args.findings_only:
+            print(json.dumps(report["findings"], indent=2) if args.as_json else "\n".join(_ur.render_findings(report)))
+        elif args.as_json:
+            print(json.dumps(dict(report, comparison=comparison) if comparison else report, indent=2, ensure_ascii=False))
+        else:
+            print(render_sessions(report) + ("\n\n" + _ur.render_compare(comparison) if comparison else ""))
         return 0
 
     target = args.target or latest_workflow_dir()

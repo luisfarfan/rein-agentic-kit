@@ -80,26 +80,27 @@ class Implementers(unittest.TestCase):
     def test_the_owner_choice_wins(self):
         cfg = config(implement=["claude/haiku"], escalate=["claude/opus"])
         cfg.override = ("codex", "mine")
-        self.assertEqual(dispatched(state_of(code_reds=5), cfg), ("codex", "mine"))
+        self.assertEqual(dispatched(state_of(code_reds=5, failing=['x']), cfg), ("codex", "mine"))
 
 
 class Escalation(unittest.TestCase):
     CFG = config(escalate=["claude/opus"])
 
     def test_only_repeated_code_failures_escalate(self):
-        self.assertEqual(dispatched(state_of(code_reds=1), self.CFG), quota.SONNET)
-        self.assertEqual(dispatched(state_of(code_reds=2), self.CFG), quota.OPUS)
-        self.assertEqual(dispatched(state_of(code_reds=9), CFG), quota.SONNET, "opt-in")
+        self.assertEqual(dispatched(state_of(code_reds=1, failing=['x']), self.CFG), quota.SONNET)
+        self.assertEqual(dispatched(state_of(code_reds=2, failing=['x']), self.CFG), quota.OPUS)
+        self.assertEqual(dispatched(state_of(code_reds=9, failing=['x']), CFG), quota.SONNET, "opt-in")
 
     def test_it_needs_measured_capacity(self):
         limits = {"claude": {"session": 95.0, "weekly": 10.0}, "codex": OK["codex"]}
-        self.assertEqual(dispatched(state_of(code_reds=2), self.CFG, limits), quota.CODEX)
+        self.assertEqual(dispatched(state_of(code_reds=2, failing=['x']), self.CFG, limits), quota.CODEX)
 
     def test_what_counts_as_a_code_failure(self):
         for checks, count in ((["code"], 1), (["infra", "code"], 1), (["code", "policy"], 0),
                               (["timeout"], 0), (["unproven"], 0), ([], 0)):
             new, _ = sd.decide(state_of(status="gating"),
-                               sd.GateVerdict("1", 1, "test [failed] exit=1", checks=checks), self.CFG)
+                               sd.GateVerdict("1", 1, "test [failed] exit=1", checks=checks,
+                                              defects=["x"] * ("code" in checks)), self.CFG)
             self.assertEqual((new.tasks["1"].status, new.tasks["1"].code_reds), ("pending", count), checks)
 
 
@@ -171,7 +172,7 @@ class BlockedChecks(unittest.TestCase):
                 ("test", "failed", infra, "infra"), ("test", "failed", "assert 1 == 2", "code"),
                 ("test", "failed", infra + "\nTypeError: x", "unclear"),
                 ("test", "failed", "AssertionError: health: Connection refused", "infra"),
-                ("lint", "failed", infra, "code"), ("test", "timeout", infra, "timeout"),
+                ("lint", "failed", infra, "infra"), ("test", "timeout", infra, "timeout"),
                 ("test", "not_invocable", "", "blocked"), ("test", "proves_nothing", "", "unproven"),
                 ("verification", "failed", "AssertionError: request timed out after 5s", "code")):
             self.assertEqual(triage.check_kind(slot, outcome, text.splitlines()), want, (slot, outcome, text))
@@ -192,10 +193,10 @@ class BlockedChecks(unittest.TestCase):
                 "errorLines": [noise, infra]}}}, "decision": {}})
             checks = ship.red_checks(out)
             self.assertEqual(checks, ["infra"], noise)
-            new, [gate] = sd.decide(state_of(status="gating", dispatch_id="d1"),
+            new, [gate] = sd.decide(state_of(status="gating", dispatch_id="d1", rechecked=True),
                                     sd.GateVerdict("1", 1, ship.failure_detail(out), "d1", checks=checks), CFG)
             self.assertEqual((gate.kind, new.tasks["1"].code_reds), ("task_gate", 0), noise)
-        self.assertIsNone(ship.red_checks("not json"))
+        self.assertEqual(ship.red_checks("not json"), ["unreadable"])
 
     def test_a_verification_reports_its_structured_outcome(self):
         with tempfile.TemporaryDirectory() as root:
@@ -299,7 +300,7 @@ class Launches(unittest.TestCase):
             return next(a.allowed for a in actions if isinstance(a, (sd.Dispatch, sd.StartAudit)))
         tick = sd.Tick(10_000.0, OK)
         self.assertEqual(carried(state_of(), tick, cfg), [["codex", "m"]])
-        self.assertEqual(carried(state_of(code_reds=2), tick, cfg), [["codex", "m"], ["claude", "opus"]])
+        self.assertEqual(carried(state_of(code_reds=2, failing=['x']), tick, cfg), [["codex", "m"], ["claude", "opus"]])
         cfg.override = ("codex", "mine")
         self.assertEqual(carried(state_of(allowed=[["x", "y"]]), tick, cfg), [])
         state = state_of(status="done")

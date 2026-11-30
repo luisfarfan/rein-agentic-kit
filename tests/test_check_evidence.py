@@ -32,6 +32,10 @@ EARLY = ("import sys\n\n\ndef test_x():\n    pass\n\n\n"
          "print('could not connect to server: Connection refused', file=sys.__stdout__, flush=True)\n"
          "for i in range(400):\n    print('line', i, file=sys.__stdout__, flush=True)\n"
          "raise SystemExit(1)\n")
+# The same in the middle: no excerpt of the output has it, only the whole capture does.
+MIDDLE = ("def test_x():\n    for i in range(400):\n        print('line', i)\n"
+          "    print('could not connect to server: Connection refused')\n"
+          "    for i in range(400):\n        print('line', i)\n    assert 500 == 200\n")
 
 
 @unittest.skipUnless(shutil.which("pytest"), "pytest is not installed")
@@ -54,11 +58,14 @@ class CheckEvidence(ShipCase):
                 mock.patch.object(ship, "run_task_verification", REAL_VERIFICATION), \
                 mock.patch.object(ship._guard, "run_guard", side_effect=lambda fn, *a, **kw: ([], "")):
             verdict = drv.task_gate_job(sd.RunGate("T001", True))()
-        new, _ = sd.decide(drv.state, verdict, drv.cfg)
+        new, actions = sd.decide(drv.state, verdict, drv.cfg)
+        if new.tasks["T001"].status == "gating":  # infrastructure alone: the check runs again, once
+            self.assertEqual([type(a).__name__ for a in actions], ["Say", "RunGate"])
+            new, _ = sd.decide(new, verdict, drv.cfg)
         return verdict, new.tasks["T001"]
 
     def test_infrastructure_asks_whoever_met_it(self):
-        for gate, check in ((REFUSED, PASSES), (PASSES, REFUSED), (REFUSED, REFUSED), (PASSES, EARLY)):
+        for gate, check in ((REFUSED, PASSES), (PASSES, REFUSED), (REFUSED, REFUSED), (PASSES, EARLY), (MIDDLE, PASSES), (PASSES, MIDDLE)):
             with self.subTest(gate=gate[:40], check=check[:40]):
                 shutil.rmtree(self.wtpath("proxima-api"), ignore_errors=True)
                 verdict, task = self.judged(gate, check)
