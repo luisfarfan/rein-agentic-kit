@@ -1,17 +1,17 @@
 ---
-name: ship
-description: "Codex: $rein:ship. Implement a planned change: opens a detached Orca tab that runs `rein ship CHANGE` (workers, task gates, an audit). Use only when orchestration pays (parallel tasks, several repos, dependencies to recover, a long run needing saved state), not for a sequential plan one session can do; when the user says ship, lánzalo, implementa el plan, or /ship."
+name: rein-ship
+description: "Codex: $rein:rein-ship. Implement a planned change: opens a detached Orca tab that runs `rein ship CHANGE` (workers, task gates, an audit). Use only when orchestration pays (parallel tasks, several repos, dependencies to recover, a long run needing saved state), not for a sequential plan one session can do; when the user says ship, lánzalo, implementa el plan, or /rein-ship."
 license: MIT
 ---
 
 Read [provider setup](PROVIDERS.md) once when using REIN in this session.
 
-# /ship
+# /rein-ship
 
-Starts `rein ship` in its own Orca tab (`/rein:ship` when namespaced); keeps supervision here.
+Starts `rein ship` in its own Orca tab (`/rein:rein-ship` when namespaced); keeps supervision here.
 **Never edits code, pushes, merges or opens a PR.**
 
-Usage: `/ship <change> [--root <plan repo>]`. "con codex" → `--agent codex`;
+Usage: `/rein-ship <change> [--root <plan repo>]`. "con codex" → `--agent codex`;
 "con antigravity" → `--agent antigravity`; "con sonnet/claude" → `--agent claude`.
 Pass `--model` only if named.
 

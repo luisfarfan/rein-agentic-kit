@@ -4,7 +4,7 @@ Three of this kit's skills shipped under names Claude Code already reserves
 (`loop`, `run`, `review`); a fourth (`run-auto`) rode along so the family
 reads as one. The rename is `loop -> apply`, `run -> step`, `run-auto ->
 steps`, `review -> audit`. v2 removed apply/step/steps (and the `ping` /
-`setup` commands); `plan`, `role` and `discover` are untouched, and `ship` and `answer` are the new skills.
+`setup` commands); `plan`, `role` and `discover` are untouched, and `rein-ship` and `rein-answer` are the new skills.
 
 Globs the real skills directory and reads what actually ships, not a
 restatement of it.
@@ -27,9 +27,10 @@ RENAMED = {
     "review": "rein-audit",
     "audit": "rein-audit",
 }
-UNTOUCHED_SKILLS = {"rein-plan", "rein-role", "rein-discover", "ship", "answer", "quick"}
+UNTOUCHED_SKILLS = {"rein-plan", "rein-role", "rein-discover", "rein-ship", "rein-answer", "rein-quick"}
 RETIRED = set(RENAMED) | {
     "loop", "run", "run-auto", "apply", "step", "steps",
+    "ship", "answer", "quick",
     "rein-apply", "rein-step", "rein-steps", "rein-linear",
 }
 

@@ -10,7 +10,7 @@ configuration and delegated execution.
 ```
 plugins/rein/
 ├── .claude-plugin/plugin.json    name: "rein" -> the /rein:* namespace
-├── skills/                       /rein:ship · /rein:rein-discover · /rein:rein-plan
+├── skills/                       /rein:rein-ship · /rein:rein-discover · /rein:rein-plan
 │                                 /rein:rein-audit · /rein:rein-role
 ├── lib/detect.py                 stack + command resolution (flow.config > task runner > autodetect)
 ├── lib/verify.py                 runs resolved commands: ok / failed / not invocable / timeout

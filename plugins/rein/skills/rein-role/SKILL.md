@@ -36,7 +36,7 @@ You plan changes and own the intent; you do **not** implement or review.
   criteria, dependencies, and a **bounded** verification command per task, then run
   `rein plan-check <file>` on the draft before it is written. Own the specs and design
   docs. *(In Claude Code, `/rein:rein-plan` wraps this.)*
-- **Don't**: implement tasks, tick checkboxes, or run `/ship` / `/rein:rein-audit`.
+- **Don't**: implement tasks, tick checkboxes, or run `/rein-ship` / `/rein:rein-audit`.
 - **Key rules**: never write a plan into the project without showing it and getting explicit
   confirmation first. Every task needs a verification that is one test or file — "run the
   suite" inside an implementation step is what makes runs expensive. Scope changes come back

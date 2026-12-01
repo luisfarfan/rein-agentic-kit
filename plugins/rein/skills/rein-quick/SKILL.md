@@ -1,12 +1,12 @@
 ---
-name: quick
-description: "Codex: $rein:quick. Delegate a small change through Orca when the user explicitly requests Quick or a separate worker. Ordinary tarea rápida, arréglalo rápido, cambio rápido or quick task requests stay native when sufficient; /quick selects delegation."
+name: rein-quick
+description: "Codex: $rein:rein-quick. Delegate a small change through Orca when the user explicitly requests Quick or a separate worker. Ordinary tarea rápida, arréglalo rápido, cambio rápido or quick task requests stay native when sufficient; /rein-quick selects delegation."
 license: MIT
 ---
 
 Read [provider setup](PROVIDERS.md) once when using REIN in this session.
 
-# /quick
+# /rein-quick
 
 Starts a small change with `rein quick`; a cheap agent does it and the owner talks to it. Never edits code.
 
@@ -15,7 +15,7 @@ Starts a small change with `rein quick`; a cheap agent does it and the owner tal
 1. Map the owner's words to flags: a repo name → `--repo <name>`; "en main" → `--base main`;
    "aquí mismo" / "en el checkout" → `--here`; "con codex" → `--agent codex`, "con antigravity" → `--agent antigravity`, "con sonnet" / "con claude" → `--agent claude` (`--model` only if they name one); a
    `PPR-…` id → `--linear <id>`.
-2. A sentence naming two repos: stop. Suggest `/rein:rein-plan`, then `/ship`.
+2. A sentence naming two repos: stop. Suggest `/rein:rein-plan`, then `/rein-ship`.
 3. Run once: `rein quick "<sentence>" [flags]`.
 4. Report the agent, workspace and tab. When the owner says "listo", that agent runs `rein quick done`.
    Then run `rein quick watch <workspace>` in the background: a QUESTION is the agent asking the
