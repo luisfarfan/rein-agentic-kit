@@ -8,7 +8,7 @@ Read [provider setup](PROVIDERS.md) once when using REIN in this session.
 
 # /rein:rein-plan
 
-The **planner** role. Turns a request into a task list that `/ship` can execute without
+The **planner** role. Turns a request into a task list that `/rein-ship` can execute without
 re-deriving intent. **Never implements, never ticks a checkbox.**
 
 Usage: `/rein:rein-plan <change-name> [description]`
@@ -76,7 +76,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
 7. **Ask for explicit confirmation** unless already given. Never write without it.
 8. On confirmation, write it to the step 3 location, then re-parse it from the plan's repo: `rein tasks <root> --change <c>`.
    Report the order; fix any cycle (`unresolvableDeps`).
-9. Stop. Recommend native work, or `/ship <change>` (`/rein:ship` when namespaced) if coordination pays.
+9. Stop. Recommend native work, or `/rein-ship <change>` (`/rein:rein-ship` when namespaced) if coordination pays.
 
 ## What makes a task good
 

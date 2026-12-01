@@ -42,6 +42,9 @@ RESERVED_NAMES = {
     "security-review",
     "init",
     "simplify",
+    # Claude Code's own, seen 2026-11-30 (2.1.333): a user's skill of that name is not loaded.
+    "ship",
+    "steward",
     "schedule",
 }
 
@@ -184,12 +187,6 @@ class TestTheSkillSweepIsProvenToo(unittest.TestCase):
 
 
 PREFIX = "rein-"
-# v2's one deliberate exception: the execution entry point is `/ship`, a short
-# verb the owner types constantly; `answer` is its companion for replying to the
-# run's gates; `quick` starts a small change. No built-in or known plugin ships either.
-UNPREFIXED_ALLOWED = {"ship", "answer", "quick"}
-
-
 class TestEveryIdentifierIsNamespaced(unittest.TestCase):
     """The guard that replaces the snapshot, because the snapshot failed twice.
 
@@ -198,6 +195,9 @@ class TestEveryIdentifierIsNamespaced(unittest.TestCase):
     covered OTHER PLUGINS at all -- so `plan` shipped colliding with
     agent-skills' own `plan`, and the operator saw `/rein:plan` resolve to a
     bare `plan` with no way to tell whose it was.
+
+    v2 kept `ship`, `answer` and `quick` unprefixed because nothing shipped those
+    names; Claude Code then shipped its own `/ship`, which wins over a user's skill.
 
     A list of everyone else's names cannot be kept correct: it depends on
     what is installed, which changes without us. Prefixing every identifier
@@ -213,7 +213,7 @@ class TestEveryIdentifierIsNamespaced(unittest.TestCase):
 
     def test_every_shipped_identifier_carries_the_prefix(self):
         offenders = [n for n in self._identifiers()
-                     if not n.startswith(PREFIX) and n not in UNPREFIXED_ALLOWED]
+                     if not n.startswith(PREFIX)]
         self.assertEqual(
             offenders, [],
             f"unprefixed identifiers can be reinterpreted as another plugin's or a built-in's: "

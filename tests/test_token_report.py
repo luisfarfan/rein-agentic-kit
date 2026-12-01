@@ -567,7 +567,7 @@ class TestSessionCategories(unittest.TestCase):
                 lines = [user(f"<command-message>x</command-message><command-name>{tag}</command-name>", ts=day(1)),
                          rec("m", cr=1, ts=day(1))]
                 self.assertEqual(self.categories({"-p/s.jsonl": lines}), {"plan-discover"})
-        other = [user("go", ts=day(1)), rec("m", cr=1, ts=day(1), blocks=[tool("Skill", skill="rein:ship")])]
+        other = [user("go", ts=day(1)), rec("m", cr=1, ts=day(1), blocks=[tool("Skill", skill="rein:rein-ship")])]
         self.assertEqual(self.categories({"-p/s.jsonl": other}), {"interactive"})
 
 

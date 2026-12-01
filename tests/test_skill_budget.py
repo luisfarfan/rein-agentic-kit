@@ -28,7 +28,7 @@ import roles  # noqa: E402
 # ship: +25 for the temp-root refusal and --allow-temp-root.
 # quick: +30 for relaying the agent's REPORT and `rein quick allow-config`.
 # rein-plan: +15 for the optional `Gate: full` field (a task gate's scope comes from its criterion).
-BUDGETS = {"rein-plan": 760, "ship": 485, "answer": 220, "quick": 350, "rein-discover": 500}
+BUDGETS = {"rein-plan": 760, "rein-ship": 485, "rein-answer": 220, "rein-quick": 350, "rein-discover": 500}
 
 
 def _skill_files() -> list:
@@ -43,7 +43,7 @@ def _read(path: str) -> str:
 class TestSkillBudget(unittest.TestCase):
     def test_skill_set(self):
         names = {os.path.basename(os.path.dirname(p)) for p in _skill_files()}
-        self.assertEqual(names, {"rein-plan", "rein-discover", "rein-audit", "rein-role", "ship", "answer", "quick"})
+        self.assertEqual(names, {"rein-plan", "rein-discover", "rein-audit", "rein-role", "rein-ship", "rein-answer", "rein-quick"})
 
     def test_word_budgets(self):
         for name, limit in BUDGETS.items():
@@ -86,17 +86,17 @@ class TestSkillBudget(unittest.TestCase):
         self.assertNotIn("Verify-phase", text)
 
     def test_ship_and_plan_pass_the_change_and_root(self):
-        ship = _read(os.path.join(SKILLS, "ship", "SKILL.md"))
+        ship = _read(os.path.join(SKILLS, "rein-ship", "SKILL.md"))
         self.assertIn("rein tasks <root> --change <change>", ship)
         self.assertIn("rein ship <change> --root <root> --detach", ship)
         self.assertIn("BACKGROUND", ship)  # the watcher runs there, never the loop
-        self.assertIn("/rein:ship", ship)
+        self.assertIn("/rein:rein-ship", ship)
         plan = _read(os.path.join(SKILLS, "rein-plan", "SKILL.md"))
         self.assertIn("rein tasks <root> --change <c>", plan)
-        self.assertIn("/rein:ship", plan)
+        self.assertIn("/rein:rein-ship", plan)
 
     def test_ship_runs_the_cli_and_never_edits(self):
-        text = _read(os.path.join(SKILLS, "ship", "SKILL.md"))
+        text = _read(os.path.join(SKILLS, "rein-ship", "SKILL.md"))
         self.assertIn("rein ship", text)
         self.assertIn("decision gate", text)
         self.assertIn("Orca", text)
@@ -105,11 +105,11 @@ class TestSkillBudget(unittest.TestCase):
 
     def test_ship_offers_to_push_the_plan_archive(self):
         # `rein done` never pushes by default; the owner had to push the archive commit by hand.
-        text = _read(os.path.join(SKILLS, "ship", "SKILL.md"))
+        text = _read(os.path.join(SKILLS, "rein-ship", "SKILL.md"))
         self.assertIn("rein done <change> --root <root> --push", text)
 
     def test_ship_keeps_the_owner_in_the_session_with_a_watcher(self):
-        text = _read(os.path.join(SKILLS, "ship", "SKILL.md"))
+        text = _read(os.path.join(SKILLS, "rein-ship", "SKILL.md"))
         self.assertIn("rein watch <change> --root <root>", text)
         self.assertIn("BACKGROUND", text)
         for marker in ("QUESTION", "FINISHED", "STOPPED"):
@@ -132,7 +132,7 @@ class TestSkillBudget(unittest.TestCase):
         self.assertIn("never for technical work", text)
 
     def test_ship_waits_without_spending_model_turns(self):
-        text = _read(os.path.join(SKILLS, "ship", "SKILL.md"))
+        text = _read(os.path.join(SKILLS, "rein-ship", "SKILL.md"))
         watch = _read(os.path.join(PLUGIN, "SHIP-WATCH.md"))
         for doc in (text, watch, _read(os.path.join(PLUGIN, "PROVIDERS.md"))):
             self.assertNotIn("--timeout 60", doc)
@@ -146,11 +146,11 @@ class TestSkillBudget(unittest.TestCase):
         self.assertIn("Never loop on it", watch)
 
     def test_answer_mentions_the_ship_watcher(self):
-        text = _read(os.path.join(SKILLS, "answer", "SKILL.md"))
-        self.assertIn("watcher", text.split("\n# /answer", 1)[1][:400])
+        text = _read(os.path.join(SKILLS, "rein-answer", "SKILL.md"))
+        self.assertIn("watcher", text.split("\n# /rein-answer", 1)[1][:400])
 
     def test_answer_runs_the_cli_and_never_invents(self):
-        text = _read(os.path.join(SKILLS, "answer", "SKILL.md"))
+        text = _read(os.path.join(SKILLS, "rein-answer", "SKILL.md"))
         self.assertIn("rein answer", text)
         self.assertIn("--gate", text)
         self.assertIn("never invents an answer", text)
@@ -158,13 +158,13 @@ class TestSkillBudget(unittest.TestCase):
             self.assertIn(trigger, text)
 
     def test_quick_runs_the_cli_and_never_edits(self):
-        text = _read(os.path.join(SKILLS, "quick", "SKILL.md"))
+        text = _read(os.path.join(SKILLS, "rein-quick", "SKILL.md"))
         self.assertIn("rein quick", text)
         self.assertIn("/rein:rein-plan", text)
         self.assertIn("never retry", text)
         self.assertIn("rein quick close", text)
         self.assertIn("está done", text)
-        for trigger in ("tarea rápida", "arréglalo rápido", "cambio rápido", "quick task", "/quick"):
+        for trigger in ("tarea rápida", "arréglalo rápido", "cambio rápido", "quick task", "/rein-quick"):
             self.assertIn(trigger, text)
 
 

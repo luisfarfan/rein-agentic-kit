@@ -743,7 +743,7 @@ A suite that prints connection errors while it passes will ask more often.
 ### Questions and decision gates
 
 A ship run opens an Orca **decision gate** whenever it needs you; answer with `rein answer` (or
-`/answer`), and `rein watch` shows them. The kinds and their options:
+`/rein-answer`), and `rein watch` shows them. The kinds and their options:
 
 | Gate | Opens when | Options |
 |---|---|---|
@@ -801,7 +801,7 @@ owner does. A quick agent gets the same `STALLED` notice from `rein quick watch`
 
 ### The quick lane, end to end
 
-`rein quick "<sentence>"` (`/quick`) is the no-plan path for one small change in one repo.
+`rein quick "<sentence>"` (`/rein-quick`) is the no-plan path for one small change in one repo.
 
 1. **Start.** Picks the implementer by quota (as ship does; `--agent` overrides), resolves the repo
    (`--repo`, else the one you are in), creates a worktree from `origin/<base>` (`develop`; the remote's

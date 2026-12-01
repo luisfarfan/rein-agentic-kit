@@ -193,10 +193,10 @@ Puedes invocar una capacidad directamente:
 | --- | --- | --- |
 | Investigar | `/rein:rein-discover` | `$rein:rein-discover` |
 | Planificar | `/rein:rein-plan` | `$rein:rein-plan` |
-| Delegar un cambio pequeño | `/rein:quick` | `$rein:quick` |
-| Coordinar un plan | `/rein:ship` | `$rein:ship` |
+| Delegar un cambio pequeño | `/rein:rein-quick` | `$rein:rein-quick` |
+| Coordinar un plan | `/rein:rein-ship` | `$rein:rein-ship` |
 | Auditar | `/rein:rein-audit` | `$rein:rein-audit` |
-| Responder preguntas | `/rein:answer` | `$rein:answer` |
+| Responder preguntas | `/rein:rein-answer` | `$rein:rein-answer` |
 | Asignar el rol de una sesión | `/rein:rein-role` | `$rein:rein-role` |
 
 La instalación independiente puede exponer nombres sin prefijo; consulta el
