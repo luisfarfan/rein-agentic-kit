@@ -17,10 +17,11 @@ stale assumptions and conflicts. Otherwise inspect relevant code and tests first
 Reuse findings instead of repeating reads.
 
 Work natively by default. Length, file count or several repositories never justify a
-workflow. Delegate separable work to native subagents when it saves time or cost: name
-an economical model on every call (the default may inherit this session's), give a
-bounded brief, isolate concurrent edits, and take back a short result. Keep decisions
-and integration here. Let commands do the waiting; never poll.
+workflow. Delegate separable work to native subagents when it saves time or cost:
+Sonnet for searches, inventories and defined implementation; Opus only for architecture
+or high-risk review. Name the model on every call (the default may inherit this
+session's), give a bounded brief, isolate concurrent edits, and take back a short
+result. Keep decisions and integration here. Let commands do the waiting; never poll.
 
 - `rein-discover`: an open question could change correctness or scope. Resolve it
   before that implementation. Investigation-only requests stay read-only; at the

@@ -40,6 +40,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
      - Type: implementation
      - Repo: my-api
      - Depends on: none
+     - Paths: src/config/**, tests/test_config.py
      - Human review: false
      - Verification: `python3 -m unittest tests.test_config`
      - Acceptance:
@@ -87,6 +88,8 @@ Usage: `/rein:rein-plan <change-name> [description]`
 - `Human review: true` only for a product decision or content the owner must sign (labels,
   copy, prices, a go/no-go) — never for technical work the Verification and the audit already
   check; at most 2 per change.
+- `Paths:` (globs the task writes) lets ship run tasks of one repo with disjoint paths at once
+  (`ship.lanesPerRepo`); a task consuming another's contract `Depends on` it.
 - A task fits one worker session; `Depends on` is real and drives the order. Each task
   costs an agent start, gate and handoff: split only for parallelism, repos, risk or recovery.
 - If the request is too vague for checkable criteria, ask.
