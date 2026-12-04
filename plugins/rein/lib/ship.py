@@ -351,26 +351,46 @@ def _leftover(path: str, name: str) -> bool:
     return os.path.isdir(full) and os.path.exists(os.path.join(full, ".git"))
 
 
-def untracked_now(path: str) -> list:
-    """The untracked files of a worktree, for comparing after its worker ran; [] when git cannot say."""
+def _uncommitted(path: str) -> dict:
+    """`{file: content id}` of every uncommitted file of a worktree the worker could have made: tracked
+    files with changes and untracked files, without git-ignored ones and leftovers (`_leftover`).
+    Raises LaneError when git cannot tell."""
+    names = _lanes.tracked_dirty(path) + [n for n in _lanes.untracked(path) if not _leftover(path, n)]
+    names = list(dict.fromkeys(names))[:2000]
+    present = [n for n in names if os.path.isfile(os.path.join(path, n))]
+    ids = {}
+    if present:
+        proc = subprocess.run(["git", "-C", path, "hash-object", "--no-filters", "--stdin-paths"],
+                              input="\n".join(present) + "\n", capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise _lanes.LaneError("git hash-object in %s failed: %s" % (path, proc.stderr.strip()[:300]))
+        ids = dict(zip(present, proc.stdout.split()))
+    return {n: ids.get(n, "deleted") for n in names}
+
+
+def uncommitted_snapshot(path: str) -> dict:
+    """What `_uncommitted` finds when a worker starts; {} when git cannot say."""
     try:
-        return _lanes.untracked(path)[:2000]
-    except _lanes.LaneError:
-        return []
+        return _uncommitted(path)
+    except (_lanes.LaneError, OSError, subprocess.SubprocessError):
+        return {}
 
 
-def uncommitted_work(path: str, before=()) -> tuple:
+def uncommitted_work(path: str, before=None) -> tuple:
     """`(0, "")` when every change of the worker in the worktree is committed; `(1, why)` when it left
     changed tracked files, or new files (with lanes only commits are integrated, so a gate judges
     committed work only); `(126, why)` when git could not tell. Not counted: git-ignored files,
-    agent tools' folders, nested repositories, and files already untracked when the worker started
-    (`before`: an earlier gate's output, someone else's file)."""
-    seen = set(before or ())
+    agent tools' folders, nested repositories, and files that were already uncommitted, with the
+    same content, when the worktree was given to the task (`before`: an earlier gate's output,
+    someone else's file)."""
+    if isinstance(before, (list, tuple)):
+        before = {n: None for n in before}  # an older state: names only
+    before = before or {}
     try:
-        loose = _lanes.tracked_dirty(path) + [n for n in _lanes.untracked(path)
-                                              if n not in seen and not _leftover(path, n)]
-    except _lanes.LaneError as exc:
+        now = _uncommitted(path)
+    except (_lanes.LaneError, OSError, subprocess.SubprocessError) as exc:
         return 126, "the worktree's state could not be read: %s" % exc
+    loose = [n for n, ident in now.items() if n not in before or (before[n] is not None and before[n] != ident)]
     if not loose:
         return 0, ""
     return 1, ("uncommitted work in %s: %s. Commit all of your work (or delete what is not part of it): with "
@@ -2107,6 +2127,7 @@ class _Driver:
             return
         lane = getattr(a, "lane", "")
         worktree, lane_base, fresh = a.worktree, "", a.worktree == "new-top-level"
+        base_moved = False
         if lane:
             # Resolved before an Orca task is created: a lane that cannot be prepared spends nothing.
             try:
@@ -2129,6 +2150,7 @@ class _Driver:
                 return
             if lane_base:
                 # Saved with `starting`: a start adopted after a lost answer or a kill knows its base.
+                base_moved = lane_base != task.lane_base
                 if lane_base != task.lane_base:
                     task.gate_base = ""  # a fresh start from the trunk: its own change starts there
                 task.lane_base = lane_base
@@ -2211,8 +2233,11 @@ class _Driver:
         task.launched_at = 0.0
         task.launch_head = head_sha(path) if path and os.path.isdir(path) and not getattr(self, "dry_run", False) else ""
         lanes_on = getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1 or bool(self.state.lanes)
-        task.untracked_at_launch = (untracked_now(path) if lanes_on and path and os.path.isdir(path)
-                                    and not getattr(self, "dry_run", False) else [])
+        # Taken when the worktree is given to the task; a retry continuing there keeps it, so what an
+        # earlier attempt left uncommitted is still the task's own.
+        continuing = task.attempts > 0 and getattr(task, "untracked_where", "") == path and not base_moved
+        if lanes_on and path and os.path.isdir(path) and not getattr(self, "dry_run", False) and not continuing:
+            task.untracked_at_launch, task.untracked_where = uncommitted_snapshot(path), path
         if lane and lane_base and task.launch_head and not _lanes.ancestor(path, lane_base, task.launch_head):
             # Orca did not start the lane at the trunk's HEAD: its work would miss its dependencies and
             # never merge. Stopped at once; the owner decides (retry starts it again, skip fails it).
@@ -2221,11 +2246,16 @@ class _Driver:
             except OrcaError as exc:
                 self.say("could not stop %s: %s" % (task.dispatch_id, exc))
             self.retire_lane(a.repo, lane, "it did not start at the trunk's HEAD", remove=False)
-            task.lane, task.trunk_attempt, task.lane_base, task.gate_base = "", False, "", ""
-            self._setup_gate(task, "Orca started %s's lane %s at %s, not at the trunk's HEAD %s (is --base-branch "
-                                   "supported?). Its worker was stopped. Retry it, or skip it?"
-                             % (task.id, lane, task.launch_head[:12], lane_base[:12]))
+            # It keeps its lane name (it holds no trunk); a retry starts a new lane worktree. The
+            # timeout path makes sure the worker has exited before anything starts again.
+            task.lane_base, task.gate_base, task.status = "", "", "gated"
+            self.state.pending_gates.append({
+                "task_id": task.id, "kind": "timeout", "message_id": "", "options": ["retry", "skip"],
+                "question": "Orca started %s's lane %s at %s, not at the trunk's HEAD %s (is --base-branch "
+                            "supported?). retry = stop its worker and start a fresh one in a new lane; skip = "
+                            "fail the task." % (task.id, lane, task.launch_head[:12], lane_base[:12])})
             self.save()
+            self.open_pending()
             return
         if not task.gate_base:
             task.gate_base = task.launch_head  # the task's own change starts here, whatever its retries
@@ -2545,7 +2575,7 @@ class _Driver:
         wait_inputs = dict((getattr(task, "admission_wait", None) or {}).get("inputs") or {})
         # With lanes only commits move between worktrees: a lane is merged by its commits, and lanes
         # start from the trunk's HEAD. So the gate judges committed work only.
-        untracked_before = list(getattr(task, "untracked_at_launch", None) or ())
+        untracked_before = getattr(task, "untracked_at_launch", None) or {}
         commits_only = (bool(lane) or getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1
                         or bool(getattr(self.state, "lanes", None)))
 

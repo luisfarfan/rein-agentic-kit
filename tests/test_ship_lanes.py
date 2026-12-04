@@ -418,6 +418,27 @@ class GitLanes(GitBase):
         self.assertEqual(ship.uncommitted_work(self.lane, ["coverage.xml"]), (0, ""))
         self.assertEqual(ship.uncommitted_work(self.lane)[0], 1)  # coverage.xml, if it is new
 
+    def test_what_was_uncommitted_before_counts_only_while_unchanged(self):
+        # Re-audit I2: a gate's output in the trunk (a tracked file it rewrote) is not the next task's.
+        with open(os.path.join(self.lane, "README.md"), "a") as fh:
+            fh.write("a lockfile a gate rewrote\n")
+        before = ship.uncommitted_snapshot(self.lane)
+        self.assertEqual(ship.uncommitted_work(self.lane, before), (0, ""))
+        with open(os.path.join(self.lane, "README.md"), "a") as fh:
+            fh.write("and then the worker edited it\n")
+        self.assertEqual(ship.uncommitted_work(self.lane, before)[0], 1)
+
+    def test_a_retry_keeps_the_snapshot_of_its_first_start(self):
+        # Re-audit I1: a file the first attempt left uncommitted is still the task's on its retry.
+        t = TaskState(id="T2", repo="api", deps=[], human_review=False, verification="", type="implementation",
+                      status="running", orca_task_id="o2")
+        snap = ship.uncommitted_snapshot(self.lane)
+        with open(os.path.join(self.lane, "new.py"), "w") as fh:
+            fh.write("x = 1\n")
+        self.assertEqual(ship.uncommitted_work(self.lane, snap)[0], 1)  # first attempt: refused
+        retaken = ship.uncommitted_snapshot(self.lane)  # what retaking it on the retry would see
+        self.assertEqual(ship.uncommitted_work(self.lane, retaken), (0, ""))  # why it must not be retaken
+
     def test_an_interrupted_landing_needs_no_lane_worktree(self):
         lane_head = self.commit(self.lane, "src/b/x.py", "b")
         outcome, _d, _r = lanes.land(self.trunk, os.path.join(self.tmp.name, "gone"), self.base, "chg", "T2",
@@ -598,8 +619,11 @@ class DriverLanes(GitBase):
         drv.open_pending = lambda: None
         drv.dispatch(sd.Dispatch("T2", "api", "new-lane", "claude", "sonnet", lane="L1"))
         self.assertEqual(drv.client.stopped, ["d-1"])
-        self.assertEqual((t.status, t.lane, t.dispatch_id), ("gated", "", ""))
-        self.assertEqual(drv.state.pending_gates[-1]["kind"], "setup")
+        # Kept: the timeout path stops it with proof of exit before a retry; its lane name keeps it
+        # off the trunk, so nothing else in the repo waits for the owner's answer.
+        self.assertEqual((t.status, t.lane, t.dispatch_id), ("gated", "L1", "d-1"))
+        self.assertEqual(drv.state.pending_gates[-1]["kind"], "timeout")
+        self.assertFalse(sd._trunk_work(t))
         self.assertEqual(drv.state.retired_lanes[0]["lane"], "L1")
 
     def test_no_trunk_yet_leaves_the_task_pending_and_spends_nothing(self):
@@ -628,6 +652,20 @@ class DriverLanes(GitBase):
         drv.client.worker_start = watched
         drv.dispatch(sd.Dispatch("T2", "api", "new-lane", "claude", "sonnet", lane="L1"))
         self.assertEqual(seen, [(trunk_head, "o2")])
+
+    def test_the_launch_snapshot_is_taken_once_per_worktree_and_kept_by_retries(self):
+        trunk_head = git(self.trunk, "rev-parse", "HEAD")
+        t = self.lane_task()
+        drv = self.lane_driver(t)
+        drv.dispatch(sd.Dispatch("T2", "api", "new-lane", "claude", "sonnet", lane="L1"))
+        self.assertEqual((t.untracked_at_launch, t.untracked_where), ({}, self.lane))
+        with open(os.path.join(self.lane, "new.py"), "w") as fh:  # the first attempt's uncommitted file
+            fh.write("x = 1\n")
+        drv.state.lanes["api"]["L1"]["task"] = "T2"
+        t.status, t.attempts, t.dispatches = "running", 1, 1
+        drv.dispatch(sd.Dispatch("T2", "api", "id:repo1::" + self.lane, "claude", "sonnet", lane="L1"))
+        self.assertEqual(t.lane_base, trunk_head)
+        self.assertEqual(t.untracked_at_launch, {})  # kept: new.py is still the task's to commit
 
     def test_a_lost_landing_question_is_retried_on_resume(self):
         t = self.lane_task()

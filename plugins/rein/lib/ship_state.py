@@ -133,8 +133,10 @@ class TaskState:
     serial: bool = False
     # Its last start was in the trunk worktree: a red attempt there leaves its work in the trunk.
     trunk_attempt: bool = False
-    # The untracked files of its worktree when its worker started: not the worker's (lanes only).
-    untracked_at_launch: list = field(default_factory=list)
+    # `{file: content id}` uncommitted in its worktree when that worktree was given to it (lanes only):
+    # not the worker's unless changed since. `untracked_where` is that worktree.
+    untracked_at_launch: dict = field(default_factory=dict)
+    untracked_where: str = ""
     lane_ref: str = ""
     # The merge into the trunk being done (`head`, `trunk`, `ref`), so a driver killed mid-merge can
     # tell whether it happened; `blocked` while the owner decides about a merge that could not be done.
