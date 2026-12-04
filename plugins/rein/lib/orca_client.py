@@ -40,6 +40,12 @@ class OrcaError(Exception):
 DEFAULT_TIMEOUT = 300.0
 LONG_TIMEOUT = 1800.0  # a call that may run a worktree's setup
 
+# The orchestration verbs that act on one Run and accept `--run`. Without it Orca uses the Run the
+# calling terminal coordinates, which is the last one created or resumed there: two drivers started
+# from one terminal would create each other's tasks, start each other's workers and read each
+# other's messages.
+RUN_SCOPED = frozenset(("task-create", "worker-start", "check", "reply", "worker-list", "gate-list"))
+
 
 def _default_runner(argv: list, timeout: Optional[float] = None) -> tuple:
     """`(exit code, stdout, stderr)`. A custom runner may return just `(code, stdout)`."""
@@ -57,11 +63,17 @@ class OrcaClient:
     ):
         self.executable = executable or os.environ.get("ORCA_CLI_COMMAND") or "orca"
         self._runner = runner or _default_runner
+        # The Run this client coordinates, once it created or resumed one: named on every
+        # run-scoped call (RUN_SCOPED), whatever Run the terminal coordinates meanwhile.
+        self.run_id = ""
 
     def _call(self, *args: str, timeout: Optional[float] = None) -> dict:
         # Orca 1.4.247 made orchestration answers a concise view by default; the parsers below read
         # the full record (`task.id`, `run.id`, `gate.id`), which `--full` keeps returning.
         tail = ["--json", "--full"] if args[:1] == ("orchestration",) else ["--json"]
+        if self.run_id and args[:1] == ("orchestration",) and len(args) > 1 and args[1] in RUN_SCOPED \
+                and "--run" not in args:
+            tail = ["--run", self.run_id] + tail
         argv = [self.executable, *args, *tail]
         timeout = timeout or DEFAULT_TIMEOUT
         try:
@@ -115,10 +127,14 @@ class OrcaClient:
 
     # -- runs and tasks ---------------------------------------------------
     def run_create(self, objective: str) -> dict:
-        return self._call("orchestration", "run-create", "--objective", objective)
+        result = self._call("orchestration", "run-create", "--objective", objective)
+        self.run_id = run_id_of(result) or self.run_id
+        return result
 
     def run_use(self, run_id: str) -> dict:
-        return self._call("orchestration", "run-use", "--id", run_id)
+        result = self._call("orchestration", "run-use", "--id", run_id)
+        self.run_id = run_id
+        return result
 
     def task_create(self, spec: str, title: str, deps: list) -> dict:
         args = ["orchestration", "task-create", "--task-title", title, "--spec", spec]
