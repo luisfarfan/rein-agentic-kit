@@ -78,6 +78,9 @@ FIELDS = {
     "gateConfig": ("gate config", "gateconfig"),
     # `Gate: full`: the task's gate runs every slot (build, testIntegration) instead of its task tier.
     "gate": ("gate",),
+    # `Paths: src/catalog/**, tests/catalog/**`: where the task writes. With ship.lanesPerRepo > 1,
+    # tasks of one repo with disjoint declarations may run at once in separate worktrees.
+    "paths": ("paths",),
 }
 _LOOKUP = {spelling: canon for canon, spellings in FIELDS.items() for spelling in spellings}
 
@@ -162,6 +165,8 @@ def parse_tasks_md(text: str) -> list[dict]:
                 current["dependsOn"] = _split_ids(value)
             elif key == "humanReview":
                 current["humanReview"] = _clean(value).lower() in TRUE_WORDS
+            elif key == "paths":
+                current["paths"] = value.strip()  # raw: `_clean` would eat a glob's trailing `**`
             elif key:
                 current[key] = _clean(value)
                 if key == "verification":

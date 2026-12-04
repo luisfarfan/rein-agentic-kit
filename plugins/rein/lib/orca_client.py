@@ -139,13 +139,16 @@ class OrcaClient:
         setup: str = "",
         comment: str = "",
         timeout: Optional[float] = None,
+        base_branch: str = "",
     ) -> dict:
+        """`base_branch` (a branch or an exact commit) is where a new worktree starts."""
         args = [
             "orchestration", "worker-start", "--task", task_id,
             "--worktree", worktree, "--agent", agent, "--model", model,
         ]
         for flag, value in (
             ("--repo", repo), ("--name", name), ("--setup", setup), ("--comment", comment),
+            ("--base-branch", base_branch),
         ):
             if value:
                 args += [flag, value]

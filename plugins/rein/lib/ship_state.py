@@ -31,6 +31,11 @@ class TaskState:
     status: str = "pending"
     # The plan's `Gate:` field ("full" runs every slot); "" = the gate its criterion needs.
     gate: str = ""
+    # The plan's `Paths:` field: repo-relative globs of where the task writes. With
+    # ship.lanesPerRepo > 1, tasks of one repo whose declarations are disjoint may run at once.
+    paths: list = field(default_factory=list)
+    # The plan declares a `Gate config:` for the task (it may change how every task is judged).
+    gate_config: bool = False
     attempts: int = 0
     orca_task_id: str = ""
     dispatch_id: str = ""
@@ -118,6 +123,18 @@ class TaskState:
     # The automatic wait of this task's gate for execution capacity (status "waiting"): `since`,
     # `attempts`, `next_at`, `reason` and the `inputs` (head, tree) it started on. Survives restarts.
     admission_wait: dict = field(default_factory=dict)
+    # ship.lanesPerRepo > 1: the lane the task works (or last worked) in, "" = the repo's trunk
+    # worktree; and the trunk commit that lane was started from for this task, the first commit of
+    # what is merged back (`lane_base..lane head`).
+    lane: str = ""
+    lane_base: str = ""
+    # Its lane work could not be merged (another task changed the same files first): it runs again
+    # on the trunk, alone, starting from `lane_ref`, the ref that keeps the lane's commits.
+    serial: bool = False
+    lane_ref: str = ""
+    # The merge into the trunk being done (`head`, `trunk`, `ref`), so a driver killed mid-merge can
+    # tell whether it happened; `blocked` while the owner decides about a merge that could not be done.
+    landing: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -128,6 +145,11 @@ class ShipState:
     tasks: dict = field(default_factory=dict)
     worktrees: dict = field(default_factory=dict)
     worktree_paths: dict = field(default_factory=dict)
+    # `{repo: {lane: {"id": Orca worktree id, "path": path}}}`: the extra worktrees of each repo
+    # (ship.lanesPerRepo > 1). `worktrees` keeps each repo's trunk, where the change is integrated.
+    lanes: dict = field(default_factory=dict)
+    # Lane worktrees taken out of use with something in them Rein will not touch: `{repo, lane, path, why}`.
+    retired_lanes: list = field(default_factory=list)
     gates: dict = field(default_factory=dict)
     phase: str = "running"
     audit_rounds: int = 0
@@ -300,6 +322,20 @@ def drop_answer(repo_root: str, change: str, gate_id: str) -> None:
         pass
 
 
+def parse_paths(value) -> list:
+    """The globs of a `Paths:` field: separated by commas or spaces, backticks dropped."""
+    if isinstance(value, list):
+        items = value
+    else:
+        items = re.split(r"[,\s]+", str(value or ""))
+    out = []
+    for item in items:
+        glob = str(item).strip().strip("`").strip()
+        if glob and glob.lower() not in ("none", "n/a", "-") and glob not in out:
+            out.append(glob)
+    return out
+
+
 def _task_state(task: dict, default_repo: str) -> TaskState:
     return TaskState(
         id=task["id"],
@@ -310,6 +346,8 @@ def _task_state(task: dict, default_repo: str) -> TaskState:
         type=task.get("type") or "",
         status="done" if task.get("checked") else "pending",
         gate=str(task.get("gate") or ""),
+        paths=parse_paths(task.get("paths")),
+        gate_config=bool(task.get("gateConfig")),
     )
 
 
@@ -346,6 +384,8 @@ def reconcile(state: ShipState, plan: dict, default_repo: str) -> ShipState:
             existing.verification = fresh.verification
             existing.type = fresh.type
             existing.gate = fresh.gate
+            existing.paths = fresh.paths
+            existing.gate_config = fresh.gate_config
     return state
 
 
