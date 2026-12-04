@@ -22,11 +22,15 @@ Subcommands:
                       gate.env from flow.config.json is applied ([--repo] [--env-root]);
                       gate.prepare runs first when a slot is not cached (failure: 126).
                       A slot that passed on the same tree state, command and env is
-                      reused and printed "cached" (--no-cache runs it anyway). Each
+                      reused and printed "cached" (--no-cache runs it anyway).
+                      --run-evidence <dir>: also reuse a pass stored there within 6 h
+                      (a ship run's own; gate.execution.runEvidence false opts out). Each
                       slot's timeout is 2x its slowest recent pass (2-30 min); without
                       history, --timeout or ship.gateTimeoutSeconds.
                       --tier task --base <ref>: lint, typecheck and only the tests the
-                      change since <ref> reaches (gate.affected); --tier full: every
+                      change since <ref> reaches (gate.affected; --defer-full-test skips
+                      the test step when that selection is the whole suite, left to the
+                      integration's certification); --tier full: every
                       gate slot with testIntegration. Both without the render demand
   rein gate-log <change> [--root <plan repo>] | --path <checkout>  [--json]
                       every gate a ship run (task and repo gates, next to its state) or a
@@ -176,7 +180,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 
 HERE = os.path.dirname(os.path.abspath(os.path.realpath(__file__)))
 PLUGIN_ROOT = os.path.dirname(HERE)
@@ -426,7 +430,8 @@ def cmd_gate(argv: list[str]) -> int:
     # Only the gate slots, cheap first, stopping at the first that does not pass (gate_run).
     # --tier task: lint, typecheck and the tests the change since --base reaches.
     planned = _gate_run.plan(resolved["root"], resolved, tier=tier, only=only,
-                             unit_only="--unit-only" in argv, base=_opt(argv, "base"))
+                             unit_only="--unit-only" in argv, base=_opt(argv, "base"),
+                             defer_full_test="--defer-full-test" in argv)
     # Each slot's budget: 2x its slowest recent pass in this repo (within [2, 30] min), else
     # the timeout above. History needs a repo identity, so only a git checkout keeps one.
     history_repo = (_opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])) \
@@ -437,7 +442,8 @@ def cmd_gate(argv: list[str]) -> int:
     prepare = _gate_env.prepare_command(resolved, resolved["root"], history_repo or _opt(argv, "repo"))
     report = _gate_run.run_steps(resolved["root"], planned["steps"], budget, env=env,
                                  cache="--no-cache" not in argv, history_repo=history_repo,
-                                 skipped=planned["skipped"], prepare=prepare, resolved=resolved)
+                                 skipped=planned["skipped"], prepare=prepare, resolved=resolved,
+                                 run_evidence=_opt(argv, "run-evidence"))
     report["env"] = sorted(env)  # names only: the values are the repo's business
     report["envDigest"] = _gate_cache.env_digest(env)  # binds the report to them without writing them
     report["tier"] = tier or "default"
@@ -664,8 +670,11 @@ def cmd_plan_check(argv: list[str]) -> int:
             # file's git checkout), `plan.repos`, or the plan root's sibling of that name.
             # Last, and only when needed: Orca's registered repos (a plan in an Orca worktree has
             # no sibling checkouts).
-            findings += _plan_check.unbacked_findings(text, _opt(argv, "root") or _plan_root_of(path),
-                                                      repo_paths=_plan_check.lazy(_orca_repo_paths))
+            plan_root = _opt(argv, "root") or _plan_root_of(path)
+            repo_paths = _plan_check.lazy(_orca_repo_paths)
+            findings += _plan_check.unbacked_findings(text, plan_root, repo_paths=repo_paths)
+            # A Verification that is the repo's own full verification: Ship defers it (never BLOCKING).
+            findings += _plan_check.candidate_findings(text, plan_root, repo_paths=repo_paths)
     # Scoped to the tasks this run will actually execute: a BLOCKING finding
     # pinned to a task nobody will touch cannot waste an implementer, and
     # stopping for it is the false stop the scoping exists to prevent. A

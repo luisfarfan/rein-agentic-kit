@@ -52,6 +52,16 @@ _JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue",
 _PY_GLOBAL = ("pyproject.toml", "setup.cfg", "setup.py", "uv.lock", "poetry.lock", "Pipfile.lock",
               "pytest.ini", "tox.ini", "noxfile.py")
 _PY_GLOBAL_PREFIX = ("requirements",)
+
+
+def _py_global(name: str) -> bool:
+    """A file whose change can affect every Python test: a manifest, a lockfile or the test config.
+    `requirements*.txt` / `.in` are pip manifests; a module that happens to be called
+    `requirements.py` is ordinary source (measured: one in proxima-api sent 56 task gates to the
+    full suite)."""
+    if name in _PY_GLOBAL:
+        return True
+    return name.startswith(_PY_GLOBAL_PREFIX) and not name.endswith(".py")
 _JS_GLOBAL_RE = re.compile(r"^(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|"
                            r"tsconfig.*\.json|(vitest|vite|jest)\.config\..*|\.babelrc.*|babel\.config\..*)$")
 _ALIASES = {"node": ("node", "typescript", "javascript", "ts", "js"), "python": ("python", "py")}
@@ -221,7 +231,7 @@ def _pytest_targets(base: str, changed: list) -> tuple:
     modules = []
     for path in changed:
         name = posixpath.basename(path)
-        if name in _PY_GLOBAL or name.startswith(_PY_GLOBAL_PREFIX):
+        if _py_global(name):
             return [], "%s changed: it can affect every test" % path
         if not path.endswith(".py"):
             continue

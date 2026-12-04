@@ -36,6 +36,7 @@ import gate_log as _gate_log
 import gate_run as _gate_run
 import integration_ready as _ready
 import guard as _guard
+import lanes as _lanes
 import launch_profile as _profile
 import orca_client as oc
 import plan as _plan
@@ -48,6 +49,7 @@ import ship_state as ss
 import ship_watch as _watch
 import startup_dialog as _dialog
 import token_report as _tr
+import verification_scope as _vscope
 import verify as _verify
 import worker_leases as _leases
 from orca_client import OrcaClient, OrcaError
@@ -203,6 +205,7 @@ def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowe
         lines += ["", "The previous attempt failed this check; fix it:", task.last_failure]
     lines += ["", "Edit only the %s repository." % task.repo,
               "Commit your work on this worktree's branch when your checks pass. Never push.",
+              "Leave nothing uncommitted: new files included, or delete what is not part of the task.",
               "Never push, merge, open a pull request or deploy."]
     lines += GUARDRAILS
     lines.append("Never read or print .env* files or credentials.")
@@ -278,7 +281,8 @@ INLINE_REVIEW = ("If you cannot launch the code-reviewer agent (Codex, Antigravi
 def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
                      audit_root: str = "", change: str = "", previous_blocking: list = (),
                      fix_commits: dict = None, env_lines: dict = None, gate_commands: dict = None,
-                     owner_decisions: list = ()) -> str:
+                     owner_decisions: list = (), deferred_unrun: dict = None,
+                     certification_deferred: dict = None) -> str:
     """The auditor's brief. The verdict is recorded in the audit worktree, never the plan repo.
 
     With `previous_blocking` it is a re-audit: only those findings are verified."""
@@ -298,6 +302,14 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
         lines.append("A full gate was INCONCLUSIVE and the owner skipped it (above): it is not a pass. Check "
                      "whether the change can cause those failures (a race, ordering, shared state); a cause "
                      "you can show is a finding.")
+    for repo, commands in sorted((deferred_unrun or {}).items()):
+        if commands:
+            lines.append("The owner skipped the full gate of %s, so these checks its tasks deferred to it never "
+                         "ran: %s. They are NOT passed; say so in your verdict." % (repo, " ; ".join(commands)))
+    for repo, commands in sorted((certification_deferred or {}).items()):
+        if commands:
+            lines.append("Owned by the certification of %s and not run here (not passed yet): %s."
+                         % (repo, " ; ".join(commands)))
     lines.append(INLINE_REVIEW)
     # Not every auditor has Claude's skill loader (Codex, Antigravity): the skill is a plain file.
     lines.append("The rein-audit skill is the file %s: read it and follow its steps "
@@ -326,15 +338,80 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
     return "\n".join(lines)
 
 
-def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "") -> str:
+# Untracked folders of agent tools: what a session or its subagents leave in a worktree, never the task's.
+AGENT_TOOL_DIRS = (".claude/", ".codex/", ".agents/", ".gemini/", ".orca/", ".rein/")
+
+
+def _leftover(path: str, name: str) -> bool:
+    """An untracked entry that is not the worker's change: an agent tool's folder, or a nested git
+    repository or worktree (a subagent's isolated checkout)."""
+    if name.startswith(AGENT_TOOL_DIRS) or name.rstrip("/") + "/" in AGENT_TOOL_DIRS:
+        return True
+    full = os.path.join(path, name.rstrip("/"))
+    return os.path.isdir(full) and os.path.exists(os.path.join(full, ".git"))
+
+
+def _uncommitted(path: str) -> dict:
+    """`{file: content id}` of every uncommitted file of a worktree the worker could have made: tracked
+    files with changes and untracked files, without git-ignored ones and leftovers (`_leftover`).
+    Raises LaneError when git cannot tell."""
+    names = _lanes.tracked_dirty(path) + [n for n in _lanes.untracked(path) if not _leftover(path, n)]
+    names = list(dict.fromkeys(names))[:2000]
+    present = [n for n in names if os.path.isfile(os.path.join(path, n))]
+    ids = {}
+    if present:
+        proc = subprocess.run(["git", "-C", path, "hash-object", "--no-filters", "--stdin-paths"],
+                              input="\n".join(present) + "\n", capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise _lanes.LaneError("git hash-object in %s failed: %s" % (path, proc.stderr.strip()[:300]))
+        ids = dict(zip(present, proc.stdout.split()))
+    return {n: ids.get(n, "deleted") for n in names}
+
+
+def uncommitted_snapshot(path: str) -> dict:
+    """What `_uncommitted` finds when a worker starts; {} when git cannot say."""
+    try:
+        return _uncommitted(path)
+    except (_lanes.LaneError, OSError, subprocess.SubprocessError):
+        return {}
+
+
+def uncommitted_work(path: str, before=None) -> tuple:
+    """`(0, "")` when every change of the worker in the worktree is committed; `(1, why)` when it left
+    changed tracked files, or new files (with lanes only commits are integrated, so a gate judges
+    committed work only); `(126, why)` when git could not tell. Not counted: git-ignored files,
+    agent tools' folders, nested repositories, and files that were already uncommitted, with the
+    same content, when the worktree was given to the task (`before`: an earlier gate's output,
+    someone else's file)."""
+    if isinstance(before, (list, tuple)):
+        before = {n: None for n in before}  # an older state: names only
+    before = before or {}
+    try:
+        now = _uncommitted(path)
+    except (_lanes.LaneError, OSError, subprocess.SubprocessError) as exc:
+        return 126, "the worktree's state could not be read: %s" % exc
+    loose = [n for n, ident in now.items() if n not in before or (before[n] is not None and before[n] != ident)]
+    if not loose:
+        return 0, ""
+    return 1, ("uncommitted work in %s: %s. Commit all of your work (or delete what is not part of it): with "
+               "parallel lanes only commits are integrated, so the gate judges committed work only."
+               % (path, ", ".join(loose[:10])))
+
+
+def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "",
+                       run_evidence: str = "") -> str:
     """The `rein gate` an auditor runs on a worktree: the same slots and env as Rein's own full gate
-    before the audit, so every slot that passed there is a cache hit."""
+    before the audit, so every slot that passed there is a cache hit. `run_evidence` (this ship run's
+    evidence directory) lets a repo whose global cache is off reuse those passes too."""
     argv = ["rein", "gate", path]
     if repo:
         argv += ["--repo", repo]
     if env_root:
         argv += ["--env-root", env_root]
-    tier = ["--tier", "task", "--base", task_base] if task_base else ["--tier", "full"]
+    # Scoped by the integration handoff, as Rein's own gate was: the certification runs the full suite.
+    tier = ["--tier", "task", "--base", task_base, "--defer-full-test"] if task_base else ["--tier", "full"]
+    if run_evidence:
+        tier += ["--run-evidence", run_evidence]
     return shlex.join(argv + tier)
 
 
@@ -430,6 +507,10 @@ def fix_verification(task, plan: dict, state, path: str, resolved: dict, default
     for e in originals:
         if set(state.tasks[e["id"]].touched or []) & set(named):
             command, _ = task_verification_command(state.tasks[e["id"]].verification or "")
+            # The candidate's own commands never stand in for evidence on the files the findings name:
+            # the repo gate runs them once. (Each command is joined below in a subshell, which would
+            # hide a candidate-level part from the split.)
+            command = _vscope.split(command, resolved)[0] if command else ""
             if command:
                 owners.append(e["id"])
                 if command not in commands:
@@ -600,9 +681,11 @@ def gate_scope(task, path: str, base: str) -> tuple:
     """`(runner options, why)` for a task's gate, chosen from its criterion. An implementation task:
     the task tier (lint, typecheck, the tests its change reaches) from `base`. A `Type: verification`
     task: its own Verification (run by the driver) plus that task tier, with the repo's render
-    demand kept. The full gate (every slot, `testIntegration` included) only when the plan says
-    `Gate: full`, or the Verification is the repo's full verify (`gate.fullVerify`); an unrecognised
-    `Gate:` value runs the full gate too, never a smaller one."""
+    demand kept; the candidate-level part of that Verification (`gate.fullVerify`, `commands.test`,
+    `commands.build`) is deferred to one run per repo (verification_scope), so a Verification that is
+    entirely that gets the task tier too. The full gate (every slot, `testIntegration` included) only
+    when the plan says `Gate: full`; an unrecognised `Gate:` value runs the full gate too, never a
+    smaller one."""
     value = str(getattr(task, "gate", "") or "").strip().lower()
     verification = task.type == "verification"
     full_why = ""
@@ -613,12 +696,15 @@ def gate_scope(task, path: str, base: str) -> tuple:
     elif verification:
         command, why_not = task_verification_command(task.verification or "")
         resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
-        declared = _commands_in(((resolved or {}).get("gate") or {}).get("fullVerify"))
         if not command:
             # Nothing of the criterion's own would run: the task tier alone proves too little.
             full_why = "its Verification will not run (%s): the full gate runs instead" % (why_not or "none")
-        elif " ".join(command.split()) in declared:
-            full_why = "the Verification is the repo's full verify (gate.fullVerify)"
+        else:
+            targeted, deferred = _vscope.split(command, resolved)
+            if deferred and not targeted:
+                return ({"tier": "task", "base": base, "keep_policy": True},
+                        "verification task: its Verification is candidate-level (%s), deferred to one run per "
+                        "repo; the task tier judges the task" % "; ".join(deferred))
     if full_why:
         # A verification task keeps the default, render-aware full gate; any other one the full tier.
         return ({} if verification else {"tier": "full"}), full_why
@@ -684,7 +770,8 @@ def _gate_process(argv: list, timeout: float, cancel=None):
 
 def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
                         repo: str = "", env_root: str = "", tier: str = "", base: str = "",
-                        cancel=None, keep_policy: bool = False) -> tuple:
+                        cancel=None, keep_policy: bool = False, defer_full_test: bool = False,
+                        run_evidence: str = "") -> tuple:
     """`rein gate <path> --json [--unit-only] --timeout <s>`, with this process's Python and this checkout's bin.
 
     `timeout` is the per-command budget `rein gate` gives each configured command;
@@ -705,6 +792,10 @@ def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
         argv += ["--base", base]
     if keep_policy:
         argv.append("--keep-policy")
+    if defer_full_test:
+        argv.append("--defer-full-test")
+    if run_evidence:
+        argv += ["--run-evidence", run_evidence]
     outer = gate_outer_bound(path, unit_only, timeout, repo, tier) + 60
     try:
         proc = _gate_process(argv, outer, cancel)
@@ -891,6 +982,59 @@ def gate_step_reuse(out: str, command: str, env_digest: str, tree_before: str, t
 def _verification_block(command: str, code: int, text: str) -> str:
     return "task verification [%s] exit=%s $ %s\n%s" % (
         "failed" if code == 1 else "could not run", code, command, text)
+
+
+def run_deferred(commands, path: str, timeout: float, env: dict, gate_out: str, tree_before: str, *,
+                 cancel=None, say: Callable = lambda text: None) -> dict:
+    """The candidate-level commands the done tasks deferred, run once each, in order, on the worktree
+    after its full gate passed. A command the gate just ran uncached on this very tree (gate_step_reuse)
+    is not run again. Stops at the first that is not green.
+
+    `{"code", "reason", "checks", "waiting", "ran", "reused"}`: `code` 0 when every command passed (or was
+    reused), 1 red, 126 could not run (`waiting` when the execution queue did not admit it); `ran` is
+    `["exit N $ command"]`, `reused` what stood in for a run."""
+    done = {"code": 0, "reason": "", "checks": None, "waiting": False, "ran": [], "reused": []}
+    resolved = _detect.resolve(path)
+    execution = _execution.settings(resolved)
+    digest, seen = _gate_cache.env_digest(env), set()
+    for command in commands:
+        command = (command or "").strip()
+        key = _vscope.normalize(command)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        reused, why = gate_step_reuse(gate_out, command, digest, tree_before,
+                                      _gate_cache.tree_state(path) if tree_before else "")
+        if reused is not None and reused[0] == 0:
+            done["reused"].append("%s: %s" % (command, why))
+            say("deferred verification not run again: %s" % why)
+            continue
+        governed, report, result = False, {}, {}
+        try:
+            slot = _execution.verification_slot(execution, resolved.get("commands") or {}, command)
+            governed = bool(_execution.mode_for(execution, slot))
+            code, text = call_with(run_task_verification, command, path, timeout, env=env, execution=execution,
+                                   execution_slot=slot, cancel=cancel, execution_report=report, result=result)
+        except ValueError as exc:
+            governed, code, text = True, 126, "could not run: %s" % exc
+        except OSError as exc:
+            code, text = 126, "could not run: %s" % exc
+        say("deferred verification exit %s $ %s" % (code, command))
+        done["ran"].append("exit %s $ %s" % (code, command))
+        if code == 0:
+            continue
+        block = _verification_block(command, code, text)
+        if code == _execution.QUEUE_EXIT or (code == 126 and (governed or (cancel is not None and cancel.is_set()))):
+            done["waiting"] = code == _execution.QUEUE_EXIT
+            done.update(code=126, checks=["blocked"], reason=(
+                _execution.queue_detail([dict(report, slot="verification")]) if done["waiting"]
+                else block[:_FAILURE_CAP]))
+        elif code == 126:
+            done.update(code=126, checks=["blocked"], reason=block[:_FAILURE_CAP])
+        else:
+            done.update(code=1, checks=[verification_kind(result, text)], reason=block[:_FAILURE_CAP])
+        break
+    return done
 
 
 def launch_config(root: str) -> sd.ShipConfig:
@@ -1366,8 +1510,10 @@ class _Driver:
             self.dispatch(a)
         elif isinstance(a, sd.RunGate):
             task = self.state.tasks[a.task_id]
-            self.tidy_setup_tabs(task.repo)
+            self.tidy_setup_tabs(task.repo, self.task_path(task))
             return self.submit_gate(("task", a.task_id, task.dispatch_id), self.task_gate_job(a))
+        elif isinstance(a, sd.Land):
+            return self.land(a)
         elif isinstance(a, sd.RunRepoGate):
             self.tidy_setup_tabs(a.repo)
             return self.submit_gate(("repo", a.repo), self.repo_gate_job(a))
@@ -1436,7 +1582,7 @@ class _Driver:
             t = self.state.tasks.get(tid)  # fresh each time: a feed below replaces the state
             if t is None or t.status != "running" or not t.dispatch_id or t.active:
                 continue
-            path = self.state.worktree_paths.get(t.repo, "")
+            path = self.task_path(t)
             active = False
             if path and os.path.isdir(path):
                 head = head_sha(path)
@@ -1444,7 +1590,8 @@ class _Driver:
                     t.launch_head = head  # first look: this is the baseline
                     if not t.gate_base:
                         t.gate_base = head
-                    self._record_change_base(t.repo, head)
+                    if not getattr(t, "lane", ""):
+                        self._record_change_base(t.repo, head)
                     self.save()
                 active = bool(head and head != t.launch_head) or _worktree_dirty(path)
             waiting, dialog = "", ""
@@ -1585,12 +1732,20 @@ class _Driver:
                     frozen.setdefault(real, list(snap.get("ignore") or []))
         return frozen
 
-    def tidy_setup_tabs(self, repo: str) -> None:
-        """Close the idle "Setup" tab Orca's setup run left in `repo`'s worktree.
+    def task_path(self, task) -> str:
+        """The worktree `task` works in: its lane's (ship.lanesPerRepo > 1), else its repo's trunk."""
+        lane = getattr(task, "lane", "")
+        if lane:
+            return str((((getattr(self.state, "lanes", None) or {}).get(task.repo) or {}).get(lane) or {})
+                       .get("path") or "")
+        return (getattr(self.state, "worktree_paths", None) or {}).get(task.repo, "")
+
+    def tidy_setup_tabs(self, repo: str, path: str = "") -> None:
+        """Close the idle "Setup" tab Orca's setup run left in `repo`'s worktree (or `path`).
 
         A gate starting means the worktree's setup is over. Once per worktree per driver process;
         never in a dry run, and an Orca error is only reported."""
-        path = (getattr(self.state, "worktree_paths", None) or {}).get(repo, "")
+        path = path or (getattr(self.state, "worktree_paths", None) or {}).get(repo, "")
         tidied = self.__dict__.setdefault("tidied_worktrees", set())
         if getattr(self, "dry_run", False) or not path or path in tidied:
             return
@@ -1619,8 +1774,11 @@ class _Driver:
         """What the worker's brief exports: the literal values once the worktree exists, else a
         `rein env` the worker evaluates in its new worktree; [] when nothing is declared."""
         path = self.state.worktree_paths.get(repo, "")
-        if path:
+        if path and getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) <= 1 \
+                and not (getattr(self.state, "lanes", None) or {}).get(repo):
             return _gate_env.export_lines(self.worktree_env(repo, path))
+        # With lanes the brief may run in any worktree of the repo: each must use its own values
+        # (its own test database), so the worker evaluates them where it runs.
         repo_path = str((self.ctx.get("repos", {}).get(repo) or {}).get("path") or "")
         declared = _gate_env.for_worktree(repo_path or self.root, repo=repo, env_root=self.root)
         if not declared:
@@ -1667,6 +1825,16 @@ class _Driver:
         if bases is not None and repo and head and repo not in bases:
             bases[repo] = head
 
+    def _record_lane(self, task, wt: str) -> None:
+        """Keep the worktree a lane task runs in, and that this task was the last to use it."""
+        lanes = self.state.lanes.setdefault(task.repo, {})
+        rec = dict(lanes.get(task.lane) or {})
+        if wt:
+            rec.update(id=wt, path=oc.worktree_path_of(wt))
+        if rec.get("id"):
+            rec["task"] = task.id
+            lanes[task.lane] = rec
+
     def _record_worktree(self, repo: str, wt: str) -> None:
         if wt and repo not in self.state.worktrees:
             self.state.worktrees[repo] = wt
@@ -1682,7 +1850,7 @@ class _Driver:
                            if str(r.get("dispatchId") or "") == dispatch_id), "")
         except OrcaError:
             return ""
-        return _dialog.read(self.client, handle, self.state.worktree_paths.get(task.repo, ""))
+        return _dialog.read(self.client, handle, self.task_path(task))
 
     def adopt_started(self, task, rows=None, keep: bool = False) -> bool:
         """A worker-start whose answer was lost (a kill, a dropped connection): if Orca did start
@@ -1704,7 +1872,10 @@ class _Driver:
         # Judged before anything is saved, and `starting` is cleared in that same save: a kill at
         # any point leaves either the start still to be judged or the judged worker.
         task.starting, task.dispatch_id, task.status = "", str(row["dispatchId"]), "running"
-        self._record_worktree(task.repo, self._row_worktree(row))
+        if getattr(task, "lane", ""):
+            self._record_lane(task, self._row_worktree(row))
+        else:
+            self._record_worktree(task.repo, self._row_worktree(row))
         if agent:  # what runs, not what a later request asked for
             task.agent, task.model = agent, model  # "" when Orca does not say which model
         elif task.requested:
@@ -1845,7 +2016,7 @@ class _Driver:
         text = " | ".join(line.strip() for line in _triage.clean(preview or "").splitlines() if line.strip())
         return text[-self.TAIL_CHARS:]
 
-    def apply_launch_profile(self, task, a, fresh: bool) -> None:
+    def apply_launch_profile(self, task, a, fresh: bool, path: str = "") -> None:
         """`ship.launchProfile: lean`: put the lean settings in the worktree a Claude implementer is
         about to start in. Orca creates a fresh worktree in the same call that launches the agent,
         so the first worker of a repo starts on the default profile. A profile that cannot be put
@@ -1856,7 +2027,7 @@ class _Driver:
             self.note_once(("profile-fresh", a.repo), "%s: the lean launch profile starts with the next "
                            "worker in %s (Orca creates its worktree at launch)" % (task.id, a.repo))
             return
-        path = self.state.worktree_paths.get(a.repo, "")
+        path = path or self.state.worktree_paths.get(a.repo, "")
         if not path or not os.path.isdir(path):
             return
         try:
@@ -1887,6 +2058,61 @@ class _Driver:
             self.noted.add(key)
             self.say(text)
 
+    def lane_target(self, task, a) -> tuple:
+        """`(worktree selector, base commit, fresh)` for a lane dispatch (ship.lanesPerRepo > 1).
+
+        A task continuing its own earlier attempt keeps its lane as it is. Otherwise the lane starts at
+        the trunk's exact HEAD: an existing clean lane is reset to it (its unmerged commits kept under a
+        ref first), one whose dependency manifests changed is recreated, and one holding uncommitted files
+        is retired (left on disk, untouched, reported at the end). Raises LaneError when there is no
+        trunk to start from."""
+        trunk = self.state.worktree_paths.get(a.repo, "")
+        if getattr(self, "dry_run", False):
+            return ("id:%s" % self.state.lanes[a.repo][a.lane]["id"]
+                    if (self.state.lanes.get(a.repo) or {}).get(a.lane) else "new-top-level"), "", True
+        if not trunk or not os.path.isdir(trunk):
+            raise _lanes.LaneError("the %s trunk worktree does not exist yet" % a.repo)
+        trunk_head = _lanes.head(trunk)
+        lanes = self.state.lanes.setdefault(a.repo, {})
+        rec = lanes.get(a.lane) or {}
+        path = rec.get("path", "")
+        if rec and rec.get("task") == task.id and task.lane_base and path and os.path.isdir(path) \
+                and _lanes.ancestor(path, task.lane_base, _lanes.head(path)):
+            return "id:%s" % rec["id"], task.lane_base, False  # its own earlier attempt: continue there
+        if rec:
+            action, why = _lanes.reuse_plan(path, trunk_head)
+            if action == "reset":
+                kept = _lanes.reset(path, self.change, a.lane, trunk_head)
+                if kept:
+                    self.say("%s lane %s: its unmerged commits are kept at %s" % (a.repo, a.lane, kept))
+                return "id:%s" % rec["id"], trunk_head, False
+            self.retire_lane(a.repo, a.lane, why, remove=action == "recreate")
+        return "new-top-level", trunk_head, True
+
+    def lane_worktree_name(self, repo: str, lane: str, base: str) -> str:
+        """The Orca name of a new lane worktree: `<change>-<lane>`, plus its start commit when a retired
+        worktree of that lane is still on disk under the plain name."""
+        name = "%s-%s" % (self.change, lane)
+        if any(r.get("repo") == repo and r.get("lane") == lane for r in getattr(self.state, "retired_lanes", ())):
+            name += "-%s" % (base[:7] or "x")
+        return name
+
+    def retire_lane(self, repo: str, lane: str, why: str, remove: bool) -> None:
+        """Stop using a lane worktree. `remove`: ask Orca to delete it (never forced: a dirty one stays)."""
+        rec = (self.state.lanes.get(repo) or {}).pop(lane, None) or {}
+        path = rec.get("path", "")
+        if remove and rec.get("id"):
+            try:
+                self.client.worktree_rm("id:%s" % rec["id"])
+                self.say("%s lane %s removed: %s" % (repo, lane, why))
+                self.save()
+                return
+            except OrcaError as exc:
+                why = "%s; Orca did not remove it (%s)" % (why, exc)
+        self.state.retired_lanes.append({"repo": repo, "lane": lane, "path": path, "why": why[:300]})
+        self.say("%s lane %s retired, left as it is at %s: %s" % (repo, lane, path or "?", why))
+        self.save()
+
     def dispatch(self, a):
         task = self.state.tasks[a.task_id]
         if task.starting:  # an earlier start's answer was lost: never start a second worker blind
@@ -1907,6 +2133,35 @@ class _Driver:
             self.save()
             self.say(self.state.host_wait)
             return
+        lane = getattr(a, "lane", "")
+        worktree, lane_base, fresh = a.worktree, "", a.worktree == "new-top-level"
+        base_moved = False
+        if lane:
+            # Resolved before an Orca task is created: a lane that cannot be prepared spends nothing.
+            try:
+                worktree, lane_base, fresh = self.lane_target(task, a)
+                self.__dict__.setdefault("lane_failures", {}).pop(task.id, None)
+            except (_lanes.LaneError, OSError) as exc:
+                counts = self.__dict__.setdefault("lane_failures", {})  # this process only: a restart starts over
+                failures = counts[task.id] = counts.get(task.id, 0) + 1
+                task.status, task.started_at, task.launched_at = "pending", 0.0, 0.0
+                # Whatever it starts next starts fresh: its lane's commits stay kept under their ref.
+                task.lane, task.trunk_attempt, task.lane_base, task.gate_base = "", False, "", ""
+                if failures >= LANE_FAILURES:
+                    task.serial = True  # it runs alone on the trunk instead
+                    counts.pop(task.id, None)
+                    self.say("%s: no lane could be prepared %d times (%s); it runs alone on the trunk"
+                             % (task.id, failures, exc))
+                else:
+                    self.say("%s: not started in a lane (%s); it waits" % (task.id, exc))
+                self.save()  # its host lease is released by sync_leases: no live agent
+                return
+            if lane_base:
+                # Saved with `starting`: a start adopted after a lost answer or a kill knows its base.
+                base_moved = lane_base != task.lane_base
+                if lane_base != task.lane_base:
+                    task.gate_base = ""  # a fresh start from the trunk: its own change starts there
+                task.lane_base = lane_base
         try:
             # Every worker start consumes an Orca task, so each dispatch gets a fresh one; so does a
             # task created against a dependency id that has since been replaced by a retry.
@@ -1923,12 +2178,13 @@ class _Driver:
             task.own_ignore = self.launch_ignores(a.repo)
             self.save()
             repo = self.ctx["repos"].get(a.repo) or {}
-            fresh = a.worktree == "new-top-level"  # a reused worktree is already set up and named
-            self.apply_launch_profile(task, a, fresh)
+            # a reused worktree is already set up and named
+            self.apply_launch_profile(task, a, fresh, self.task_path(task) if lane and not fresh else "")
             res = self.client.worker_start(
-                task.orca_task_id, worktree=a.worktree, agent=a.agent, model=a.model,
+                task.orca_task_id, worktree=worktree, agent=a.agent, model=a.model,
                 repo="id:%s" % repo["id"] if fresh and repo.get("id") else "",
-                name=self.change if fresh else "", setup="run" if fresh else "",
+                name=(self.lane_worktree_name(a.repo, lane, lane_base) if lane else self.change) if fresh else "",
+                setup="run" if fresh else "", base_branch=lane_base if lane and fresh else "",
                 timeout=START_TIMEOUT_SECONDS)
         except OrcaError as exc:
             failed = None
@@ -1975,16 +2231,45 @@ class _Driver:
         task.starting = ""
         task.dispatch_id = oc.dispatch_id_of(res)
         wt = oc.worktree_of(res)
-        if wt and a.repo not in self.state.worktrees:
+        if lane:
+            self._record_lane(task, wt)
+        elif wt and a.repo not in self.state.worktrees:
             self.state.worktrees[a.repo] = wt
             self.state.worktree_paths[a.repo] = oc.worktree_path_of(wt)
         # The stall window starts now, not when decide dispatched: a fresh worktree's setup ran first.
-        path = self.state.worktree_paths.get(a.repo, "")
+        path = self.task_path(task)
         task.launched_at = 0.0
         task.launch_head = head_sha(path) if path and os.path.isdir(path) and not getattr(self, "dry_run", False) else ""
+        lanes_on = getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1 or bool(self.state.lanes)
+        # Taken when the worktree is given to the task; a retry continuing there keeps it, so what an
+        # earlier attempt left uncommitted is still the task's own.
+        # Whatever reset its attempts (the owner's retry too): the same worktree and base is the same work.
+        continuing = bool(path) and getattr(task, "untracked_where", "") == path and not base_moved
+        if lanes_on and path and os.path.isdir(path) and not getattr(self, "dry_run", False) and not continuing:
+            task.untracked_at_launch, task.untracked_where = uncommitted_snapshot(path), path
+        if lane and lane_base and task.launch_head and not _lanes.ancestor(path, lane_base, task.launch_head):
+            # Orca did not start the lane at the trunk's HEAD: its work would miss its dependencies and
+            # never merge. Stopped at once; the owner decides (retry starts it again, skip fails it).
+            try:
+                self.client.worker_stop(task.dispatch_id)
+            except OrcaError as exc:
+                self.say("could not stop %s: %s" % (task.dispatch_id, exc))
+            self.retire_lane(a.repo, lane, "it did not start at the trunk's HEAD", remove=False)
+            # It keeps its lane name (it holds no trunk); a retry starts a new lane worktree. The
+            # timeout path makes sure the worker has exited before anything starts again.
+            task.lane_base, task.gate_base, task.status = "", "", "gated"
+            self.state.pending_gates.append({
+                "task_id": task.id, "kind": "timeout", "message_id": "", "options": ["retry", "skip"],
+                "question": "Orca started %s's lane %s at %s, not at the trunk's HEAD %s (is --base-branch "
+                            "supported?). retry = stop its worker and start a fresh one in a new lane; skip = "
+                            "fail the task." % (task.id, lane, task.launch_head[:12], lane_base[:12])})
+            self.save()
+            self.open_pending()
+            return
         if not task.gate_base:
             task.gate_base = task.launch_head  # the task's own change starts here, whatever its retries
-        self._record_change_base(a.repo, task.launch_head)
+        if not lane:
+            self._record_change_base(a.repo, task.launch_head)
         launch = oc.effective_launch_of(res)
         agent, model = str(launch.get("agent") or ""), str(launch.get("model") or "")
         identity = quota.identity(task.requested, agent, model)
@@ -2097,7 +2382,7 @@ class _Driver:
         if task is None or getattr(self, "dry_run", False):
             return ""
         plan_entry = next((t for t in (self.plan or {}).get("tasks") or [] if t.get("id") == task.id), {})
-        worktree = self.state.worktree_paths.get(task.repo, "")
+        worktree = self.task_path(task)
         base = task.launch_head
         commits = fix_log(worktree, base) if worktree and base and os.path.isdir(worktree) else []
         path = os.path.join(self.review_dir(), "review-%s.md" % task.id)
@@ -2135,7 +2420,7 @@ class _Driver:
                 return base, "the start of the audit fix round"
         change = self.base_ref(task.repo)
         head = getattr(task, "gate_base", "") or getattr(task, "launch_head", "") or ""
-        path = (getattr(self.state, "worktree_paths", None) or {}).get(task.repo, "")
+        path = self.task_path(task)
         if not head:
             return change, "no launch head is recorded for %s: the change's base" % task.id
         if not path or not is_ancestor(path, head):
@@ -2151,6 +2436,17 @@ class _Driver:
         spath = getattr(self, "spath", "")
         return "" if getattr(self, "dry_run", False) or not spath else _gate_log.ship_log_path(spath)
 
+    def run_evidence_dir(self) -> str:
+        """This run's evidence store (next to its state): a pass of a gate is reused only within the run.
+        "" in a dry run."""
+        spath = getattr(self, "spath", "")
+        if getattr(self, "dry_run", False) or not spath:
+            return ""
+        store = (spath[:-len(".json")] if spath.endswith(".json") else spath) + ".evidence"
+        # Per run: a new `rein ship` of the same change never reuses an earlier run's passes.
+        run_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(getattr(getattr(self, "state", None), "run_id", "") or ""))
+        return os.path.join(store, run_id) if run_id else store
+
     def repo_gate_job(self, a):
         """A callable `job(cancel=None) -> RepoGateVerdict` for the repo gate before the audit.
 
@@ -2160,16 +2456,23 @@ class _Driver:
         repo, runner, timeout = a.repo, self.gate_runner, self.cfg.gate_timeout_seconds
         root, say = getattr(self, "root", ""), self.say
         log, change = self.gate_log_path(), getattr(self, "change", "")
+        evidence = self.run_evidence_dir()
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
         wait_inputs = dict(((getattr(self.state, "repo_waits", None) or {}).get(repo) or {}).get("inputs") or {})
         options = {"tier": "full"}
-        handoff = ""
+        handoff, owned = "", False
+        # Read from the state, not only from the action: a gate restarted after a kill (resume) or by
+        # an older Rein's action must still run, or hand on, what the repo's tasks deferred.
+        deferred = [] if recheck else list(getattr(a, "deferred", ()) or sd.repo_deferred(self.state, a.repo))
         if not recheck:
             base = _ready.base_commit(path, self.base_ref(repo))
             bindings = getattr(self.state, "integration_bases", {})
             command, why = _ready.resolve(path, base)
             if command:
-                options = {"tier": "task", "base": base}
+                # The certification runs the whole suite: this scoped run must not, even when the
+                # affected selection says "full" (rein gate --defer-full-test).
+                options = {"tier": "task", "base": base, "defer_full_test": True}
+                owned = True
                 handoff = "scoped by gate.integrationReady at %s: the full gate is the integration's" % base[:12]
                 bindings[repo] = base
                 self.save()
@@ -2195,33 +2498,55 @@ class _Driver:
                 return sd.RepoGateVerdict(repo, 126 if waiting else code, text, recheck, waiting,
                                           inputs=wait_snapshot(path) if waiting else {},
                                           seconds=time.monotonic() - began)
+            # Candidate-level commands the tasks deferred run here only when this gate is the repo's
+            # whole verification; the tree state around the gate lets one of its steps stand in for one.
+            own_run = bool(deferred) and not owned
+            tree_before = _gate_cache.tree_state(path) if own_run else ""
             try:
                 code, out = call_with(runner, path, True, timeout, repo=repo, env_root=root,
-                                      cancel=cancel, **options)
+                                      cancel=cancel, run_evidence=evidence, **options)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             say("%s %s gate exit %s" % (repo, options["tier"], code))
             summary = _gate_log.summarize(out)
             waiting = code == 126 and _execution.admission_waiting(summary["slots"])
             checks = red_checks(out) if code else None
+            reason = _execution.queue_detail(summary["slots"]) if waiting else (failure_detail(out) if code else "")
+            ran = {}
+            if own_run and code == 0:
+                ran = run_deferred(deferred, path, timeout, env, out, tree_before, cancel=cancel,
+                                   say=lambda text: say("%s %s" % (repo, text)))
+                if ran["code"]:
+                    code, waiting, reason, checks = ran["code"], ran["waiting"], ran["reason"], ran["checks"]
+                elif ran["ran"]:
+                    say("%s full gate green; the deferred verification ran once: %s" % (repo, "; ".join(ran["ran"])))
+            if owned and deferred and code == 0:
+                say("%s deferred to the integration's certification (gate.integrationReady), not run here and "
+                    "not passed: %s" % (repo, "; ".join(deferred)))
             if log:
                 entry = dict(summary, kind="repo", change=change, repo=repo, worktree=path, exit=code)
                 entry.setdefault("tier", options["tier"])
-                if not entry["slots"] and code:
+                if not entry["slots"] and code and not ran.get("code"):
                     entry["error"] = (out or "")[-300:]
                 if revalidated:
                     entry["waitInputs"] = revalidated
                 if handoff:
                     entry["handoff"] = handoff
                 if waiting:
-                    entry["admission"] = _execution.queue_detail(summary["slots"])
+                    entry["admission"] = reason if ran.get("waiting") else _execution.queue_detail(summary["slots"])
                 if checks:
                     entry["checks"] = checks
+                if owned and deferred:
+                    entry["certificationOwns"] = deferred
+                if ran.get("ran"):
+                    entry["deferredRun"] = ran["ran"]
+                if ran.get("reused"):
+                    entry["deferredReused"] = ran["reused"]
                 _gate_log.append(log, entry)
-            reason = _execution.queue_detail(summary["slots"]) if waiting else (failure_detail(out) if code else "")
             return sd.RepoGateVerdict(repo, code, reason, admission_waiting=waiting,
                                       inputs=wait_snapshot(path) if waiting else {},
-                                      checks=checks, seconds=time.monotonic() - began)
+                                      checks=checks, seconds=time.monotonic() - began,
+                                      deferred_to_certification=list(deferred) if owned and code == 0 else [])
         return job
 
     def run_repo_gate(self, a):
@@ -2235,8 +2560,9 @@ class _Driver:
         it may run on a background thread while the driver keeps handling events."""
         task = self.state.tasks[a.task_id]
         task_id, repo, dispatch_id = task.id, task.repo, getattr(task, "dispatch_id", "")
+        lane = getattr(task, "lane", "")
         verification, task_type = task.verification, task.type
-        path = self.state.worktree_paths.get(repo, "")
+        path = self.task_path(task)
         env = self.worktree_env(repo, path)
         # A task's gate: lint, typecheck and the tests its change reaches (the full suite runs once
         # per repo before the audit). A verification-type task keeps the default, render-aware gate.
@@ -2250,17 +2576,27 @@ class _Driver:
         allowed = gate_config_allowed(getattr(self, "plan", None) or {}, self.state, task,
                                       (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         log, change = self.gate_log_path(), getattr(self, "change", "")
+        evidence = self.run_evidence_dir()
         outside_before = dict(getattr(task, "outside_before", None) or {})
         plan_file = getattr(self.state, "plan_path", "")
         launch_head = getattr(task, "launch_head", "")
         inherited = self.root_protected()
         wait_inputs = dict((getattr(task, "admission_wait", None) or {}).get("inputs") or {})
+        # With lanes only commits move between worktrees: a lane is merged by its commits, and lanes
+        # start from the trunk's HEAD. So the gate judges committed work only.
+        untracked_before = getattr(task, "untracked_at_launch", None) or {}
+        commits_only = (bool(lane) or getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1
+                        or bool(getattr(self.state, "lanes", None)))
 
         def job(cancel=None):
             began = time.monotonic()
             held, flagged, vchecks, vdefects, policy = [], False, [], [], []
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
+            if commits_only and not getattr(self, "dry_run", False):
+                code, reason = uncommitted_work(path, untracked_before)
+                if code:
+                    return sd.GateVerdict(task_id, code, reason, dispatch_id, checks=["code"] if code == 1 else None)
             revalidated = revalidate_wait(path, wait_inputs)
             if revalidated:
                 say("%s gate: %s" % (task_id, revalidated))
@@ -2269,7 +2605,7 @@ class _Driver:
             tree_before = _gate_cache.tree_state(path) if verification.strip() else ""
             try:
                 code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
-                                      cancel=cancel, **tier)
+                                      cancel=cancel, run_evidence=evidence, **tier)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             gate_code = code  # the gate's own: the Verification and the guard may change `code`
@@ -2277,6 +2613,8 @@ class _Driver:
             detail = failure_detail(out)
             entry = dict(_gate_log.summarize(out), kind="task", change=change, task=task_id, repo=repo,
                          dispatch=dispatch_id, worktree=path, gateExit=code)
+            if lane:
+                entry["lane"] = lane
             entry.setdefault("tier", tier.get("tier") or "default")
             if tier.get("base"):
                 entry["base"], entry["baseReason"] = tier["base"], base_why
@@ -2293,11 +2631,19 @@ class _Driver:
                 return sd.GateVerdict(task_id, 126, "the gate was cancelled", dispatch_id)
             command, why_not = task_verification_command(verification)
             runnable = code != 126 and verification.strip() and task_type not in UNRUN_VERIFICATION_TYPES
-            if runnable and not command:
-                say("%s verification not run (%s): the gate alone decides" % (task_id, why_not))
-            elif runnable:
-                # The task's own check, not only the project's: done needs both.
+            deferred = []
+            if runnable and command:
+                # The candidate's own commands (the full suite, the build) run once per repo, not per task.
                 resolved = _detect.resolve(path)
+                command, deferred = _vscope.split(command, resolved)
+                if deferred:
+                    entry["verificationDeferred"] = deferred
+                    say("%s verification deferred to the candidate: %s (not run here, not passed)"
+                        % (task_id, "; ".join(deferred)))
+            if runnable and not command and not deferred:
+                say("%s verification not run (%s): the gate alone decides" % (task_id, why_not))
+            elif runnable and command:
+                # The task's own check, not only the project's: done needs both.
                 execution = _execution.settings(resolved)
                 governed = execution is not None
                 verification_execution, vresult = {}, {}
@@ -2344,7 +2690,7 @@ class _Driver:
                         % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                     try:
                         code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
-                                              cancel=cancel)
+                                              cancel=cancel, run_evidence=evidence)
                     except OSError as exc:
                         code, out = 126, "gate could not run: %s" % exc
                     gate_code = code
@@ -2430,7 +2776,7 @@ class _Driver:
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
                                   checks=checks, defects=(red_defects(out) if gate_code else []) + vdefects,
-                                  seconds=time.monotonic() - began)
+                                  seconds=time.monotonic() - began, deferred=list(deferred))
         return job
 
     def run_gate(self, a):
@@ -2540,10 +2886,13 @@ class _Driver:
         for path in self.changed_by_wt:
             gate_repo = repo_of.get(path, "")
             scoped = getattr(self.state, "integration_bases", {}).get(gate_repo, "")
-            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped)
+            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped,
+                                                       run_evidence=self.run_evidence_dir())
         spec = build_audit_spec(self.plan, self.changed_by_wt, self.ctx["reviewer_profile"],
                                 audit_root, self.change, self.state.previous_blocking, fix_commits,
-                                env_lines, gate_commands, owner_decisions=self.state.owner_decisions)
+                                env_lines, gate_commands, owner_decisions=self.state.owner_decisions,
+                                deferred_unrun=getattr(self.state, "deferred_unrun", None),
+                                certification_deferred=getattr(self.state, "certification_deferred", None))
         try:
             task_id = oc.task_id_of(self.client.task_create(
                 spec, "%s audit round %d" % (self.change, self.state.audit_rounds + 1), []))
@@ -2899,6 +3248,11 @@ class _Driver:
                     question = "Task %s was waiting on a decision that was lost. Retry it, or skip it?" % t.id
                 self.state.pending_gates.append({
                     "task_id": t.id, "kind": kind, "message_id": "", "options": options, "question": question})
+            if t.status == sd.LANDING and (t.landing or {}).get("blocked") and t.id not in covered:
+                # Its question about a merge that could not be done was lost: the merge is tried again
+                # (idempotent), and asks again if it still cannot be done.
+                t.landing = {k: v for k, v in t.landing.items() if k != "blocked"}
+                self.say("%s: its merge into the trunk is tried again (its question was lost)" % t.id)
         for repo, status in list(self.state.repo_gates.items()):
             if status == "admission" and not any(g.get("kind") == "admission" and g.get("repo") == repo
                                                  for g in list(self.state.gates.values()) + self.state.pending_gates):
@@ -2963,7 +3317,7 @@ class _Driver:
             if self.state.phase in ("verifying", "running", "fixing") and status == "running":
                 red = self.state.repo_gate_reds.get(repo, "")
                 recheck = tuple(_triage.failing_tests(red)[:sd.RECHECK_CAP]) if red else ()
-                follow = self.execute(sd.RunRepoGate(repo, recheck))
+                follow = self.execute(sd.RunRepoGate(repo, recheck) if recheck else sd._run_repo_gate(self.state, repo))
                 if follow is not None:
                     self.feed(follow)
         if self.state.phase == "auditing" and self.state.audit_starting and not self.state.audit_dispatch:
@@ -3031,9 +3385,66 @@ class _Driver:
                     idle = 0
                     self.idle_poll()
 
+    def land(self, a):
+        """Merge a lane task's commits into its repo's trunk (lanes.land) and answer with `Landed`."""
+        task = self.state.tasks.get(a.task_id)
+        if task is None or task.status != sd.LANDING:
+            return None
+        if getattr(self, "dry_run", False):
+            return sd.Landed(task.id, "merged", "dry run")
+        trunk = self.state.worktree_paths.get(task.repo, "")
+        lane = self.task_path(task)
+        began = time.monotonic()
+        known_head = (task.landing or {}).get("head", "")  # an interrupted merge's lane head: no lane needed
+        if not trunk or not os.path.isdir(trunk) or not known_head and (not lane or not os.path.isdir(lane)):
+            outcome, detail, ref = "blocked", "the trunk or the lane worktree of %s is missing" % task.repo, ""
+        else:
+            def record(journal):
+                task.landing = journal
+                self.save()  # before the trunk is touched: a resume can tell what happened
+            outcome, detail, ref = _lanes.land(trunk, lane, task.lane_base, self.change, task.id,
+                                               dict(task.landing or {}), record)
+        self.say("%s lane %s -> %s trunk: %s%s" % (task.id, task.lane, task.repo, outcome,
+                                                   " (%s)" % detail[:200] if detail else ""))
+        log = self.gate_log_path()
+        if log:
+            _gate_log.append(log, {"kind": "landing", "change": self.change, "task": task.id, "repo": task.repo,
+                                   "lane": task.lane, "outcome": outcome, "detail": detail[:600], "ref": ref,
+                                   "seconds": round(time.monotonic() - began, 3)})
+        return sd.Landed(task.id, outcome, detail, ref)
+
+    def cleanup_lanes(self) -> None:
+        """At the end of a run: remove each lane worktree no task holds any more. Commits not in the
+        trunk's history are kept under a ref first; a lane with uncommitted files is left as it is."""
+        trunk_heads = {}
+        for repo, lanes in list((self.state.lanes or {}).items()):
+            trunk = self.state.worktree_paths.get(repo, "")
+            for name, rec in list(lanes.items()):
+                if any(t.repo == repo and t.lane == name and t.status not in ("done", "failed")
+                       for t in self.state.tasks.values()):
+                    continue
+                path = rec.get("path", "")
+                try:
+                    if path and os.path.isdir(path):
+                        if _lanes.tracked_dirty(path) or _lanes.untracked(path):
+                            self.retire_lane(repo, name, "it holds uncommitted files", remove=False)
+                            continue
+                        head = _lanes.head(path)
+                        if trunk and os.path.isdir(trunk):
+                            trunk_heads.setdefault(repo, _lanes.head(trunk))
+                        if not _lanes.ancestor(path, head, trunk_heads.get(repo, "")):
+                            self.say("%s lane %s: its unmerged commits are kept at %s"
+                                     % (repo, name, _lanes.keep(path, self.change, name, head)))
+                except _lanes.LaneError as exc:
+                    self.retire_lane(repo, name, str(exc), remove=False)
+                    continue
+                self.retire_lane(repo, name, "the run is over", remove=True)
+
     def finish(self):
         self.restore_launch_profiles()  # the owner's own sessions in these worktrees get their settings back
         self.release_leases()
+        if self.state.phase == "done" and not getattr(self, "dry_run", False):
+            self.cleanup_lanes()
         skipped = {t.id for t in sd.skipped_fix_tasks(self.state)}
         # A fix task the owner skipped is not a failure once a later audit approves the change.
         tasks = [t for t in self.state.tasks.values() if t.id not in skipped]
@@ -3049,6 +3460,14 @@ class _Driver:
             summary += " (%s%s)" % (audit_words(self.state.audit_basis), {
                 "unverified": "; its model was not verified", "substituted": "; Orca launched another one",
             }.get(self.state.audit_identity, ""))
+        owed = {r: c for r, c in (getattr(self.state, "certification_deferred", None) or {}).items() if c}
+        if owed:  # never passed here: the certification of each repo runs them
+            summary += "; " + "; ".join("deferred to %s's certification (not yet passed): %s" % (r, " ; ".join(c))
+                                        for r, c in sorted(owed.items()))
+        unrun = {r: c for r, c in (getattr(self.state, "deferred_unrun", None) or {}).items() if c}
+        if unrun:  # the owner skipped the repo gate: nothing ran them
+            summary += "; " + "; ".join("deferred checks of %s NOT run (its gate was skipped): %s" % (r, " ; ".join(c))
+                                        for r, c in sorted(unrun.items()))
         if skipped:
             summary += "; %d audit-fix task%s skipped by the owner (%s)" % (
                 len(skipped), "" if len(skipped) == 1 else "s", ", ".join(sorted(skipped)))
@@ -3290,6 +3709,7 @@ def detach_ship(root: str, change: str, client: OrcaClient, *, override: tuple |
     return 0
 
 
+LANE_FAILURES = 3  # lanes that could not be prepared for one task before it runs on the trunk instead
 START_TIMEOUT_SECONDS = 1800  # one worker-start, `--setup run` included; a hung CLI must not hang the driver
 RESUME_POLL_SECONDS = 5
 RESUME_WAIT_SECONDS = 600

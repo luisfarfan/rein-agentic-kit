@@ -1475,6 +1475,87 @@ class AdmissionWaiting(unittest.TestCase):
         self.assertEqual(gate.options, ["retry"])
 
 
+class DeferredVerification(unittest.TestCase):
+    """What a task's Verification left to the candidate: task -> RunRepoGate -> state, never "passed"."""
+
+    def gating(self, tid, repo="a", **kw):
+        return task(tid, repo, status="gating", dispatch_id="d" + tid, agent="claude", model="sonnet", **kw)
+
+    def test_a_green_gate_verdict_keeps_what_it_deferred_on_the_task(self):
+        state = ship(self.gating("1"), self.gating("2"))
+        new, _ = sd.decide(state, sd.GateVerdict("1", 0, "", deferred=["mise run verify"]), CFG)
+        self.assertEqual((new.tasks["1"].status, new.tasks["1"].deferred), ("done", ["mise run verify"]))
+        self.assertEqual(new.tasks["2"].deferred, [])
+
+    def test_a_task_held_for_human_review_keeps_it_too(self):
+        new, _ = sd.decide(ship(self.gating("1", human_review=True)),
+                           sd.GateVerdict("1", 0, "", deferred=["pnpm build"]), CFG)
+        self.assertEqual((new.tasks["1"].status, new.tasks["1"].deferred), ("gated", ["pnpm build"]))
+
+    def test_a_red_verdict_defers_nothing(self):
+        new, _ = sd.decide(ship(self.gating("1")), sd.GateVerdict("1", 1, "FAILED", deferred=["pnpm build"]), CFG)
+        self.assertEqual(new.tasks["1"].deferred, [])
+
+    def test_the_repo_gate_carries_the_union_of_its_done_tasks_once(self):
+        state = ship(
+            task("1", status="done", deferred=["mise run verify", "pnpm build"]),
+            task("2", status="done", deferred=["mise  run   verify"]),
+            task("4", "b", status="done", deferred=["mise run verify"]),
+            task("5", status="done"),
+            worktrees={"a": "wt-a", "b": "wt-b"})
+        new, actions = sd.decide(state, sd.Tick(now=NOW, limits=OK), CFG)
+        gates = [a for a in actions if isinstance(a, sd.RunRepoGate)]
+        self.assertEqual([(g.repo, g.deferred, g.recheck) for g in gates], [
+            ("a", ("mise run verify", "pnpm build"), ()), ("b", ("mise run verify",), ())])
+
+    def test_a_rerun_of_the_gate_keeps_the_deferred_but_a_recheck_does_not(self):
+        state = ship(task("1", status="done", deferred=["pnpm build"]), phase="verifying",
+                     repo_gates={"a": "running"})
+        _, actions = sd.decide(state, sd.RepoGateVerdict("a", 1, "boom", checks=["infra"]), CFG)
+        self.assertIn(sd.RunRepoGate("a", deferred=("pnpm build",)), actions)
+        state = ship(task("1", status="done", deferred=["pnpm build"]), phase="verifying",
+                     repo_gates={"a": "running"})
+        reason = "FAILED tests/test_x.py::test_y - AssertionError"
+        _, actions = sd.decide(state, sd.RepoGateVerdict("a", 1, reason, checks=["code"]), CFG)
+        self.assertEqual([a for a in actions if isinstance(a, sd.RunRepoGate)],
+                         [sd.RunRepoGate("a", ("tests/test_x.py::test_y",))])
+
+    def test_a_passed_gate_records_what_the_certification_owns_and_a_later_pass_replaces_it(self):
+        state = ship(task("1", status="done"), phase="verifying", repo_gates={"a": "running", "b": "running"})
+        new, _ = sd.decide(state, sd.RepoGateVerdict("a", 0, "", deferred_to_certification=["mise run verify"]), CFG)
+        self.assertEqual(new.certification_deferred, {"a": ["mise run verify"]})
+        new, _ = sd.decide(new, sd.RepoGateVerdict("b", 0, ""), CFG)
+        self.assertEqual(new.certification_deferred, {"a": ["mise run verify"]})
+        # the gate runs again after a fix: decided again, never kept stale
+        new.repo_gates["a"] = "running"
+        new, _ = sd.decide(new, sd.RepoGateVerdict("a", 0, ""), CFG)
+        self.assertEqual(new.certification_deferred, {})
+
+    def test_a_red_gate_records_nothing_as_owned(self):
+        state = ship(task("1", status="done"), phase="verifying", repo_gates={"a": "running"})
+        new, _ = sd.decide(state, sd.RepoGateVerdict("a", 126, "no env", deferred_to_certification=["x"]), CFG)
+        self.assertEqual(new.certification_deferred, {})
+
+    def test_a_new_verification_round_forgets_the_old_ownership(self):
+        state = ship(task("1", status="done"), worktrees={"a": "wt-a"}, certification_deferred={"a": ["x"]})
+        new, actions = sd.decide(state, sd.Tick(now=NOW, limits=OK), CFG)
+        self.assertEqual((new.phase, new.certification_deferred), ("verifying", {}))
+        self.assertIn(sd.RunRepoGate("a"), actions)
+
+    def test_old_saved_state_without_the_fields_loads(self):
+        import json
+        import tempfile
+        import ship_state
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.json")
+            old = {"change": "c", "plan_path": "p", "tasks": {"1": {
+                "id": "1", "repo": "a", "deps": [], "human_review": False, "verification": "", "type": "x",
+                "future_field": 1}}}
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(old, fh)
+            loaded = ship_state.load(path)
+        self.assertEqual((loaded.tasks["1"].deferred, loaded.certification_deferred), ([], {}))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -82,12 +82,14 @@ def slot_budget(repo: str, label: str, command: str, fallback: float) -> float:
 
 
 def plan(root: str, resolved: dict, tier: str = "", only=None, unit_only: bool = False,
-         base: str = "", changed: list = None) -> dict:
+         base: str = "", changed: list = None, defer_full_test: bool = False) -> dict:
     """`{"steps", "affected", "skipped"}` for one gate run.
 
     tier "task": lint and typecheck, then the tests affected by the change since
     `base` (or `changed`, repo-relative) instead of the `test` slot; no build, no
-    integration suite. Nothing affected: no test step (`skipped` says why).
+    integration suite. Nothing affected: no test step (`skipped` says why). `defer_full_test`: when
+    the affected selection is the whole suite, that step is skipped (the integration's certification
+    runs it), never run here.
     tier "integration": every gate slot except `testIntegration`.
     tiers "release" and legacy "full": every gate slot including `testIntegration`.
     no tier: every gate slot, `testIntegration` unless `unit_only`."""
@@ -115,6 +117,9 @@ def plan(root: str, resolved: dict, tier: str = "", only=None, unit_only: bool =
             info = _affected.compute(root, resolved, changed, base_ref=base)
         if info["mode"] == "run":
             steps.append(("test", info["command"], info["configured"]))
+        elif info["mode"] == "full" and defer_full_test:
+            skipped["test"] = ("deferred to the integration's certification (gate.integrationReady): "
+                               "the affected selection is the full suite")
         elif info["mode"] == "full" and has_test:
             steps.append(("test", commands["test"], commands["test"]))
         elif info["mode"] == "full":
@@ -143,7 +148,7 @@ def _skipped(slot: str, command: str, why: str) -> dict:
 def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], env: dict = None,
               run: Callable = _verify.run_one, fail_fast: bool = True, cache: bool = False,
               history_repo: str = "", skipped: dict = None, prepare: str = "",
-              resolved: dict | None = None) -> dict:
+              resolved: dict | None = None, run_evidence: str = "") -> dict:
     """Run `[(slot, command, configured)]` in order; after the first slot that is not ok, skip the rest.
 
     `timeout_for(slot, configured)` is each slot's budget. A slot whose outcome is anything but
@@ -158,13 +163,28 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
     this prepare) or not at all: then prepare runs FIRST, and every slot looks up and stores its
     pass under the tree as prepare left it -- the tree it really checked. When prepare fails,
     every slot is `not_invocable`: the environment could not run the checks, which says nothing
-    about the code."""
+    about the code.
+
+    `run_evidence` (a directory) is one ship run's own store: unless `gate.execution.runEvidence`
+    is false, caching is on for this call even where the global cache is off, but only a pass of
+    this run (at most RUN_EVIDENCE_MAX_AGE old, same full key) is reused and the global cache is
+    neither read nor written."""
     results: dict = {}
     stopped_by = ""
     unprepared = ""  # why gate.prepare failed, once it did
 
     execution = _execution.settings(resolved)
-    if execution is not None and not (isinstance(execution, dict) and execution.get("cache") is True):
+    evidence = ""
+    global_off = execution is not None and not (isinstance(execution, dict) and execution.get("cache") is True)
+    # Run evidence stands in where the global cache is off (a repo with `gate.execution`); a repo whose
+    # global cache is on keeps it, which outlives the run. `cache` is False under --no-cache: that
+    # disables run evidence too.
+    if run_evidence and cache and global_off and not (isinstance(execution, dict)
+                                                      and execution.get("runEvidence") is False):
+        evidence = run_evidence
+    if evidence:
+        cache = True
+    elif global_off:
         # Off unless the repo opts in (`gate.execution.cache: true`): the tree state, command and env
         # cannot attest ignored inputs, wrapped toolchains or external services by themselves.
         cache = False
@@ -213,7 +233,10 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
 
     def lookup(slot, command, configured=None):
         k = cache_key(slot, command, configured)
-        hit = _cache.get(root, k) if k else None
+        if evidence:
+            hit = _cache.get(root, k, store=evidence, max_age=_cache.RUN_EVIDENCE_MAX_AGE) if k else None
+        else:
+            hit = _cache.get(root, k) if k else None
         if hit is not None:
             hit.pop("storedAt", None)
         return k, hit
@@ -236,7 +259,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         hits = {s: lookup(s, c, k)[1] for s, c, k in steps} if cache else {}
         if steps and cache and all(h is not None for h in hits.values()):
             for slot, hit in hits.items():
-                results[slot] = {**hit, "cached": True}
+                results[slot] = {**hit, "cached": True, **({"runEvidence": True} if evidence else {})}
             pending = []  # every slot is answered for this tree: nothing to prepare
         elif steps:
             pres = invoke("prepare", prepare, prepare, timeout_for("prepare", prepare))
@@ -253,7 +276,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         if cache and not unprepared:
             k, hit = lookup(slot, command, configured)
             if hit is not None:
-                results[slot] = {**hit, "cached": True}
+                results[slot] = {**hit, "cached": True, **({"runEvidence": True} if evidence else {})}
                 continue
         if unprepared:
             results[slot] = _verify.CommandResult(slot, configured, False, _verify.OUTCOME_NOT_INVOCABLE, None,
@@ -271,7 +294,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         else:
             refused = storable(slot, configured, entry) if k else ""
             if k and not refused:
-                _cache.put(root, k, entry)
+                _cache.put(root, k, entry, store=evidence)
             elif k:
                 entry["cacheRefused"] = refused
             if history_repo and not entry.get("reusedEvidence"):

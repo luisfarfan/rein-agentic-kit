@@ -184,9 +184,12 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # `envDigest`, a digest binding the report to the gate env without its values.
                  # --require-review also demands a current APPROVED review episode (--change).
                  # rein gate [root] [--only slot,slot] [--timeout <seconds>] [--json] [--no-cache]
+                 #           [--run-evidence <dir>]
                  #           [--repo <name>] [--env-root <plan repo>] [--change <name>]
                  #           [--render <evidence.json>] [--browser-tools <t1,t2>] [--url <dev-server url>]
                  # (--only, --timeout, --json, --change, --render, --browser-tools, --url are not in --help)
+                 # --run-evidence <dir> (ship passes it): a repo whose global cache is off reuses a pass
+                 # kept in <dir> for at most 6 h; --no-cache disables it too (see "Run evidence")
 rein gate-log <change> [--root <plan repo>] | --path <checkout>  [--json]
                  # every gate a ship run (task and repo gates) ran: tier, slots, time, cached, budget,
                  # gate.env names; kept next to its state, archived by `rein done`.
@@ -256,6 +259,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.brakePercent` | `90` | Session or weekly usage % at which a provider is braked in ship and quick; number >0 and <=100. At `100`, usage below 100% is allowed. Invalid values keep the default |
 | `ship.maxConcurrentWorkers` | `3` | Live workers at once, in this run |
 | `ship.hostMaxWorkers` | `4` | Live agent workers (implementers and auditors) at once on this host, across every `rein ship` run: each holds a lease in `$REIN_STATE_DIR/workers` (else `${XDG_STATE_HOME:-~/.local/state}/rein/workers`). A driver is alive while it holds the `flock` of its own owner file there (released by the kernel however the process ends, so a reused pid never keeps a dead lease); a dead driver's leases are reclaimed at once, even while the Orca agents it started still run, until that run is resumed and records them again. A registry Rein cannot use opens a `host_registry` gate (`continue` without the cap for this run, or `stop`). A task with no free slot stays pending, with `status: ... waiting for a host worker slot (n/N in use by: ...)` in the driver output, `rein answer` and `rein watch`: no question, no attempt spent. The env `REIN_HOST_MAX_WORKERS` overrides it; `0` = unlimited. Gates and suites are not counted (the execution engine admits those). `rein quick` launches its agent through Orca directly and holds no lease |
+| `ship.lanesPerRepo` | `1` | Worktrees per repo a run may use at once (1–8). `1`: one task of a repo at a time, as always. Above 1, a task whose plan declares `Paths:` may start in an extra worktree (a *lane*) while other tasks of its repo run, when every task in flight there also declares `Paths:` and none overlaps (globs compared by their literal prefix: any doubt is an overlap). Verification, Human review, `Gate config:`, audit/gate fix tasks and tasks without `Paths:` always run alone on the repo's own worktree (the *trunk*), where the change is integrated, repo-gated and audited. A lane starts at the trunk's exact HEAD; once its gate is green and the trunk is quiet (no worker, no gate there), Rein merges it deterministically (`--ff-only`, else `--no-ff`), after keeping the lane head under `refs/rein/lanes/<change>/<task>/…`. A dependent starts only after the merge. Work that changed the same files as something merged since is never merged automatically: the task runs again alone on the trunk, starting from those kept commits (no retry spent). Uncommitted lane changes are a red of the task. A merge git refuses opens a `landing` gate (`retry` · `skip`). With lanes, the brief's gate env is evaluated where the worker runs, so a `{worktree}` placeholder (a per-worktree test database) differs per lane. At the end, idle lanes are removed through Orca (never forced); one with uncommitted files is left as it is and reported. `maxConcurrentWorkers`, `hostMaxWorkers` and the quota brakes still bound every start |
 | `ship.maxRetries` | `2` | Fresh workers a red task gets before the owner is asked (`retry_exhausted`). A worker that fails exactly as the one before it (same failure once ids, shas, timings and temp paths are set aside) asks at once: another worker would meet it again, e.g. the guard's "wrote outside its worktree" about a commit in another checkout. The question says what a worker cannot do (`rein accept-outside` …); the text a retry is given has no colour codes |
 | `ship.maxAuditRounds` | `2` | Audit + fix rounds. When it runs out with blocking findings the gate offers `fix` (one more round), `accept` or `reject` |
 | `ship.taskTimeoutMinutes` | `45` | Wall time per task (its gating included) before a `timeout` gate opens |
@@ -274,7 +278,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
 | `gate.integrationReady` · `gate.integrationBranch` | unset · `develop` | Hand an independently approved change to the project's integration queue (see "Integration handoff") |
 | `gate.execution.cache` · `gate.cacheInputs` | `false` · unset | Opt in to the gate cache in a repo with an admission runner, and declare the ignored inputs and version commands its key hashes (see `gate.execution`) |
-| `gate.fullVerify` | unset | The repo's full verify command(s): a `Type: verification` task whose Verification is one of them gets the full gate (see "Task gate scope") |
+| `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate that is not answered from the cache (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
@@ -426,6 +430,17 @@ unknown provenance; queue timeouts, failures and admission errors never are (the
 `pnpm` unless a `versions` command shows it, the modules the runner script imports, and the state
 of external services (databases, APIs). Opt in only when those are fixed or declared. Reuse of
 admitted work by the runner itself (its evidence) is unchanged.
+
+**Run evidence.** In a repo with `gate.execution` and no `cache: true`, `rein ship` still avoids
+re-running a check on a tree it has just passed: the driver's gates and the auditor's `rein gate`
+get `--run-evidence <state>.evidence`, a directory beside the ship state. A pass is stored there and
+reused (`"cached": true, "runEvidence": true`) under the same full key as the cache above (tree
+state, command, env, engine, tool fingerprint, `gate.cacheInputs`; a governed pass needs the
+engine's own `passed` report), only by a `rein gate` given that directory, for at most 6 hours. The
+global cache is neither read nor written for it. It attests no more than the cache does (ignored
+inputs nobody declared, wrapped toolchains, external services), and nothing outlives the run. Passes
+only: a failure, timeout or setup problem is always seen again. `--no-cache` disables it, and so does
+`gate.execution.runEvidence: false`. A repo whose global cache is on keeps using it.
 
 **Where a project's own certification plugs in.** REIN adds no cache or certification protocol of its
 own. A pipeline connects through what already exists: `gate.integrationReady` (below) takes the full
@@ -777,10 +792,10 @@ A `Type: verification` task also gets its own backticked Verification run by the
 tier keeps the repo's render demand (`rein gate --keep-policy`, which also never passes on "nothing
 to check at task level"). When that Verification will not run (prose, refused, no command) or cannot
 be invoked outside admission, the full gate decides instead, as before. The full gate (every slot, `build` and
-`testIntegration` included) runs only when the task says `Gate: full`, or when its Verification is one
-of the repo's `gate.fullVerify` commands (a string or a list in the repo's `flow.config.json`, e.g.
-`["mise run verify"]`). Any other `Gate:` value runs the full gate too (never less) and `rein
-plan-check` reports it. `Type: manual` Verifications are never run by the driver.
+`testIntegration` included) runs only when the task says `Gate: full`. A Verification that is the repo's
+own full verification does not make a task's gate full: it is deferred (see "Deferred verification").
+Any other `Gate:` value runs the full gate too (never less) and `rein plan-check` reports it.
+`Type: manual` Verifications are never run by the driver.
 
 **Human review.** A task with `Human review: true` and no Verification is decided by you alone: no
 worker runs. With a Verification, its gate runs first and, when green, you `approve` or `reject`. The
@@ -798,6 +813,37 @@ close it) where you answer it. Meanwhile Rein probes with a fresh start after `t
 doubling up to 16x); the first start that is no longer aborted carries on by itself, with no retry
 spent and no second bell. Rein never answers the dialog nor edits the agent's trust settings: the
 owner does. A quick agent gets the same `STALLED` notice from `rein quick watch`.
+
+### Deferred verification
+
+A task's Verification is often the repo's whole verification (`mise run verify`, the full suite, the
+build). Run after every task it repeats the same work N times, again at the repo gate and again in the
+integration's certification. So Ship splits each backticked Verification (`verification_scope.split`):
+
+- **Candidate-level commands** are the repo's `gate.fullVerify` (a string or a list), `commands.test` and
+  `commands.build`, compared whitespace-normalized; a template with `{target}`, `{files}` or `{tests}` is
+  never one. A command is split on top-level ` && ` only when it holds no other shell control outside
+  quotes (`;`, `||`, `|`, `&`, `$(`, backticks, parentheses, redirections, newlines); otherwise it is one unit.
+- **The task gate** runs only the targeted part, if any, then the task tier (lint, typecheck, affected tests),
+  which is the task's own evidence. The candidate-level part is not run: it is logged
+  (`verificationDeferred`), said ("T003 verification deferred to the candidate: ...") and kept on the task
+  (`deferred`) once the task closes green. A `Type: verification` task whose Verification is entirely
+  candidate-level gets the task tier plus that deferral; `Gate: full` in the plan still forces the full tier.
+  A synthetic fix task whose Verification falls back to the repo's full suite is deferred the same way.
+- **The repo gate** (once per repo, after every task is done) is given the deduplicated union of what its done
+  tasks deferred. Without an integration handoff, after the local full gate passes each deferred command runs
+  once, in order, on the repo's worktree (same execution slot and environment as a task Verification); one the
+  full gate just ran uncached on the unchanged tree is not run again. The first red one makes the repo gate red
+  (exit 1, with the command's output), a queue timeout waits like the gate, and a command that cannot run is
+  exit 126. The log has `deferredRun` (`exit N $ command`) and `deferredReused`. With a handoff
+  (`gate.integrationReady`) the repo gate runs the task tier scoped at the base, with `rein gate --tier task
+  --defer-full-test`, which skips the test step when the affected selection is the whole suite; the deferred
+  commands are not run: they are logged (`certificationOwns`) and kept in the state
+  (`certification_deferred`), and the finish summary lists them per repo.
+- **Deferred is not passed.** Nothing prints a deferred command as passed: it is either run once by the repo
+  gate (the log says so), or listed as "deferred to <repo>'s certification (not yet passed)". A recheck of
+  failing tests never touches deferred commands. `rein plan-check` reports a candidate-level Verification as
+  IMPORTANT (never blocking): give each task a targeted check (`testOne` or the affected tests) as its own evidence.
 
 ### The quick lane, end to end
 

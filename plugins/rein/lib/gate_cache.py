@@ -25,6 +25,10 @@ is not a reuse of unknown provenance. Still NOT attested: ignored inputs nobody 
 the toolchain behind a wrapper (`mise run`, `pnpm`) unless a `versions` command shows it,
 modules the runner script imports, and the state of external services (databases, APIs).
 
+Run evidence (`rein gate --run-evidence <dir>`, which `rein ship` passes) is the same key kept in
+a directory of one ship run, for at most RUN_EVIDENCE_MAX_AGE: it lets a repo with `gate.execution`
+reuse a pass inside that run (the driver's gate, then the auditor's) without the global cache.
+
 Stored outside the repo (`$REIN_CACHE_DIR`, else `$XDG_CACHE_HOME/rein`, else
 `~/.cache/rein`): the gate never writes under the root it checks. A directory
 git cannot read has no state, so nothing is cached for it.
@@ -47,6 +51,7 @@ import time
 
 _IGNORED_PREFIX = ".rein/"
 MAX_AGE_SECONDS = 14 * 24 * 3600
+RUN_EVIDENCE_MAX_AGE = 6 * 3600  # a ship run's own evidence: a pass reused only within that run
 
 
 def cache_dir() -> str:
@@ -251,9 +256,9 @@ def key(root: str, state: str, slot: str, command: str, env: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _path(root: str, k: str) -> str:
+def _path(root: str, k: str, store: str = "") -> str:
     folder = hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16]
-    return os.path.join(cache_dir(), "gate", folder, k + ".json")
+    return os.path.join(store or cache_dir(), "gate", folder, k + ".json")
 
 
 def _write(path: str, data: dict) -> None:
@@ -272,9 +277,10 @@ def _write(path: str, data: dict) -> None:
         raise
 
 
-def get(root: str, k: str):
-    """The stored passing result for key `k`, or None."""
-    path = _path(root, k)
+def get(root: str, k: str, store: str = "", max_age=None):
+    """The stored passing result for key `k`, or None. `store` is an explicit directory (a run's
+    evidence) instead of the global cache; `max_age` (seconds) replaces MAX_AGE_SECONDS."""
+    path = _path(root, k, store)
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -282,17 +288,17 @@ def get(root: str, k: str):
         return None
     if not isinstance(data, dict) or data.get("outcome") != "ok":
         return None
-    if time.time() - float(data.get("storedAt") or 0) > MAX_AGE_SECONDS:
+    if time.time() - float(data.get("storedAt") or 0) > (MAX_AGE_SECONDS if max_age is None else max_age):
         return None
     return data
 
 
-def put(root: str, k: str, result: dict) -> None:
+def put(root: str, k: str, result: dict, store: str = "") -> None:
     """Store a PASS. Anything else is refused: only a pass may stand in for a run."""
     if (result or {}).get("outcome") != "ok":
         return
     try:
-        _write(_path(root, k), {**result, "storedAt": time.time()})
+        _write(_path(root, k, store), {**result, "storedAt": time.time()})
     except OSError:
         pass  # a cache that cannot be written only costs a rerun
 

@@ -71,6 +71,16 @@ class TestPytest(Repo):
             self.assertEqual(out["mode"], "full", path)
             self.assertIn(path, out["reason"])
 
+    def test_a_module_named_requirements_is_source_not_a_manifest(self):
+        # proxima-api's src/modules/mcp_server/requirements.py sent 56 task gates to the full suite.
+        os.makedirs(os.path.join(self.root, "src/app/catalog"), exist_ok=True)
+        with open(os.path.join(self.root, "src/app/catalog/requirements.py"), "w") as fh:
+            fh.write("X = 1\n")
+        out = self.compute(["src/app/catalog/requirements.py"])
+        self.assertNotEqual(out["mode"], "full", out.get("reason"))
+        for path in ("requirements.txt", "requirements.in", "requirements-dev.txt"):
+            self.assertEqual(self.compute([path])["mode"], "full", path)
+
     def test_a_conftest_change_selects_every_test_below_it(self):
         out = self.compute(["tests/unit/catalog/conftest.py"])
         self.assertEqual(out["targets"], ["tests/unit/catalog/test_service.py"])
