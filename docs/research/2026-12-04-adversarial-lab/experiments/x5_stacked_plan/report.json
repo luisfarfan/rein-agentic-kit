@@ -1,0 +1,302 @@
+{
+ "a1_task_affected_with_launch_head": [
+  [
+   0,
+   55,
+   "full"
+  ],
+  [
+   1,
+   34,
+   "run"
+  ],
+  [
+   2,
+   14,
+   "run"
+  ],
+  [
+   3,
+   10,
+   "run"
+  ],
+  [
+   4,
+   3,
+   "run"
+  ]
+ ],
+ "a2_task_affected_fallback_develop": [
+  [
+   0,
+   55,
+   "full"
+  ],
+  [
+   1,
+   89,
+   "full"
+  ],
+  [
+   2,
+   103,
+   "full"
+  ],
+  [
+   3,
+   113,
+   "full"
+  ],
+  [
+   4,
+   116,
+   "full"
+  ]
+ ],
+ "a3_after_predecessor_rebase": {
+  "base": "origin/develop",
+  "why": "the launch head b656c0648f60 of T1 is not an ancestor of the worktree HEAD: the change's base"
+ },
+ "b1_repo_gate_with_handoff": [
+  [
+   0,
+   55,
+   "full",
+   [],
+   [
+    "test"
+   ]
+  ],
+  [
+   1,
+   89,
+   "full",
+   [],
+   [
+    "test"
+   ]
+  ],
+  [
+   2,
+   103,
+   "full",
+   [],
+   [
+    "test"
+   ]
+  ],
+  [
+   3,
+   113,
+   "full",
+   [],
+   [
+    "test"
+   ]
+  ],
+  [
+   4,
+   116,
+   "full",
+   [],
+   [
+    "test"
+   ]
+  ]
+ ],
+ "b2_full_gates_without_handoff": 3,
+ "b3_handoff_script_edited_by_A": "the handoff script scripts/queue.sh differs from the base 2d04776adf89",
+ "b4_guard": {
+  "vs_develop": [
+   "it changes flow.config.json, the configuration Rein gates it"
+  ],
+  "vs_A_tip": []
+ },
+ "c1_audit_scope": [
+  {
+   "change": 0,
+   "audit_files": 55,
+   "own_files": 55,
+   "inflation": 1.0,
+   "audited_as": "claude/opus",
+   "own_alone_would_be": "claude/opus"
+  },
+  {
+   "change": 1,
+   "audit_files": 89,
+   "own_files": 34,
+   "inflation": 2.6,
+   "audited_as": "claude/opus",
+   "own_alone_would_be": "claude/opus"
+  },
+  {
+   "change": 2,
+   "audit_files": 103,
+   "own_files": 14,
+   "inflation": 7.4,
+   "audited_as": "claude/opus",
+   "own_alone_would_be": "claude/sonnet"
+  },
+  {
+   "change": 3,
+   "audit_files": 113,
+   "own_files": 10,
+   "inflation": 11.3,
+   "audited_as": "claude/opus",
+   "own_alone_would_be": "claude/sonnet"
+  },
+  {
+   "change": 4,
+   "audit_files": 116,
+   "own_files": 3,
+   "inflation": 38.7,
+   "audited_as": "claude/opus",
+   "own_alone_would_be": "claude/sonnet"
+  }
+ ],
+ "c2_risky": {
+  "own": "claude/sonnet",
+  "stacked": "claude/opus",
+  "stacked_files": 6,
+  "own_files": 3
+ },
+ "c3_audit_brief_listing": [
+  {
+   "change": 0,
+   "listed": 50,
+   "diff": 55,
+   "own": 55,
+   "own_listed": 50
+  },
+  {
+   "change": 1,
+   "listed": 50,
+   "diff": 89,
+   "own": 34,
+   "own_listed": 19
+  },
+  {
+   "change": 2,
+   "listed": 50,
+   "diff": 103,
+   "own": 14,
+   "own_listed": 8
+  },
+  {
+   "change": 3,
+   "listed": 50,
+   "diff": 113,
+   "own": 10,
+   "own_listed": 6
+  },
+  {
+   "change": 4,
+   "listed": 50,
+   "diff": 116,
+   "own": 3,
+   "own_listed": 0
+  }
+ ],
+ "c4_base_at_predecessor": {
+  "audit_files": 34,
+  "gate_tier": "full",
+  "say": [
+   "api: integration handoff unavailable (the base 632a676ed8aa is not yet in origin/develop): the full gate runs here"
+  ]
+ },
+ "d1_resolve": [
+  [
+   0,
+   true,
+   null
+  ],
+  [
+   1,
+   true,
+   "the base 28dff394f61c is not yet in origin/develop"
+  ],
+  [
+   2,
+   true,
+   "the base 4f1897792561 is not yet in origin/develop"
+  ]
+ ],
+ "e1_enqueue_unmoved": [
+  {
+   "change": 0,
+   "accepted": true,
+   "candidate_files": 55,
+   "own": 55
+  },
+  {
+   "change": 1,
+   "accepted": true,
+   "candidate_files": 89,
+   "own": 34
+  },
+  {
+   "change": 2,
+   "accepted": true,
+   "candidate_files": 103,
+   "own": 14
+  },
+  {
+   "change": 3,
+   "accepted": true,
+   "candidate_files": 113,
+   "own": 10
+  },
+  {
+   "change": 4,
+   "accepted": true,
+   "candidate_files": 116,
+   "own": 3
+  }
+ ],
+ "e2_enqueue_after_develop_moved": [
+  "integration handoff pending: develop moved to 74a744f1892217ef009b560b5d3ee4354dd71bb6: rebase onto it, review what the rebase changed and enqueue again"
+ ],
+ "e3_review_coverage_emulation": [
+  {
+   "change": 0,
+   "paths": 55,
+   "uncovered_if_brief_list": 5
+  },
+  {
+   "change": 1,
+   "paths": 89,
+   "uncovered_if_brief_list": 39
+  },
+  {
+   "change": 2,
+   "paths": 103,
+   "uncovered_if_brief_list": 53
+  },
+  {
+   "change": 3,
+   "paths": 113,
+   "uncovered_if_brief_list": 63
+  },
+  {
+   "change": 4,
+   "paths": 116,
+   "uncovered_if_brief_list": 66
+  }
+ ],
+ "e4_delivery_merge": [
+  "reviewed",
+  "reviewed",
+  "integrated"
+ ],
+ "e5_delivery_squash": "reviewed",
+ "f1_merge_commit": {
+  "diff_vs_live_develop": 34,
+  "diff_vs_stale_binding": 89,
+  "enqueue_ok": false,
+  "say": "integration handoff pending: develop moved to 1612e524b89a078458043a1ffad4a0b1f1ce4b32: re"
+ },
+ "f2_squash": {
+  "diff_before_rebase": 89,
+  "diff_after_rebase_onto": 34
+ }
+}
