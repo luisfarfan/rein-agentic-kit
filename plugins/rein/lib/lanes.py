@@ -109,7 +109,6 @@ def land(trunk: str, lane: str, base: str, change: str, task_id: str, journal: d
     - "merged": the lane head is in the trunk's history (now or already);
     - "overlap": files the lane changed were also changed in the trunk since `base` -- not merged;
     - "conflict": git could not merge -- aborted, the trunk is as it was;
-    - "uncommitted": the lane has uncommitted tracked changes its gate saw -- not merged;
     - "blocked": it could not be tried or the result could not be verified.
 
     `journal` is what an earlier, interrupted call recorded (`head`, `trunk`, `ref`); `record(dict)` is
@@ -121,12 +120,9 @@ def land(trunk: str, lane: str, base: str, change: str, task_id: str, journal: d
                 _must(trunk, "merge", "--abort")  # our own merge, cut short by a kill
             else:
                 return "blocked", "a merge Rein did not start is in progress in the trunk %s" % trunk, ref
+        # The lane's gate judged committed work only (the driver refuses a gate on uncommitted work):
+        # what changed in the lane since is the gate's own output, never merged.
         lane_head = journal.get("head") or head(lane)
-        if not journal.get("head"):
-            dirty = tracked_dirty(lane)
-            if dirty:
-                return ("uncommitted", "the lane has uncommitted changes to %s: the task's commits do not hold "
-                        "what its gate judged" % ", ".join(dirty[:10]), ref)
         ref = ref or keep(trunk, change, task_id, lane_head)
         trunk_head = head(trunk)
         if ancestor(trunk, lane_head, trunk_head):

@@ -253,6 +253,8 @@ class ShipState:
     # `{repo: [command]}`: candidate-level Verification commands nobody ran in this run because
     # the repo's gate is scoped by gate.integrationReady: the certification runs them. Not passed.
     certification_deferred: dict = field(default_factory=dict)
+    # Deferred checks of a repo whose gate the owner skipped: never run, never passed.
+    deferred_unrun: dict = field(default_factory=dict)
 
 
 def state_path(repo_root: str, change: str) -> str:
@@ -334,7 +336,8 @@ def parse_paths(value) -> list:
     if isinstance(value, list):
         items = value
     else:
-        items = re.split(r"[,\s]+", str(value or ""))
+        # Commas inside braces (`src/{a,b}/**`) belong to the glob.
+        items = re.split(r"(?:[,\s]+)(?![^{]*\})", str(value or ""))
     out = []
     for item in items:
         glob = str(item).strip().strip("`").strip()

@@ -623,16 +623,20 @@ def _ready(state: ShipState, task: TaskState) -> bool:
 
 # --- lanes: independent tasks of one repo in parallel worktrees ---------------
 
-_WILD = re.compile(r"[*?\[]")
+_WILD = re.compile(r"[*?\[\]{}!]")
 
 
 def _scope_prefix(glob: str) -> tuple:
-    """The literal leading segments of a `Paths:` glob: everything it can match lies below them."""
+    """The literal leading segments of a `Paths:` glob: everything it can match lies below them.
+    Compared without case (a case-insensitive filesystem names one file two ways); anything but a
+    plain name (a wildcard, braces, `..`) ends the literal part."""
     parts = []
     for seg in glob.strip().strip("/").split("/"):
-        if not seg or seg == "." or _WILD.search(seg):
+        if seg == ".":
+            continue
+        if not seg or seg == ".." or _WILD.search(seg):
             break
-        parts.append(seg)
+        parts.append(seg.lower())
     return tuple(parts)
 
 
@@ -671,10 +675,21 @@ def _in_flight(state: ShipState, repo: str, exclude: str = "") -> list:
         t.status in _HOLDS_REPO or _lane_held(t))]
 
 
+def _trunk_work(task: TaskState) -> bool:
+    """A task whose unfinished work is in its repo's trunk worktree: in flight there, held by an
+    owner's question (its worker or gate may still be there), or red and waiting for a retry that
+    continues it. Nothing else may be merged into, or started from, a trunk in that state."""
+    if task.lane or _direct_review(task) or task.status in ("done", "failed", LANDING):
+        return False
+    if task.status == "pending":
+        return bool(task.attempts or task.gate_base or task.dispatch_id)
+    return True
+
+
 def trunk_quiet(state: ShipState, repo: str) -> bool:
-    """Nothing runs in `repo`'s trunk worktree: no worker, no gate, no gate waiting to run again."""
-    return not any(t.repo == repo and not t.lane and (t.status in ("running", "gating", WAITING)
-                                                      or holds_live_agent(state, t))
+    """Nothing is unfinished in `repo`'s trunk worktree: no worker, no gate (running, waiting to run
+    again, or held by a question), no red attempt waiting for its retry."""
+    return not any(t.repo == repo and (_trunk_work(t) or (not t.lane and holds_live_agent(state, t)))
                    for t in state.tasks.values())
 
 
@@ -689,8 +704,24 @@ def _placement(state: ShipState, task: TaskState, cfg: ShipConfig, planned: list
     if cfg.lanes_per_repo <= 1:
         busy = [t for t in state.tasks.values() if t.repo == task.repo and t.status in _BUSY + (WAITING,)
                 and not _direct_review(t)]
-        return None if busy or mine else ""
+        if busy or mine:
+            return None
+        # lanesPerRepo lowered across a restart: a retry still continues the work in its own lane.
+        return task.lane if _lane_held(task) else ""
+    if any(t.repo == task.repo and t.id != task.id and t.status in ("pending", "gated") and _trunk_work(t)
+           for t in state.tasks.values()):
+        return None  # unfinished work in the trunk resumes before anything else starts in the repo
     others = _in_flight(state, task.repo, exclude=task.id) + [t for t, _lane in mine]
+    if _trunk_work(task):
+        # Its red attempt is in the trunk: the retry continues there. Work waiting to be merged is
+        # no obstacle (it merges after this task, and a merge that meets its files is redone).
+        active = [t for t in others if t.status != LANDING]
+        if any(not t.lane for t in active) or any(lane == "" for _t, lane in mine):
+            return None
+        if active and (not lane_eligible(task) or any(not lane_eligible(t) or paths_overlap(t.paths, task.paths)
+                                                      for t in active)):
+            return None
+        return ""
     if not others:
         return task.lane or ""  # alone in its repo: a retry still continues in its own lane
     if not lane_eligible(task) or any(not lane_eligible(t) or paths_overlap(t.paths, task.paths) for t in others):
@@ -913,6 +944,12 @@ def repo_deferred(state: ShipState, repo: str) -> tuple:
     return tuple(out)
 
 
+def _unrun_note(state: ShipState, repo: str) -> str:
+    """For a question whose `skip` would leave the tasks' deferred checks of `repo` never run."""
+    unrun = repo_deferred(state, repo)
+    return (" Skipping also leaves these deferred checks NOT run: %s." % " ; ".join(unrun)) if unrun else ""
+
+
 def _run_repo_gate(state: ShipState, repo: str) -> RunRepoGate:
     """The repo's whole gate (not a recheck), carrying what its tasks deferred."""
     return RunRepoGate(repo, deferred=repo_deferred(state, repo))
@@ -934,6 +971,7 @@ def _verify_repos(state: ShipState, actions: list) -> None:
     state.repo_gates = {r: "running" for r in repos}
     state.repo_waits = {}
     state.certification_deferred = {}  # decided again by each gate that passes
+    state.deferred_unrun = {}
     for repo in repos:
         actions.append(_run_repo_gate(state, repo))
 
@@ -964,8 +1002,9 @@ def _inconclusive(state: ShipState, actions: list, repo: str, why: str, reason: 
     state.repo_gates[repo] = "inconclusive"
     _open(state, actions, None,
           "The full gate of %s is INCONCLUSIVE (%s): %s. Retry the gate, fix (a worker takes it as a real "
-          "failure), or skip (the audit starts and is asked whether the change can cause it)?"
-          % (repo, why, reason[:QUESTION_DETAIL]), ["retry", "fix", "skip"], "repo_gate_inconclusive")
+          "failure), or skip (the audit starts and is asked whether the change can cause it)?%s"
+          % (repo, why, reason[:QUESTION_DETAIL], _unrun_note(state, repo)), ["retry", "fix", "skip"],
+          "repo_gate_inconclusive")
     state.pending_gates[-1]["repo"] = repo
     state.pending_gates[-1]["reason"] = reason[:GATE_FAILURE_CAP]
 
@@ -980,7 +1019,7 @@ def _repo_gate_failed(state: ShipState, actions: list, cfg: ShipConfig, repo: st
     state.repo_gates[repo] = "red"
     _open(state, actions, None,
           "The full gate of %s is still red after %d fix task(s): %s. Retry (one more fix task), or skip "
-          "it (the audit starts without it)?" % (repo, fails - 1, reason[:QUESTION_DETAIL]),
+          "it (the audit starts without it)?%s" % (repo, fails - 1, reason[:QUESTION_DETAIL], _unrun_note(state, repo)),
           ["retry", "skip"], "repo_gate_red")
     state.pending_gates[-1]["repo"] = repo
     state.pending_gates[-1]["reason"] = reason[:GATE_FAILURE_CAP]
@@ -1026,7 +1065,8 @@ def _on_repo_gate_verdict(state: ShipState, event: RepoGateVerdict, cfg: ShipCon
         state.repo_gates[repo] = "setup"
         _open(state, actions, None,
               "The full gate of %s could not run before the audit: %s. Retry it, or skip it (the audit "
-              "starts without it)?" % (repo, event.reason[:QUESTION_DETAIL]), ["retry", "skip"], "repo_gate")
+              "starts without it)?%s" % (repo, event.reason[:QUESTION_DETAIL], _unrun_note(state, repo)),
+              ["retry", "skip"], "repo_gate")
         state.pending_gates[-1]["repo"] = repo
     elif triage.is_infra(event.checks) and repo not in state.repo_rechecked:
         state.repo_rechecked.append(repo)
@@ -1767,6 +1807,9 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             return  # already moved on
         if resolution == "skip":
             state.repo_gates[repo] = "skipped"
+            unrun = list(repo_deferred(state, repo))
+            if unrun:  # never passed, and no certification owns them: said to the owner and the auditor
+                state.deferred_unrun[repo] = unrun
             _after_repo_gates(state, actions)
         elif kind in ("repo_gate", "repo_gate_inconclusive") and resolution == "retry":
             state.repo_gates[repo] = "running"

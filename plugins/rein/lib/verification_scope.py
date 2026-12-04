@@ -74,6 +74,23 @@ def _parts(command: str) -> list:
     return parts if len(parts) > 1 and all(parts) else [command]
 
 
+# Builtins that change what the next part of an `&&` chain runs in (directory, environment, shell
+# options). A chain holding one is never split: its candidate part would run elsewhere on its own.
+_CONTEXT = {"cd", "pushd", "popd", "source", ".", "export", "unset", "set", "alias", "umask", "ulimit",
+            "shopt", "declare", "typeset", "local", "readonly", "eval", "exec", "trap", "hash"}
+
+
+def _sets_context(part: str) -> bool:
+    words = part.split()
+    if not words:
+        return False
+    if words[0] in _CONTEXT:
+        return True
+    # `NAME=value` with no command after it sets a shell variable for the rest of the chain.
+    return all("=" in w and not w.startswith("=") and w.split("=", 1)[0].replace("_", "a").isalnum()
+               for w in words)
+
+
 def split(command: str, resolved: dict) -> tuple:
     """`(targeted, deferred)`: the parts of `command` that are not candidate-level, re-joined with
     ` && ` ("" when none is left), and the candidate-level ones (deduplicated, in order)."""
@@ -86,6 +103,8 @@ def split(command: str, resolved: dict) -> tuple:
     parts = _parts(command)
     if len(parts) == 1:
         return ("", [command]) if normalize(parts[0]) in candidates else (command, [])
+    if any(_sets_context(p) for p in parts):
+        return command, []  # kept whole: e.g. `cd pkg && pnpm test` is not the repo's `pnpm test`
     targeted, deferred, i = [], [], 0
     while i < len(parts):
         for j in range(len(parts), i, -1):  # the longest run of parts that is one candidate

@@ -268,7 +268,7 @@ class TestShipSide(unittest.TestCase):
         full = ship.audit_gate_command("/wt", "api", "/plan", run_evidence="/s/c.evidence")
         self.assertTrue(full.endswith("--tier full --run-evidence /s/c.evidence"), full)
         scoped = ship.audit_gate_command("/wt", "api", "/plan", task_base="abc", run_evidence="/s/c.evidence")
-        self.assertIn("--tier task --base abc --run-evidence /s/c.evidence", scoped)
+        self.assertIn("--tier task --base abc --defer-full-test --run-evidence /s/c.evidence", scoped)
         self.assertNotIn("--run-evidence", ship.audit_gate_command("/wt", "api", "/plan"))
 
     def test_default_gate_runner_passes_it_to_rein_gate(self):
@@ -287,6 +287,9 @@ class TestShipSide(unittest.TestCase):
         drv = ship._Driver.__new__(ship._Driver)
         drv.spath, drv.dry_run = "/s/change.json", False
         self.assertEqual(drv.run_evidence_dir(), "/s/change.evidence")
+        drv.state = ship.ss.ShipState(change="change", plan_path="", run_id="run_1")
+        # One directory per run: a new run of the same change never reuses an earlier run's passes.
+        self.assertEqual(drv.run_evidence_dir(), "/s/change.evidence/run_1")
         drv.dry_run = True
         self.assertEqual(drv.run_evidence_dir(), "")
 

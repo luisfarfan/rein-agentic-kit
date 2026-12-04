@@ -244,6 +244,51 @@ class Landing(unittest.TestCase):
         self.assertNotEqual(new.phase, "done")
 
 
+class AuditFindings(unittest.TestCase):
+    """The independent audit's findings on the first lanes version, held."""
+
+    def test_a_trunk_task_held_by_a_question_keeps_merges_out_of_the_trunk(self):
+        # A gate that timed out may still run in the trunk while its owner question is open.
+        state = ship_of(task("1", status="gated", dispatch_id="d1"), task("2", status=sd.LANDING, lane="L1"))
+        _, actions = tick(state)
+        self.assertNotIn(sd.Land("2"), actions)
+        self.assertFalse(sd.trunk_quiet(state, "a"))
+
+    def test_a_red_trunk_attempt_is_retried_on_the_trunk_before_anything_else_starts(self):
+        state = ship_of(task("0"), task("1", attempts=1, gate_base="b1", dispatch_id="d1"),
+                        task("2", status=sd.LANDING, lane="L1"))
+        _, actions = tick(state)
+        self.assertEqual(dispatched(actions), [("1", "")])
+        self.assertNotIn(sd.Land("2"), actions)  # no merge under a retry that continues there
+
+    def test_a_red_trunk_retry_waits_for_overlapping_work_in_flight(self):
+        state = ship_of(task("1", attempts=1, gate_base="b1", paths=("src/x/**",)),
+                        task("2", status="running", lane="L1", dispatch_id="d2", started_at=NOW, paths=("src/x/y.py",)))
+        _, actions = tick(state)
+        self.assertEqual(dispatched(actions), [])
+
+    def test_paths_with_braces_case_or_parent_segments_are_not_taken_as_disjoint(self):
+        self.assertTrue(sd.paths_overlap(ss.parse_paths("src/{a,b}/**"), ["src/b/**"]))
+        self.assertEqual(ss.parse_paths("src/{a,b}/**, tests/x.py"), ["src/{a,b}/**", "tests/x.py"])
+        self.assertTrue(sd.paths_overlap(["Src/A.py"], ["src/a.py"]))
+        self.assertTrue(sd.paths_overlap(["../other/x.py"], ["src/a.py"]))
+        self.assertFalse(sd.paths_overlap(["./src/a/**"], ["src/b/**"]))
+
+    def test_lowering_lanes_per_repo_keeps_a_retry_in_its_lane(self):
+        state = ship_of(task("2", lane="L1", attempts=1),
+                        lanes={"a": {"L1": {"id": "r::/w/l1", "path": "/w/l1", "task": "2"}}})
+        _, actions = tick(state, sd.ShipConfig())
+        self.assertEqual(dispatched(actions), [("2", "L1")])
+
+    def test_skipping_the_repo_gate_records_the_deferred_checks_as_not_run(self):
+        state = ship_of(task("1", status="done", deferred=["make test"]), phase="verifying",
+                        repo_gates={"a": "setup"})
+        state.gates["g1"] = {"kind": "repo_gate", "repo": "a", "task_id": None, "options": ["retry", "skip"]}
+        new, _ = sd.decide(state, sd.GateResolved("g1", "skip"), LANES)
+        self.assertEqual(new.deferred_unrun, {"a": ["make test"]})
+        self.assertIn("NOT run", sd._unrun_note(state, "a"))
+
+
 def git(path, *args):
     return subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -313,13 +358,36 @@ class GitLanes(GitBase):
         self.assertEqual(git(self.trunk, "rev-parse", "HEAD"), before)
         self.assertTrue(ref)
 
-    def test_uncommitted_lane_work_is_not_merged(self):
-        self.commit(self.lane, "src/b/x.py", "b")
+    def test_what_the_gate_left_in_the_lane_is_not_merged_and_does_not_block(self):
+        lane_head = self.commit(self.lane, "src/b/x.py", "b")
         with open(os.path.join(self.lane, "src/b/x.py"), "a") as fh:
-            fh.write("more\n")
-        outcome, detail, _ = self.land()
-        self.assertEqual(outcome, "uncommitted")
-        self.assertEqual(git(self.trunk, "rev-parse", "HEAD"), self.base)
+            fh.write("rewritten by a generator the gate ran\n")
+        outcome, _detail, _ref = self.land()
+        self.assertEqual(outcome, "merged")
+        self.assertEqual(git(self.trunk, "rev-parse", "HEAD"), lane_head)
+
+    def test_a_gate_refuses_work_that_is_not_committed(self):
+        self.assertEqual(ship.uncommitted_work(self.lane), (0, ""))
+        with open(os.path.join(self.lane, "new.py"), "w") as fh:  # created, never added
+            fh.write("x = 1\n")
+        code, why = ship.uncommitted_work(self.lane)
+        self.assertEqual(code, 1)
+        self.assertIn("new.py", why)
+        os.remove(os.path.join(self.lane, "new.py"))
+        os.makedirs(os.path.join(self.lane, ".rein"))
+        with open(os.path.join(self.lane, ".rein", "state.json"), "w") as fh:
+            fh.write("{}")
+        self.assertEqual(ship.uncommitted_work(self.lane), (0, ""))  # Rein's own files do not count
+        with open(os.path.join(self.lane, "README.md"), "a") as fh:
+            fh.write("edit\n")
+        self.assertEqual(ship.uncommitted_work(self.lane)[0], 1)
+        self.assertEqual(ship.uncommitted_work(os.path.join(self.tmp.name, "gone"))[0], 126)
+
+    def test_an_interrupted_landing_needs_no_lane_worktree(self):
+        lane_head = self.commit(self.lane, "src/b/x.py", "b")
+        outcome, _d, _r = lanes.land(self.trunk, os.path.join(self.tmp.name, "gone"), self.base, "chg", "T2",
+                                     {"head": lane_head, "trunk": self.base, "ref": ""})
+        self.assertEqual(outcome, "merged")
 
     def test_a_dirty_trunk_blocks_and_is_left_alone(self):
         self.commit(self.lane, "src/b/x.py", "b")
@@ -456,17 +524,54 @@ class DriverLanes(GitBase):
         self.assertEqual(drv.task_path(t), self.lane)
         self.assertNotIn("api", getattr(drv.state, "change_bases", {}) or {})  # the trunk's first launch sets it
 
-    def test_no_trunk_yet_leaves_the_task_pending(self):
-        t = TaskState(id="T2", repo="api", deps=[], human_review=False, verification="", type="implementation",
-                      status="running", lane="L1", orca_task_id="o2")
+    def lane_driver(self, t):
         drv = self.driver(t)
-        drv.state.worktree_paths = {}
         drv.take_host_slot = lambda *a: ""
         drv.outside_snapshot = lambda repo: {}
         drv.launch_ignores = lambda repo: []
-        drv.create_task = lambda task: None
+        drv.mark_refused = lambda *a: False
+        drv.note_launch = lambda *a: None
+        drv.created = []
+        drv.create_task = drv.created.append
+        return drv
+
+    def lane_task(self):
+        return TaskState(id="T2", repo="api", deps=[], human_review=False, verification="", type="implementation",
+                         status="running", lane="L1", orca_task_id="o2")
+
+    def test_no_trunk_yet_leaves_the_task_pending_and_spends_nothing(self):
+        t = self.lane_task()
+        drv = self.lane_driver(t)
+        drv.state.worktree_paths = {}
+        for _ in range(ship.LANE_FAILURES - 1):
+            t.status, t.lane = "running", "L1"
+            drv.dispatch(sd.Dispatch("T2", "api", "new-lane", "claude", "sonnet", lane="L1"))
+            self.assertEqual((t.status, t.lane, t.serial), ("pending", "", False))
+        self.assertEqual((drv.client.starts, drv.created, t.dispatches), ([], [], 0))  # no Orca task either
+        t.status, t.lane = "running", "L1"
         drv.dispatch(sd.Dispatch("T2", "api", "new-lane", "claude", "sonnet", lane="L1"))
-        self.assertEqual((t.status, t.lane, drv.client.starts), ("pending", "", []))
+        self.assertTrue(t.serial)  # it runs alone on the trunk instead
+
+    def test_the_lane_base_is_saved_before_the_start(self):
+        trunk_head = self.commit(self.trunk, "src/a/x.py", "a")
+        t = self.lane_task()
+        drv = self.lane_driver(t)
+        seen = []
+        start = drv.client.worker_start
+
+        def watched(task_id, **kw):
+            seen.append((t.lane_base, t.starting))  # what a kill during the start would leave saved
+            return start(task_id, **kw)
+        drv.client.worker_start = watched
+        drv.dispatch(sd.Dispatch("T2", "api", "new-lane", "claude", "sonnet", lane="L1"))
+        self.assertEqual(seen, [(trunk_head, "o2")])
+
+    def test_a_lost_landing_question_is_retried_on_resume(self):
+        t = self.lane_task()
+        t.status, t.landing = sd.LANDING, {"blocked": "x", "head": "abc"}
+        drv = self.driver(t)
+        drv.requeue_orphans()
+        self.assertEqual(t.landing, {"head": "abc"})
 
     def test_land_merges_and_logs(self):
         self.commit(self.trunk, "src/a/x.py", "a")
