@@ -55,9 +55,19 @@ class Split(unittest.TestCase):
         self.assertEqual(vs.split(quoted, CONFIG), ("pytest -k 'a && b'", ["mise run verify"]))
         only = 'echo "mise run verify && x"'
         self.assertEqual(vs.split(only, CONFIG), (only, []))
-        self.assertEqual(vs.split("echo 'a;b' && mise run verify", CONFIG), ("echo 'a;b'", ["mise run verify"]))
+        self.assertEqual(vs.split("pytest -k 'a;b' && mise run verify", CONFIG), ("pytest -k 'a;b'", ["mise run verify"]))
         for command in ('echo "$(x)" && mise run verify', "echo 'unbalanced && mise run verify"):
             self.assertEqual(vs.split(command, CONFIG), (command, []))
+
+    def test_a_chain_is_split_only_when_what_stays_is_a_check(self):
+        # Anything else may set the context its candidate command needs (re-audit (c)).
+        for command in ("cd packages/api && mise run verify", "nvm use 18 && mise run verify",
+                        "source .venv/bin/activate && mise run verify", "docker compose up -d && mise run verify",
+                        "export X=1 && mise run verify", "echo 'a;b' && mise run verify"):
+            self.assertEqual(vs.split(command, CONFIG), (command, []), command)
+        for check in ("CI=1 pytest tests/a.py", "python3 -B -m unittest -q tests.test_a", "pnpm vitest run a.test.ts",
+                      "go test ./pkg/...", "mise run test:unit -- a"):
+            self.assertEqual(vs.split(check + " && mise run verify", CONFIG), (check, ["mise run verify"]), check)
 
     def test_whitespace_is_normalized_for_the_comparison_only(self):
         self.assertEqual(vs.split("pytest  a.py   &&   mise   run  verify", CONFIG),

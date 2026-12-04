@@ -74,21 +74,45 @@ def _parts(command: str) -> list:
     return parts if len(parts) > 1 and all(parts) else [command]
 
 
-# Builtins that change what the next part of an `&&` chain runs in (directory, environment, shell
-# options). A chain holding one is never split: its candidate part would run elsewhere on its own.
-_CONTEXT = {"cd", "pushd", "popd", "source", ".", "export", "unset", "set", "alias", "umask", "ulimit",
-            "shopt", "declare", "typeset", "local", "readonly", "eval", "exec", "trap", "hash"}
+import re
+
+# A part of an `&&` chain that is a check on its own: a test runner, linter or type checker, or one of
+# the repo's configured commands. A chain is split only when every part left to the task is one: any
+# other part may set the context (`cd pkg`, `nvm use 18`, `source .venv/bin/activate`, `docker compose
+# up`) its candidate command depends on, and then the chain is kept whole.
+_CHECK = re.compile(
+    r"^(?:(?:uv run|poetry run|pipenv run|hatch run|pdm run)\s+)?"
+    r"(?:python3?(?:\s+-[BIu]+)*\s+-m\s+(?:pytest|unittest|mypy|ruff|pyright)\b"
+    r"|pytest\b|mypy\b|ruff\b|pyright\b|flake8\b|pylint\b"
+    r"|(?:npx|bunx|pnpm\s+exec|pnpm\s+dlx|yarn|pnpm|bun)\s+(?:vitest|jest|tsc|eslint|playwright\s+test|ng\s+test)\b"
+    r"|(?:vitest|jest|tsc|eslint)\b"
+    r"|go\s+(?:test|vet)\b|cargo\s+(?:test|clippy|check)\b"
+    r"|(?:mise\s+run|make|just|task|npm\s+run|npm|pnpm\s+run|pnpm|yarn|bun\s+run)\s+"
+    r"(?:test|lint|typecheck|type-check|check|verify)[\w:.\-]*\b)")
+_ASSIGN = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")
 
 
-def _sets_context(part: str) -> bool:
-    words = part.split()
-    if not words:
+def _configured_prefixes(resolved: dict) -> list:
+    """The literal start of each configured command (before any placeholder)."""
+    out = []
+    commands = resolved.get("commands") if isinstance(resolved.get("commands"), dict) else {}
+    gate = resolved.get("gate") if isinstance(resolved.get("gate"), dict) else {}
+    values = list(commands.values()) + [gate.get("affected")]
+    for value in values:
+        for command in _commands_in(value):
+            head = normalize(command.split("{", 1)[0])
+            if len(head.split()) >= 2:  # `mise run test:one`, not a bare `mise`
+                out.append(head)
+    return out
+
+
+def _is_check(part: str, resolved: dict) -> bool:
+    text = _ASSIGN.sub("", normalize(part))  # `CI=1 pytest x`: the assignment is the command's own
+    if not text:
         return False
-    if words[0] in _CONTEXT:
+    if _CHECK.match(text):
         return True
-    # `NAME=value` with no command after it sets a shell variable for the rest of the chain.
-    return all("=" in w and not w.startswith("=") and w.split("=", 1)[0].replace("_", "a").isalnum()
-               for w in words)
+    return any(text == p or text.startswith(p + " ") for p in _configured_prefixes(resolved or {}))
 
 
 def split(command: str, resolved: dict) -> tuple:
@@ -103,8 +127,6 @@ def split(command: str, resolved: dict) -> tuple:
     parts = _parts(command)
     if len(parts) == 1:
         return ("", [command]) if normalize(parts[0]) in candidates else (command, [])
-    if any(_sets_context(p) for p in parts):
-        return command, []  # kept whole: e.g. `cd pkg && pnpm test` is not the repo's `pnpm test`
     targeted, deferred, i = [], [], 0
     while i < len(parts):
         for j in range(len(parts), i, -1):  # the longest run of parts that is one candidate
@@ -117,4 +139,6 @@ def split(command: str, resolved: dict) -> tuple:
         else:
             targeted.append(parts[i])
             i += 1
+    if deferred and not all(_is_check(p, resolved) for p in targeted):
+        return command, []  # kept whole: e.g. `cd pkg && pnpm test` is not the repo's `pnpm test`
     return " && ".join(targeted), deferred

@@ -255,17 +255,35 @@ class AuditFindings(unittest.TestCase):
         self.assertFalse(sd.trunk_quiet(state, "a"))
 
     def test_a_red_trunk_attempt_is_retried_on_the_trunk_before_anything_else_starts(self):
-        state = ship_of(task("0"), task("1", attempts=1, gate_base="b1", dispatch_id="d1"),
+        state = ship_of(task("0"), task("1", attempts=1, gate_base="b1", dispatch_id="d1", trunk_attempt=True),
                         task("2", status=sd.LANDING, lane="L1"))
         _, actions = tick(state)
         self.assertEqual(dispatched(actions), [("1", "")])
         self.assertNotIn(sd.Land("2"), actions)  # no merge under a retry that continues there
 
     def test_a_red_trunk_retry_waits_for_overlapping_work_in_flight(self):
-        state = ship_of(task("1", attempts=1, gate_base="b1", paths=("src/x/**",)),
+        state = ship_of(task("1", attempts=1, gate_base="b1", trunk_attempt=True, paths=("src/x/**",)),
                         task("2", status="running", lane="L1", dispatch_id="d2", started_at=NOW, paths=("src/x/y.py",)))
         _, actions = tick(state)
         self.assertEqual(dispatched(actions), [])
+
+    def test_a_task_redone_on_the_trunk_and_a_lane_retry_never_wait_for_each_other(self):
+        # Re-audit N1: the redo had a red attempt in its lane, which put nothing in the trunk.
+        lanes = {"a": {"L1": {"id": "r::/w/l1", "path": "/w/l1", "task": "2"}}}
+        state = ship_of(task("S", serial=True, attempts=1, gate_base="g", dispatch_id="d0"),
+                        task("2", lane="L1", attempts=1, gate_base="g2"), lanes=lanes)
+        new, actions = tick(state)
+        self.assertEqual(dispatched(actions), [("2", "L1")])
+        new.tasks["2"].status = "done"
+        _, actions = tick(new)
+        self.assertEqual(dispatched(actions), [("S", "")])
+
+    def test_a_trunk_retry_and_a_lane_retry_both_go_on(self):
+        lanes = {"a": {"L1": {"id": "r::/w/l1", "path": "/w/l1", "task": "2"}}}
+        state = ship_of(task("1", attempts=1, gate_base="g", trunk_attempt=True),
+                        task("2", lane="L1", attempts=1), lanes=lanes)
+        _, actions = tick(state)
+        self.assertEqual(sorted(dispatched(actions)), [("1", ""), ("2", "L1")])
 
     def test_paths_with_braces_case_or_parent_segments_are_not_taken_as_disjoint(self):
         self.assertTrue(sd.paths_overlap(ss.parse_paths("src/{a,b}/**"), ["src/b/**"]))
@@ -273,6 +291,8 @@ class AuditFindings(unittest.TestCase):
         self.assertTrue(sd.paths_overlap(["Src/A.py"], ["src/a.py"]))
         self.assertTrue(sd.paths_overlap(["../other/x.py"], ["src/a.py"]))
         self.assertFalse(sd.paths_overlap(["./src/a/**"], ["src/b/**"]))
+        self.assertTrue(sd.paths_overlap(["src/a/../b/x.py"], ["src/b/**"]))
+        self.assertFalse(sd.paths_overlap(["src/a/../c/x.py"], ["src/b/**"]))
 
     def test_lowering_lanes_per_repo_keeps_a_retry_in_its_lane(self):
         state = ship_of(task("2", lane="L1", attempts=1),
@@ -383,22 +403,45 @@ class GitLanes(GitBase):
         self.assertEqual(ship.uncommitted_work(self.lane)[0], 1)
         self.assertEqual(ship.uncommitted_work(os.path.join(self.tmp.name, "gone"))[0], 126)
 
+    def test_leftovers_that_are_not_the_workers_do_not_fail_its_gate(self):
+        # Re-audit N2: a subagent's nested worktree, agent tools' folders, files there before the start.
+        git(self.trunk, "worktree", "add", "-q", os.path.join(self.lane, ".claude", "worktrees", "agent-1"),
+            "-b", "agent-1", self.base)
+        os.makedirs(os.path.join(self.lane, ".codex"))
+        with open(os.path.join(self.lane, ".codex", "notes"), "w") as fh:
+            fh.write("x\n")
+        nested = os.path.join(self.lane, "vendor-repo")
+        os.makedirs(nested)
+        git(nested, "init", "-q")
+        with open(os.path.join(self.lane, "coverage.xml"), "w") as fh:
+            fh.write("<an earlier gate's output/>\n")
+        self.assertEqual(ship.uncommitted_work(self.lane, ["coverage.xml"]), (0, ""))
+        self.assertEqual(ship.uncommitted_work(self.lane)[0], 1)  # coverage.xml, if it is new
+
     def test_an_interrupted_landing_needs_no_lane_worktree(self):
         lane_head = self.commit(self.lane, "src/b/x.py", "b")
         outcome, _d, _r = lanes.land(self.trunk, os.path.join(self.tmp.name, "gone"), self.base, "chg", "T2",
                                      {"head": lane_head, "trunk": self.base, "ref": ""})
         self.assertEqual(outcome, "merged")
 
-    def test_a_dirty_trunk_blocks_and_is_left_alone(self):
+    def test_uncommitted_trunk_files_the_lane_does_not_touch_stay_and_do_not_block(self):
         self.commit(self.lane, "src/b/x.py", "b")
+        self.commit(self.trunk, "src/a/y.py", "a")  # trunk moved, so a merge commit
         with open(os.path.join(self.trunk, "README.md"), "a") as fh:
-            fh.write("edit\n")
-        self.commit(self.trunk, "src/a/y.py", "a")  # trunk moved, so not a fast-forward
+            fh.write("a gate's output\n")
+        outcome, _detail, _ = self.land()
+        self.assertEqual(outcome, "merged")
+        self.assertIn("README.md", git(self.trunk, "status", "--porcelain"))  # left as it was
+
+    def test_uncommitted_trunk_changes_to_the_lanes_files_block_and_are_left_alone(self):
+        self.commit(self.lane, "README.md", "lane edit")
+        before = git(self.trunk, "rev-parse", "HEAD")
         with open(os.path.join(self.trunk, "README.md"), "a") as fh:
             fh.write("edit\n")
         outcome, detail, _ = self.land()
         self.assertEqual(outcome, "blocked")
-        self.assertIn("uncommitted", detail)
+        self.assertIn("README.md", detail)
+        self.assertEqual(git(self.trunk, "rev-parse", "HEAD"), before)
 
     def test_a_rejected_merge_restores_the_trunk(self):
         self.commit(self.trunk, "src/a/x.py", "a")
@@ -470,13 +513,21 @@ class GitLanes(GitBase):
 
 
 class FakeOrca:
-    def __init__(self, wt_id):
+    def __init__(self, wt_id, honour_base=True):
         self.wt_id = wt_id
         self.starts = []
         self.removed = []
+        self.stopped = []
+        self.honour_base = honour_base
+
+    def worker_stop(self, dispatch_id):
+        self.stopped.append(dispatch_id)
+        return {}
 
     def worker_start(self, task_id, **kw):
         self.starts.append(dict(kw, task=task_id))
+        if kw.get("base_branch") and self.honour_base:  # Orca creates the worktree at that commit
+            git(self.wt_id.split("::", 1)[1], "reset", "-q", "--hard", kw["base_branch"])
         return {"dispatchId": "d-%d" % len(self.starts),
                 "effects": [{"kind": "worktree", "action": "created", "id": self.wt_id}],
                 "launch": {"effective": {"agent": "claude", "model": "sonnet"}}}
@@ -538,6 +589,18 @@ class DriverLanes(GitBase):
     def lane_task(self):
         return TaskState(id="T2", repo="api", deps=[], human_review=False, verification="", type="implementation",
                          status="running", lane="L1", orca_task_id="o2")
+
+    def test_a_lane_not_started_at_the_trunk_head_is_stopped_and_asks_the_owner(self):
+        self.commit(self.trunk, "src/a/x.py", "a")
+        t = self.lane_task()
+        drv = self.lane_driver(t)
+        drv.client.honour_base = False
+        drv.open_pending = lambda: None
+        drv.dispatch(sd.Dispatch("T2", "api", "new-lane", "claude", "sonnet", lane="L1"))
+        self.assertEqual(drv.client.stopped, ["d-1"])
+        self.assertEqual((t.status, t.lane, t.dispatch_id), ("gated", "", ""))
+        self.assertEqual(drv.state.pending_gates[-1]["kind"], "setup")
+        self.assertEqual(drv.state.retired_lanes[0]["lane"], "L1")
 
     def test_no_trunk_yet_leaves_the_task_pending_and_spends_nothing(self):
         t = self.lane_task()

@@ -634,7 +634,12 @@ def _scope_prefix(glob: str) -> tuple:
     for seg in glob.strip().strip("/").split("/"):
         if seg == ".":
             continue
-        if not seg or seg == ".." or _WILD.search(seg):
+        if seg == "..":
+            if parts:
+                parts.pop()  # `src/a/../b` names `src/b`
+                continue
+            break  # above the repo root: nothing literal is known
+        if not seg or _WILD.search(seg):
             break
         parts.append(seg.lower())
     return tuple(parts)
@@ -682,7 +687,9 @@ def _trunk_work(task: TaskState) -> bool:
     if task.lane or _direct_review(task) or task.status in ("done", "failed", LANDING):
         return False
     if task.status == "pending":
-        return bool(task.attempts or task.gate_base or task.dispatch_id)
+        # Only an attempt that ran in the trunk left work there (not one in a lane, nor a start that
+        # never happened): its retry continues it.
+        return task.trunk_attempt and bool(task.attempts or task.gate_base or task.dispatch_id)
     return True
 
 
@@ -708,14 +715,16 @@ def _placement(state: ShipState, task: TaskState, cfg: ShipConfig, planned: list
             return None
         # lanesPerRepo lowered across a restart: a retry still continues the work in its own lane.
         return task.lane if _lane_held(task) else ""
-    if any(t.repo == task.repo and t.id != task.id and t.status in ("pending", "gated") and _trunk_work(t)
-           for t in state.tasks.values()):
-        return None  # unfinished work in the trunk resumes before anything else starts in the repo
+    if not _lane_held(task) and any(t.repo == task.repo and t.id != task.id and t.status in ("pending", "gated")
+                                    and _trunk_work(t) for t in state.tasks.values()):
+        # Unfinished work in the trunk resumes before anything new starts in the repo. A retry that
+        # continues in its own lane is not new: it touches no trunk, and waiting for it could deadlock.
+        return None
     others = _in_flight(state, task.repo, exclude=task.id) + [t for t, _lane in mine]
     if _trunk_work(task):
         # Its red attempt is in the trunk: the retry continues there. Work waiting to be merged is
         # no obstacle (it merges after this task, and a merge that meets its files is redone).
-        active = [t for t in others if t.status != LANDING]
+        active = [t for t in others if t.status not in (LANDING, "pending")]  # not lane retries waiting either
         if any(not t.lane for t in active) or any(lane == "" for _t, lane in mine):
             return None
         if active and (not lane_eligible(task) or any(not lane_eligible(t) or paths_overlap(t.paths, task.paths)
@@ -786,7 +795,7 @@ def _on_landed(state: ShipState, event: Landed, cfg: ShipConfig, actions: list) 
         # Not a defect of the task: another task's work reached the same code first. One worker
         # re-applies it on the trunk, alone, with the lane's commits to start from (no retry spent).
         task.status, task.landing, task.serial = "pending", {}, True
-        task.lane, task.lane_ref = "", event.ref
+        task.lane, task.lane_ref, task.trunk_attempt = "", event.ref, False
         task.lane_base = task.gate_base = ""  # its trunk launch sets them again
         task.started_at = 0.0
         task.last_failure = ("Your earlier attempt was done in a parallel lane and could not be merged into the "
@@ -1411,7 +1420,7 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         lane = lanes.get(task.id, "")
         actions.append(Dispatch(task.id, task.repo, _lane_worktree(state, task.repo, lane) if lane
                                 else _worktree(state, task.repo), agent, model, allowed, bool(stronger), lane))
-        task.lane = lane
+        task.lane, task.trunk_attempt = lane, not lane
         task.status = "running"
         task.agent, task.model = agent, model
         task.started_at = now

@@ -338,12 +338,37 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
     return "\n".join(lines)
 
 
-def uncommitted_work(path: str) -> tuple:
-    """`(0, "")` when every change in the worktree is committed; `(1, why)` when the worker left changed
-    or new files (with lanes only commits are integrated, so a gate judges committed work only);
-    `(126, why)` when git could not tell. Git-ignored files and Rein's own `.rein/` do not count."""
+# Untracked folders of agent tools: what a session or its subagents leave in a worktree, never the task's.
+AGENT_TOOL_DIRS = (".claude/", ".codex/", ".agents/", ".gemini/", ".orca/", ".rein/")
+
+
+def _leftover(path: str, name: str) -> bool:
+    """An untracked entry that is not the worker's change: an agent tool's folder, or a nested git
+    repository or worktree (a subagent's isolated checkout)."""
+    if name.startswith(AGENT_TOOL_DIRS) or name.rstrip("/") + "/" in AGENT_TOOL_DIRS:
+        return True
+    full = os.path.join(path, name.rstrip("/"))
+    return os.path.isdir(full) and os.path.exists(os.path.join(full, ".git"))
+
+
+def untracked_now(path: str) -> list:
+    """The untracked files of a worktree, for comparing after its worker ran; [] when git cannot say."""
     try:
-        loose = _lanes.tracked_dirty(path) + _lanes.untracked(path)
+        return _lanes.untracked(path)[:2000]
+    except _lanes.LaneError:
+        return []
+
+
+def uncommitted_work(path: str, before=()) -> tuple:
+    """`(0, "")` when every change of the worker in the worktree is committed; `(1, why)` when it left
+    changed tracked files, or new files (with lanes only commits are integrated, so a gate judges
+    committed work only); `(126, why)` when git could not tell. Not counted: git-ignored files,
+    agent tools' folders, nested repositories, and files already untracked when the worker started
+    (`before`: an earlier gate's output, someone else's file)."""
+    seen = set(before or ())
+    try:
+        loose = _lanes.tracked_dirty(path) + [n for n in _lanes.untracked(path)
+                                              if n not in seen and not _leftover(path, n)]
     except _lanes.LaneError as exc:
         return 126, "the worktree's state could not be read: %s" % exc
     if not loose:
@@ -2091,7 +2116,8 @@ class _Driver:
                 counts = self.__dict__.setdefault("lane_failures", {})  # this process only: a restart starts over
                 failures = counts[task.id] = counts.get(task.id, 0) + 1
                 task.status, task.started_at, task.launched_at = "pending", 0.0, 0.0
-                task.lane = ""
+                # Whatever it starts next starts fresh: its lane's commits stay kept under their ref.
+                task.lane, task.trunk_attempt, task.lane_base, task.gate_base = "", False, "", ""
                 if failures >= LANE_FAILURES:
                     task.serial = True  # it runs alone on the trunk instead
                     counts.pop(task.id, None)
@@ -2184,10 +2210,23 @@ class _Driver:
         path = self.task_path(task)
         task.launched_at = 0.0
         task.launch_head = head_sha(path) if path and os.path.isdir(path) and not getattr(self, "dry_run", False) else ""
+        lanes_on = getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1 or bool(self.state.lanes)
+        task.untracked_at_launch = (untracked_now(path) if lanes_on and path and os.path.isdir(path)
+                                    and not getattr(self, "dry_run", False) else [])
         if lane and lane_base and task.launch_head and not _lanes.ancestor(path, lane_base, task.launch_head):
-            # Orca did not start the lane at the trunk's HEAD: its merge will be refused, never guessed.
-            self.say("%s: lane %s did not start at the trunk's HEAD %s (it is at %s); its merge will ask you"
-                     % (task.id, lane, lane_base[:12], task.launch_head[:12]))
+            # Orca did not start the lane at the trunk's HEAD: its work would miss its dependencies and
+            # never merge. Stopped at once; the owner decides (retry starts it again, skip fails it).
+            try:
+                self.client.worker_stop(task.dispatch_id)
+            except OrcaError as exc:
+                self.say("could not stop %s: %s" % (task.dispatch_id, exc))
+            self.retire_lane(a.repo, lane, "it did not start at the trunk's HEAD", remove=False)
+            task.lane, task.trunk_attempt, task.lane_base, task.gate_base = "", False, "", ""
+            self._setup_gate(task, "Orca started %s's lane %s at %s, not at the trunk's HEAD %s (is --base-branch "
+                                   "supported?). Its worker was stopped. Retry it, or skip it?"
+                             % (task.id, lane, task.launch_head[:12], lane_base[:12]))
+            self.save()
+            return
         if not task.gate_base:
             task.gate_base = task.launch_head  # the task's own change starts here, whatever its retries
         if not lane:
@@ -2506,6 +2545,7 @@ class _Driver:
         wait_inputs = dict((getattr(task, "admission_wait", None) or {}).get("inputs") or {})
         # With lanes only commits move between worktrees: a lane is merged by its commits, and lanes
         # start from the trunk's HEAD. So the gate judges committed work only.
+        untracked_before = list(getattr(task, "untracked_at_launch", None) or ())
         commits_only = (bool(lane) or getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1
                         or bool(getattr(self.state, "lanes", None)))
 
@@ -2515,7 +2555,7 @@ class _Driver:
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
             if commits_only and not getattr(self, "dry_run", False):
-                code, reason = uncommitted_work(path)
+                code, reason = uncommitted_work(path, untracked_before)
                 if code:
                     return sd.GateVerdict(task_id, code, reason, dispatch_id, checks=["code"] if code == 1 else None)
             revalidated = revalidate_wait(path, wait_inputs)

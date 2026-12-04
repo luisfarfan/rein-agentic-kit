@@ -127,16 +127,22 @@ def land(trunk: str, lane: str, base: str, change: str, task_id: str, journal: d
         trunk_head = head(trunk)
         if ancestor(trunk, lane_head, trunk_head):
             return "merged", "already in the trunk's history", ref
-        if tracked_dirty(trunk):
-            return "blocked", "the trunk %s has uncommitted changes to tracked files" % trunk, ref
         if not base or not ancestor(trunk, base, lane_head) or not ancestor(trunk, base, trunk_head):
             return "blocked", ("the lane's start %s is no longer in both histories (rewritten?)"
                                % (base or "?")[:12]), ref
         if record is not None:
             record({"head": lane_head, "trunk": trunk_head, "ref": ref})
-        both = sorted(changed_names(trunk, base, lane_head) & changed_names(trunk, base, trunk_head))
+        lane_files = changed_names(trunk, base, lane_head)
+        both = sorted(lane_files & changed_names(trunk, base, trunk_head))
         if both:
             return "overlap", "work merged since it started changed the same files: %s" % ", ".join(both[:10]), ref
+        # Uncommitted files in the trunk (a gate's output, a person's edit) stay as they are: the merge
+        # goes on when it does not touch them, and is refused when it would.
+        dirty = set(tracked_dirty(trunk))
+        touched = sorted(dirty & lane_files)
+        if touched:
+            return "blocked", ("the trunk %s has uncommitted changes to files the lane changed: %s"
+                               % (trunk, ", ".join(touched[:10]))), ref
         if trunk_head == base:
             args = ["merge", "--ff-only", lane_head]
         else:
@@ -147,7 +153,7 @@ def land(trunk: str, lane: str, base: str, change: str, task_id: str, journal: d
             unmerged = [n for n in git(trunk, "diff", "--name-only", "--diff-filter=U")[1].splitlines() if n]
             if merge_in_progress(trunk):
                 _must(trunk, "merge", "--abort")
-            if head(trunk) != trunk_head or tracked_dirty(trunk):
+            if head(trunk) != trunk_head or set(tracked_dirty(trunk)) != dirty:
                 return "blocked", ("the merge failed and the trunk could not be verified as before: %s"
                                    % (err or out).strip()[:300]), ref
             if unmerged:

@@ -131,6 +131,10 @@ class TaskState:
     # Its lane work could not be merged (another task changed the same files first): it runs again
     # on the trunk, alone, starting from `lane_ref`, the ref that keeps the lane's commits.
     serial: bool = False
+    # Its last start was in the trunk worktree: a red attempt there leaves its work in the trunk.
+    trunk_attempt: bool = False
+    # The untracked files of its worktree when its worker started: not the worker's (lanes only).
+    untracked_at_launch: list = field(default_factory=list)
     lane_ref: str = ""
     # The merge into the trunk being done (`head`, `trunk`, `ref`), so a driver killed mid-merge can
     # tell whether it happened; `blocked` while the owner decides about a merge that could not be done.
