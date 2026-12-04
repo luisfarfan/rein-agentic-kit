@@ -1678,13 +1678,44 @@ class _Driver:
         plan_file = getattr(self.state, "plan_path", "")
         outside, broken2 = _guard.run_guard(_guard.outside_changes, before.get("outside") or {},
                                             ignore=[plan_file] if plan_file else [], warnings=doubts,
-                                            unresolved=held, accept=agreed, accepted=named)
+                                            unresolved=held, accept=agreed, accepted=named,
+                                            ticked=self.sibling_plans())
         problems += outside + ([broken2] if broken2 else []) + ["unresolved: %s" % h for h in held]
         for doubt in doubts:
             self.say("audit guard warning: %s" % doubt[:300])
         for n in named:
             self.say("audit guard: accepted by the owner, by name: %s %s" % (n["kind"], n["id"]))
         return problems
+
+    def sibling_plans(self) -> dict:
+        """`{plan_path: task ids done}` of the other ship runs under this plan root: a change of their plan
+        that only ticks tasks they have done is theirs, never this run's worker's (guard.outside_changes
+        `ticked`)."""
+        root = getattr(self, "root", "")
+        if not root:
+            return {}
+        folder = os.path.dirname(ss.state_path(root, self.change))
+        mine = os.path.realpath(getattr(self.state, "plan_path", "") or "/nonexistent")
+        plans = {}
+        try:
+            names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+        except OSError:
+            return {}
+        for name in names:
+            if name == os.path.basename(ss.state_path(root, self.change)):
+                continue
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                    data = json.load(fh)
+                plan, tasks = data.get("plan_path"), data.get("tasks")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if not (isinstance(plan, str) and plan) or os.path.realpath(plan) == mine:
+                continue
+            tasks = tasks.values() if isinstance(tasks, dict) else (tasks if isinstance(tasks, list) else [])
+            plans[plan] = sorted(str(t.get("id")) for t in tasks
+                                 if isinstance(t, dict) and t.get("id") and t.get("status") == "done")
+        return plans
 
     def outside_snapshot(self, repo: str) -> dict:
         """The checkouts of this plan's other repos, as the worker for `repo` is launched (guard.py):
@@ -2729,7 +2760,8 @@ class _Driver:
                 named = []
                 outside, broken2 = _guard.run_guard(_guard.outside_changes, outside_before,
                                                     ignore=[plan_file] if plan_file else [], warnings=doubts,
-                                                    unresolved=held, accept=agreed, accepted=named)
+                                                    unresolved=held, accept=agreed, accepted=named,
+                                                    ticked=self.sibling_plans())
                 named_all = named + hook_ok
                 if named_all:  # the owner named these (`rein accept-outside`): verified now, kept in the log
                     entry["guardAccepted"] = "; ".join(

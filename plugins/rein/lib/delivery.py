@@ -17,9 +17,10 @@ import os
 import integration_ready as _ready
 
 STATES = ("implemented", "reviewed", "queued", "verifying", "integrated", "published")
+# `unknown` (the queue has no entry for the change: a handoff that never completed) and any state this
+# vocabulary does not know prove nothing: the run's own floor stands (`repo_delivery`).
 _FROM_STATUS = {"waiting": "queued", "held": "queued", "failed": "queued", "stalled": "queued",
-                "unknown": "queued", "verifying": "verifying", "integrated": "integrated",
-                "published": "published"}
+                "verifying": "verifying", "integrated": "integrated", "published": "published"}
 
 
 def rank(state: str) -> int:
@@ -42,13 +43,14 @@ def label(state: str) -> str:
 
 
 def from_status(payload: dict) -> tuple:
-    """`(delivery state, detail)` from the queue's `status` JSON."""
+    """`(delivery state, detail)` from the queue's `status` JSON; the state is "" when the queue does not
+    say it holds the change."""
     queue_state = str(payload.get("state") or "unknown")
     parts = ["queue: %s" % queue_state]
     for key in ("candidate", "run", "diagnostic"):
         if payload.get(key):
             parts.append("%s %s" % (key, str(payload[key])[:200]))
-    return _FROM_STATUS.get(queue_state, "queued"), "; ".join(parts)
+    return _FROM_STATUS.get(queue_state, ""), "; ".join(parts)
 
 
 def configured_branch(path: str) -> str:
@@ -70,7 +72,9 @@ def repo_delivery(path: str, head: str, base: str, change: str, floor: str) -> t
         branch = status_branch or branch  # the base's own config when it was read, else the checkout's
         if payload is not None:
             state, detail = from_status(payload)
-            return (state if rank(state) >= rank(floor) else floor), detail
+            if state:
+                return (state if rank(state) >= rank(floor) else floor), detail
+            why = detail  # the queue does not hold it: never queued on its word, ancestry may still prove it
     found, proof = _ready.contains(path, head, branch)
     if found:
         return "integrated", "ancestry: %s" % proof
