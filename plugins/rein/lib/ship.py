@@ -326,15 +326,19 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
     return "\n".join(lines)
 
 
-def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "") -> str:
+def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "",
+                       run_evidence: str = "") -> str:
     """The `rein gate` an auditor runs on a worktree: the same slots and env as Rein's own full gate
-    before the audit, so every slot that passed there is a cache hit."""
+    before the audit, so every slot that passed there is a cache hit. `run_evidence` (this ship run's
+    evidence directory) lets a repo whose global cache is off reuse those passes too."""
     argv = ["rein", "gate", path]
     if repo:
         argv += ["--repo", repo]
     if env_root:
         argv += ["--env-root", env_root]
     tier = ["--tier", "task", "--base", task_base] if task_base else ["--tier", "full"]
+    if run_evidence:
+        tier += ["--run-evidence", run_evidence]
     return shlex.join(argv + tier)
 
 
@@ -684,7 +688,7 @@ def _gate_process(argv: list, timeout: float, cancel=None):
 
 def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
                         repo: str = "", env_root: str = "", tier: str = "", base: str = "",
-                        cancel=None, keep_policy: bool = False) -> tuple:
+                        cancel=None, keep_policy: bool = False, run_evidence: str = "") -> tuple:
     """`rein gate <path> --json [--unit-only] --timeout <s>`, with this process's Python and this checkout's bin.
 
     `timeout` is the per-command budget `rein gate` gives each configured command;
@@ -705,6 +709,8 @@ def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
         argv += ["--base", base]
     if keep_policy:
         argv.append("--keep-policy")
+    if run_evidence:
+        argv += ["--run-evidence", run_evidence]
     outer = gate_outer_bound(path, unit_only, timeout, repo, tier) + 60
     try:
         proc = _gate_process(argv, outer, cancel)
@@ -2151,6 +2157,14 @@ class _Driver:
         spath = getattr(self, "spath", "")
         return "" if getattr(self, "dry_run", False) or not spath else _gate_log.ship_log_path(spath)
 
+    def run_evidence_dir(self) -> str:
+        """This run's evidence store (next to its state): a pass of a gate is reused only within the run.
+        "" in a dry run."""
+        spath = getattr(self, "spath", "")
+        if getattr(self, "dry_run", False) or not spath:
+            return ""
+        return (spath[:-len(".json")] if spath.endswith(".json") else spath) + ".evidence"
+
     def repo_gate_job(self, a):
         """A callable `job(cancel=None) -> RepoGateVerdict` for the repo gate before the audit.
 
@@ -2160,6 +2174,7 @@ class _Driver:
         repo, runner, timeout = a.repo, self.gate_runner, self.cfg.gate_timeout_seconds
         root, say = getattr(self, "root", ""), self.say
         log, change = self.gate_log_path(), getattr(self, "change", "")
+        evidence = self.run_evidence_dir()
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
         wait_inputs = dict(((getattr(self.state, "repo_waits", None) or {}).get(repo) or {}).get("inputs") or {})
         options = {"tier": "full"}
@@ -2197,7 +2212,7 @@ class _Driver:
                                           seconds=time.monotonic() - began)
             try:
                 code, out = call_with(runner, path, True, timeout, repo=repo, env_root=root,
-                                      cancel=cancel, **options)
+                                      cancel=cancel, run_evidence=evidence, **options)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             say("%s %s gate exit %s" % (repo, options["tier"], code))
@@ -2250,6 +2265,7 @@ class _Driver:
         allowed = gate_config_allowed(getattr(self, "plan", None) or {}, self.state, task,
                                       (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         log, change = self.gate_log_path(), getattr(self, "change", "")
+        evidence = self.run_evidence_dir()
         outside_before = dict(getattr(task, "outside_before", None) or {})
         plan_file = getattr(self.state, "plan_path", "")
         launch_head = getattr(task, "launch_head", "")
@@ -2269,7 +2285,7 @@ class _Driver:
             tree_before = _gate_cache.tree_state(path) if verification.strip() else ""
             try:
                 code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
-                                      cancel=cancel, **tier)
+                                      cancel=cancel, run_evidence=evidence, **tier)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             gate_code = code  # the gate's own: the Verification and the guard may change `code`
@@ -2344,7 +2360,7 @@ class _Driver:
                         % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                     try:
                         code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
-                                              cancel=cancel)
+                                              cancel=cancel, run_evidence=evidence)
                     except OSError as exc:
                         code, out = 126, "gate could not run: %s" % exc
                     gate_code = code
@@ -2540,7 +2556,8 @@ class _Driver:
         for path in self.changed_by_wt:
             gate_repo = repo_of.get(path, "")
             scoped = getattr(self.state, "integration_bases", {}).get(gate_repo, "")
-            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped)
+            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped,
+                                                       run_evidence=self.run_evidence_dir())
         spec = build_audit_spec(self.plan, self.changed_by_wt, self.ctx["reviewer_profile"],
                                 audit_root, self.change, self.state.previous_blocking, fix_commits,
                                 env_lines, gate_commands, owner_decisions=self.state.owner_decisions)

@@ -22,7 +22,9 @@ Subcommands:
                       gate.env from flow.config.json is applied ([--repo] [--env-root]);
                       gate.prepare runs first when a slot is not cached (failure: 126).
                       A slot that passed on the same tree state, command and env is
-                      reused and printed "cached" (--no-cache runs it anyway). Each
+                      reused and printed "cached" (--no-cache runs it anyway).
+                      --run-evidence <dir>: also reuse a pass stored there within 6 h
+                      (a ship run's own; gate.execution.runEvidence false opts out). Each
                       slot's timeout is 2x its slowest recent pass (2-30 min); without
                       history, --timeout or ship.gateTimeoutSeconds.
                       --tier task --base <ref>: lint, typecheck and only the tests the
@@ -437,7 +439,8 @@ def cmd_gate(argv: list[str]) -> int:
     prepare = _gate_env.prepare_command(resolved, resolved["root"], history_repo or _opt(argv, "repo"))
     report = _gate_run.run_steps(resolved["root"], planned["steps"], budget, env=env,
                                  cache="--no-cache" not in argv, history_repo=history_repo,
-                                 skipped=planned["skipped"], prepare=prepare, resolved=resolved)
+                                 skipped=planned["skipped"], prepare=prepare, resolved=resolved,
+                                 run_evidence=_opt(argv, "run-evidence"))
     report["env"] = sorted(env)  # names only: the values are the repo's business
     report["envDigest"] = _gate_cache.env_digest(env)  # binds the report to them without writing them
     report["tier"] = tier or "default"

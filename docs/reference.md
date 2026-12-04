@@ -184,9 +184,12 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # `envDigest`, a digest binding the report to the gate env without its values.
                  # --require-review also demands a current APPROVED review episode (--change).
                  # rein gate [root] [--only slot,slot] [--timeout <seconds>] [--json] [--no-cache]
+                 #           [--run-evidence <dir>]
                  #           [--repo <name>] [--env-root <plan repo>] [--change <name>]
                  #           [--render <evidence.json>] [--browser-tools <t1,t2>] [--url <dev-server url>]
                  # (--only, --timeout, --json, --change, --render, --browser-tools, --url are not in --help)
+                 # --run-evidence <dir> (ship passes it): a repo whose global cache is off reuses a pass
+                 # kept in <dir> for at most 6 h; --no-cache disables it too (see "Run evidence")
 rein gate-log <change> [--root <plan repo>] | --path <checkout>  [--json]
                  # every gate a ship run (task and repo gates) ran: tier, slots, time, cached, budget,
                  # gate.env names; kept next to its state, archived by `rein done`.
@@ -426,6 +429,17 @@ unknown provenance; queue timeouts, failures and admission errors never are (the
 `pnpm` unless a `versions` command shows it, the modules the runner script imports, and the state
 of external services (databases, APIs). Opt in only when those are fixed or declared. Reuse of
 admitted work by the runner itself (its evidence) is unchanged.
+
+**Run evidence.** In a repo with `gate.execution` and no `cache: true`, `rein ship` still avoids
+re-running a check on a tree it has just passed: the driver's gates and the auditor's `rein gate`
+get `--run-evidence <state>.evidence`, a directory beside the ship state. A pass is stored there and
+reused (`"cached": true, "runEvidence": true`) under the same full key as the cache above (tree
+state, command, env, engine, tool fingerprint, `gate.cacheInputs`; a governed pass needs the
+engine's own `passed` report), only by a `rein gate` given that directory, for at most 6 hours. The
+global cache is neither read nor written for it. It attests no more than the cache does (ignored
+inputs nobody declared, wrapped toolchains, external services), and nothing outlives the run. Passes
+only: a failure, timeout or setup problem is always seen again. `--no-cache` disables it, and so does
+`gate.execution.runEvidence: false`. A repo whose global cache is on keeps using it.
 
 **Where a project's own certification plugs in.** REIN adds no cache or certification protocol of its
 own. A pipeline connects through what already exists: `gate.integrationReady` (below) takes the full
