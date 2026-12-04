@@ -135,6 +135,10 @@ class TaskState:
     # The merge into the trunk being done (`head`, `trunk`, `ref`), so a driver killed mid-merge can
     # tell whether it happened; `blocked` while the owner decides about a merge that could not be done.
     landing: dict = field(default_factory=dict)
+    # The candidate-level commands of this task's Verification (verification_scope.split) its gate
+    # did not run: the repo gate runs them once, or the integration's certification owns them.
+    # Set by each green gate verdict; never a pass of this task.
+    deferred: list = field(default_factory=list)
 
 
 @dataclass
@@ -246,6 +250,9 @@ class ShipState:
     # Every gate the owner resolved: `{gate, kind, task_id, question, answer}`. The auditor reads
     # them as binding, so it never asks the owner again what they already decided.
     owner_decisions: list = field(default_factory=list)
+    # `{repo: [command]}`: candidate-level Verification commands nobody ran in this run because
+    # the repo's gate is scoped by gate.integrationReady: the certification runs them. Not passed.
+    certification_deferred: dict = field(default_factory=dict)
 
 
 def state_path(repo_root: str, change: str) -> str:

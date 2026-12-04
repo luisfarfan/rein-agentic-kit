@@ -49,6 +49,7 @@ import ship_state as ss
 import ship_watch as _watch
 import startup_dialog as _dialog
 import token_report as _tr
+import verification_scope as _vscope
 import verify as _verify
 import worker_leases as _leases
 from orca_client import OrcaClient, OrcaError
@@ -431,6 +432,10 @@ def fix_verification(task, plan: dict, state, path: str, resolved: dict, default
     for e in originals:
         if set(state.tasks[e["id"]].touched or []) & set(named):
             command, _ = task_verification_command(state.tasks[e["id"]].verification or "")
+            # The candidate's own commands never stand in for evidence on the files the findings name:
+            # the repo gate runs them once. (Each command is joined below in a subshell, which would
+            # hide a candidate-level part from the split.)
+            command = _vscope.split(command, resolved)[0] if command else ""
             if command:
                 owners.append(e["id"])
                 if command not in commands:
@@ -601,9 +606,11 @@ def gate_scope(task, path: str, base: str) -> tuple:
     """`(runner options, why)` for a task's gate, chosen from its criterion. An implementation task:
     the task tier (lint, typecheck, the tests its change reaches) from `base`. A `Type: verification`
     task: its own Verification (run by the driver) plus that task tier, with the repo's render
-    demand kept. The full gate (every slot, `testIntegration` included) only when the plan says
-    `Gate: full`, or the Verification is the repo's full verify (`gate.fullVerify`); an unrecognised
-    `Gate:` value runs the full gate too, never a smaller one."""
+    demand kept; the candidate-level part of that Verification (`gate.fullVerify`, `commands.test`,
+    `commands.build`) is deferred to one run per repo (verification_scope), so a Verification that is
+    entirely that gets the task tier too. The full gate (every slot, `testIntegration` included) only
+    when the plan says `Gate: full`; an unrecognised `Gate:` value runs the full gate too, never a
+    smaller one."""
     value = str(getattr(task, "gate", "") or "").strip().lower()
     verification = task.type == "verification"
     full_why = ""
@@ -614,12 +621,15 @@ def gate_scope(task, path: str, base: str) -> tuple:
     elif verification:
         command, why_not = task_verification_command(task.verification or "")
         resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
-        declared = _commands_in(((resolved or {}).get("gate") or {}).get("fullVerify"))
         if not command:
             # Nothing of the criterion's own would run: the task tier alone proves too little.
             full_why = "its Verification will not run (%s): the full gate runs instead" % (why_not or "none")
-        elif " ".join(command.split()) in declared:
-            full_why = "the Verification is the repo's full verify (gate.fullVerify)"
+        else:
+            targeted, deferred = _vscope.split(command, resolved)
+            if deferred and not targeted:
+                return ({"tier": "task", "base": base, "keep_policy": True},
+                        "verification task: its Verification is candidate-level (%s), deferred to one run per "
+                        "repo; the task tier judges the task" % "; ".join(deferred))
     if full_why:
         # A verification task keeps the default, render-aware full gate; any other one the full tier.
         return ({} if verification else {"tier": "full"}), full_why
@@ -685,7 +695,7 @@ def _gate_process(argv: list, timeout: float, cancel=None):
 
 def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
                         repo: str = "", env_root: str = "", tier: str = "", base: str = "",
-                        cancel=None, keep_policy: bool = False) -> tuple:
+                        cancel=None, keep_policy: bool = False, defer_full_test: bool = False) -> tuple:
     """`rein gate <path> --json [--unit-only] --timeout <s>`, with this process's Python and this checkout's bin.
 
     `timeout` is the per-command budget `rein gate` gives each configured command;
@@ -706,6 +716,8 @@ def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
         argv += ["--base", base]
     if keep_policy:
         argv.append("--keep-policy")
+    if defer_full_test:
+        argv.append("--defer-full-test")
     outer = gate_outer_bound(path, unit_only, timeout, repo, tier) + 60
     try:
         proc = _gate_process(argv, outer, cancel)
@@ -892,6 +904,59 @@ def gate_step_reuse(out: str, command: str, env_digest: str, tree_before: str, t
 def _verification_block(command: str, code: int, text: str) -> str:
     return "task verification [%s] exit=%s $ %s\n%s" % (
         "failed" if code == 1 else "could not run", code, command, text)
+
+
+def run_deferred(commands, path: str, timeout: float, env: dict, gate_out: str, tree_before: str, *,
+                 cancel=None, say: Callable = lambda text: None) -> dict:
+    """The candidate-level commands the done tasks deferred, run once each, in order, on the worktree
+    after its full gate passed. A command the gate just ran uncached on this very tree (gate_step_reuse)
+    is not run again. Stops at the first that is not green.
+
+    `{"code", "reason", "checks", "waiting", "ran", "reused"}`: `code` 0 when every command passed (or was
+    reused), 1 red, 126 could not run (`waiting` when the execution queue did not admit it); `ran` is
+    `["exit N $ command"]`, `reused` what stood in for a run."""
+    done = {"code": 0, "reason": "", "checks": None, "waiting": False, "ran": [], "reused": []}
+    resolved = _detect.resolve(path)
+    execution = _execution.settings(resolved)
+    digest, seen = _gate_cache.env_digest(env), set()
+    for command in commands:
+        command = (command or "").strip()
+        key = _vscope.normalize(command)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        reused, why = gate_step_reuse(gate_out, command, digest, tree_before,
+                                      _gate_cache.tree_state(path) if tree_before else "")
+        if reused is not None and reused[0] == 0:
+            done["reused"].append("%s: %s" % (command, why))
+            say("deferred verification not run again: %s" % why)
+            continue
+        governed, report, result = False, {}, {}
+        try:
+            slot = _execution.verification_slot(execution, resolved.get("commands") or {}, command)
+            governed = bool(_execution.mode_for(execution, slot))
+            code, text = call_with(run_task_verification, command, path, timeout, env=env, execution=execution,
+                                   execution_slot=slot, cancel=cancel, execution_report=report, result=result)
+        except ValueError as exc:
+            governed, code, text = True, 126, "could not run: %s" % exc
+        except OSError as exc:
+            code, text = 126, "could not run: %s" % exc
+        say("deferred verification exit %s $ %s" % (code, command))
+        done["ran"].append("exit %s $ %s" % (code, command))
+        if code == 0:
+            continue
+        block = _verification_block(command, code, text)
+        if code == _execution.QUEUE_EXIT or (code == 126 and (governed or (cancel is not None and cancel.is_set()))):
+            done["waiting"] = code == _execution.QUEUE_EXIT
+            done.update(code=126, checks=["blocked"], reason=(
+                _execution.queue_detail([dict(report, slot="verification")]) if done["waiting"]
+                else block[:_FAILURE_CAP]))
+        elif code == 126:
+            done.update(code=126, checks=["blocked"], reason=block[:_FAILURE_CAP])
+        else:
+            done.update(code=1, checks=[verification_kind(result, text)], reason=block[:_FAILURE_CAP])
+        break
+    return done
 
 
 def launch_config(root: str) -> sd.ShipConfig:
@@ -2257,13 +2322,17 @@ class _Driver:
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
         wait_inputs = dict(((getattr(self.state, "repo_waits", None) or {}).get(repo) or {}).get("inputs") or {})
         options = {"tier": "full"}
-        handoff = ""
+        handoff, owned = "", False
+        deferred = [] if recheck else list(getattr(a, "deferred", ()) or ())
         if not recheck:
             base = _ready.base_commit(path, self.base_ref(repo))
             bindings = getattr(self.state, "integration_bases", {})
             command, why = _ready.resolve(path, base)
             if command:
-                options = {"tier": "task", "base": base}
+                # The certification runs the whole suite: this scoped run must not, even when the
+                # affected selection says "full" (rein gate --defer-full-test).
+                options = {"tier": "task", "base": base, "defer_full_test": True}
+                owned = True
                 handoff = "scoped by gate.integrationReady at %s: the full gate is the integration's" % base[:12]
                 bindings[repo] = base
                 self.save()
@@ -2289,6 +2358,10 @@ class _Driver:
                 return sd.RepoGateVerdict(repo, 126 if waiting else code, text, recheck, waiting,
                                           inputs=wait_snapshot(path) if waiting else {},
                                           seconds=time.monotonic() - began)
+            # Candidate-level commands the tasks deferred run here only when this gate is the repo's
+            # whole verification; the tree state around the gate lets one of its steps stand in for one.
+            own_run = bool(deferred) and not owned
+            tree_before = _gate_cache.tree_state(path) if own_run else ""
             try:
                 code, out = call_with(runner, path, True, timeout, repo=repo, env_root=root,
                                       cancel=cancel, **options)
@@ -2298,24 +2371,42 @@ class _Driver:
             summary = _gate_log.summarize(out)
             waiting = code == 126 and _execution.admission_waiting(summary["slots"])
             checks = red_checks(out) if code else None
+            reason = _execution.queue_detail(summary["slots"]) if waiting else (failure_detail(out) if code else "")
+            ran = {}
+            if own_run and code == 0:
+                ran = run_deferred(deferred, path, timeout, env, out, tree_before, cancel=cancel,
+                                   say=lambda text: say("%s %s" % (repo, text)))
+                if ran["code"]:
+                    code, waiting, reason, checks = ran["code"], ran["waiting"], ran["reason"], ran["checks"]
+                elif ran["ran"]:
+                    say("%s full gate green; the deferred verification ran once: %s" % (repo, "; ".join(ran["ran"])))
+            if owned and deferred and code == 0:
+                say("%s deferred to the integration's certification (gate.integrationReady), not run here and "
+                    "not passed: %s" % (repo, "; ".join(deferred)))
             if log:
                 entry = dict(summary, kind="repo", change=change, repo=repo, worktree=path, exit=code)
                 entry.setdefault("tier", options["tier"])
-                if not entry["slots"] and code:
+                if not entry["slots"] and code and not ran.get("code"):
                     entry["error"] = (out or "")[-300:]
                 if revalidated:
                     entry["waitInputs"] = revalidated
                 if handoff:
                     entry["handoff"] = handoff
                 if waiting:
-                    entry["admission"] = _execution.queue_detail(summary["slots"])
+                    entry["admission"] = reason if ran.get("waiting") else _execution.queue_detail(summary["slots"])
                 if checks:
                     entry["checks"] = checks
+                if owned and deferred:
+                    entry["certificationOwns"] = deferred
+                if ran.get("ran"):
+                    entry["deferredRun"] = ran["ran"]
+                if ran.get("reused"):
+                    entry["deferredReused"] = ran["reused"]
                 _gate_log.append(log, entry)
-            reason = _execution.queue_detail(summary["slots"]) if waiting else (failure_detail(out) if code else "")
             return sd.RepoGateVerdict(repo, code, reason, admission_waiting=waiting,
                                       inputs=wait_snapshot(path) if waiting else {},
-                                      checks=checks, seconds=time.monotonic() - began)
+                                      checks=checks, seconds=time.monotonic() - began,
+                                      deferred_to_certification=list(deferred) if owned and code == 0 else [])
         return job
 
     def run_repo_gate(self, a):
@@ -2390,11 +2481,19 @@ class _Driver:
                 return sd.GateVerdict(task_id, 126, "the gate was cancelled", dispatch_id)
             command, why_not = task_verification_command(verification)
             runnable = code != 126 and verification.strip() and task_type not in UNRUN_VERIFICATION_TYPES
-            if runnable and not command:
-                say("%s verification not run (%s): the gate alone decides" % (task_id, why_not))
-            elif runnable:
-                # The task's own check, not only the project's: done needs both.
+            deferred = []
+            if runnable and command:
+                # The candidate's own commands (the full suite, the build) run once per repo, not per task.
                 resolved = _detect.resolve(path)
+                command, deferred = _vscope.split(command, resolved)
+                if deferred:
+                    entry["verificationDeferred"] = deferred
+                    say("%s verification deferred to the candidate: %s (not run here, not passed)"
+                        % (task_id, "; ".join(deferred)))
+            if runnable and not command and not deferred:
+                say("%s verification not run (%s): the gate alone decides" % (task_id, why_not))
+            elif runnable and command:
+                # The task's own check, not only the project's: done needs both.
                 execution = _execution.settings(resolved)
                 governed = execution is not None
                 verification_execution, vresult = {}, {}
@@ -2527,7 +2626,7 @@ class _Driver:
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
                                   checks=checks, defects=(red_defects(out) if gate_code else []) + vdefects,
-                                  seconds=time.monotonic() - began)
+                                  seconds=time.monotonic() - began, deferred=list(deferred))
         return job
 
     def run_gate(self, a):
@@ -3202,6 +3301,10 @@ class _Driver:
             summary += " (%s%s)" % (audit_words(self.state.audit_basis), {
                 "unverified": "; its model was not verified", "substituted": "; Orca launched another one",
             }.get(self.state.audit_identity, ""))
+        owed = {r: c for r, c in (getattr(self.state, "certification_deferred", None) or {}).items() if c}
+        if owed:  # never passed here: the certification of each repo runs them
+            summary += "; " + "; ".join("deferred to %s's certification (not yet passed): %s" % (r, " ; ".join(c))
+                                        for r, c in sorted(owed.items()))
         if skipped:
             summary += "; %d audit-fix task%s skipped by the owner (%s)" % (
                 len(skipped), "" if len(skipped) == 1 else "s", ", ".join(sorted(skipped)))

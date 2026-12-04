@@ -23,6 +23,7 @@ from fnmatch import fnmatch
 
 import failure_triage as triage
 import quota
+import verification_scope as _vscope
 from ship_state import ShipState, TaskState
 
 _DEFAULT_RISKY = ["**/auth/**", "**/payments/**", "**/migrations/**"]
@@ -230,6 +231,9 @@ class GateVerdict:
     # failure_triage.defect_ids of the checks that proved the code red, and of no other.
     defects: list = field(default_factory=list)
     seconds: float | None = None  # how long the job took (run_events.py)
+    # The candidate-level commands of the task's Verification the gate left out
+    # (verification_scope.split): the repo gate runs them once, or the certification does.
+    deferred: list = field(default_factory=list)
 
 
 @dataclass
@@ -257,6 +261,9 @@ class RepoGateVerdict:
     inputs: dict = field(default_factory=dict)
     checks: list | None = None  # as GateVerdict.checks; None for a recheck
     seconds: float | None = None
+    # Candidate-level commands this green gate did NOT run because the integration's certification
+    # (gate.integrationReady) owns them. Recorded in ShipState.certification_deferred: not passed.
+    deferred_to_certification: list = field(default_factory=list)
 
 
 @dataclass
@@ -360,6 +367,9 @@ class RunRepoGate:
     only those failing tests, each alone (the project's testOne), instead of the whole suite."""
     repo: str
     recheck: tuple = ()
+    # The deduplicated candidate-level commands the repo's done tasks deferred: run once after a
+    # green local full gate, or left to the certification when the gate is scoped by the handoff.
+    deferred: tuple = ()
 
 
 @dataclass
@@ -888,6 +898,26 @@ def _start_audit(state: ShipState, actions: list) -> None:
     actions.append(ComputeChanges())
 
 
+def repo_deferred(state: ShipState, repo: str) -> tuple:
+    """The candidate-level Verification commands the done tasks of `repo` deferred, deduplicated
+    (whitespace-normalized) in task order: what the repo's gate runs once, or leaves to the certification."""
+    out, seen = [], set()
+    for task in state.tasks.values():
+        if task.repo != repo or task.status != "done":
+            continue
+        for command in getattr(task, "deferred", None) or ():
+            key = _vscope.normalize(command)
+            if key and key not in seen:
+                seen.add(key)
+                out.append(command)
+    return tuple(out)
+
+
+def _run_repo_gate(state: ShipState, repo: str) -> RunRepoGate:
+    """The repo's whole gate (not a recheck), carrying what its tasks deferred."""
+    return RunRepoGate(repo, deferred=repo_deferred(state, repo))
+
+
 def _verify_repos(state: ShipState, actions: list) -> None:
     """Every task is settled: run each repo's full gate once, then the audit.
 
@@ -903,8 +933,9 @@ def _verify_repos(state: ShipState, actions: list) -> None:
     state.phase = "verifying"
     state.repo_gates = {r: "running" for r in repos}
     state.repo_waits = {}
+    state.certification_deferred = {}  # decided again by each gate that passes
     for repo in repos:
-        actions.append(RunRepoGate(repo))
+        actions.append(_run_repo_gate(state, repo))
 
 
 def _after_repo_gates(state: ShipState, actions: list) -> None:
@@ -986,6 +1017,10 @@ def _on_repo_gate_verdict(state: ShipState, event: RepoGateVerdict, cfg: ShipCon
         state.repo_gates[repo] = "passed"
         state.repo_gate_reds.pop(repo, None)
         state.repo_rechecked = [r for r in state.repo_rechecked if r != repo]
+        if event.deferred_to_certification:
+            state.certification_deferred[repo] = list(event.deferred_to_certification)
+        else:
+            state.certification_deferred.pop(repo, None)
         _after_repo_gates(state, actions)
     elif event.exit_code == 126:
         state.repo_gates[repo] = "setup"
@@ -996,7 +1031,7 @@ def _on_repo_gate_verdict(state: ShipState, event: RepoGateVerdict, cfg: ShipCon
     elif triage.is_infra(event.checks) and repo not in state.repo_rechecked:
         state.repo_rechecked.append(repo)
         actions.append(Say("%s: the environment failed, not the code; running the full gate again" % repo))
-        actions.append(RunRepoGate(repo))
+        actions.append(_run_repo_gate(state, repo))
     elif triage.is_blocked(event.reason, event.checks):
         _inconclusive(state, actions, repo, "the environment failed" if event.checks is None or "infra" in event.checks
                       else "its evidence is incomplete or unclear", event.reason)
@@ -1141,7 +1176,8 @@ def _wait_clock(state: ShipState, now: float, cfg: ShipConfig, actions: list) ->
         elif step == "due":
             state.repo_gates[repo] = "running"
             actions.append(Say("%s: capacity retry %d of the full gate" % (repo, int(wait.get("attempts") or 0) + 1)))
-            actions.append(RunRepoGate(repo, tuple(wait.get("recheck") or ())))
+            recheck = tuple(wait.get("recheck") or ())
+            actions.append(RunRepoGate(repo, recheck) if recheck else _run_repo_gate(state, repo))
 
 
 def _on_wait_cancelled(state: ShipState, event: WaitCancelled, cfg: ShipConfig, actions: list) -> None:
@@ -1470,6 +1506,8 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         task.status, task.started_at = WAITING, 0.0
         return
     task.admission_wait = {}
+    if event.exit_code == 0:  # judged green: what its Verification left to the candidate goes with it
+        task.deferred = list(event.deferred or [])
     if event.exit_code == 0 and event.unresolved:
         # Green, but something outside the worktree may be this worker's and cannot be told from
         # other sessions' activity: never closed on its own, the owner answers.
@@ -1669,7 +1707,8 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             old = state.repo_waits.get(repo) or {}
             state.repo_waits[repo] = {}  # a fresh wait if it meets no capacity again
             state.repo_gates[repo] = "running"
-            actions.append(RunRepoGate(repo, tuple(gate.get("recheck") or old.get("recheck") or ())))
+            recheck = tuple(gate.get("recheck") or old.get("recheck") or ())
+            actions.append(RunRepoGate(repo, recheck) if recheck else _run_repo_gate(state, repo))
     elif kind == "setup" and resolution == "retry" and task is not None \
             and task.status == "gated" and task.dispatch_id:
         # Opened by an earlier Rein for a check that could not run (a start that failed holds no
@@ -1732,7 +1771,7 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
         elif kind in ("repo_gate", "repo_gate_inconclusive") and resolution == "retry":
             state.repo_gates[repo] = "running"
             state.repo_gate_reds.pop(repo, None)
-            actions.append(RunRepoGate(repo))
+            actions.append(_run_repo_gate(state, repo))
         else:
             _gate_fix_task(state, repo, gate.get("reason") or "the full gate of %s was red" % repo)
     elif kind in ("audit_timeout", "audit_failed", "audit_guard") and state.phase != "auditing":

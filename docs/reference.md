@@ -274,7 +274,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
 | `gate.integrationReady` · `gate.integrationBranch` | unset · `develop` | Hand an independently approved change to the project's integration queue (see "Integration handoff") |
 | `gate.execution.cache` · `gate.cacheInputs` | `false` · unset | Opt in to the gate cache in a repo with an admission runner, and declare the ignored inputs and version commands its key hashes (see `gate.execution`) |
-| `gate.fullVerify` | unset | The repo's full verify command(s): a `Type: verification` task whose Verification is one of them gets the full gate (see "Task gate scope") |
+| `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate that is not answered from the cache (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
@@ -777,10 +777,10 @@ A `Type: verification` task also gets its own backticked Verification run by the
 tier keeps the repo's render demand (`rein gate --keep-policy`, which also never passes on "nothing
 to check at task level"). When that Verification will not run (prose, refused, no command) or cannot
 be invoked outside admission, the full gate decides instead, as before. The full gate (every slot, `build` and
-`testIntegration` included) runs only when the task says `Gate: full`, or when its Verification is one
-of the repo's `gate.fullVerify` commands (a string or a list in the repo's `flow.config.json`, e.g.
-`["mise run verify"]`). Any other `Gate:` value runs the full gate too (never less) and `rein
-plan-check` reports it. `Type: manual` Verifications are never run by the driver.
+`testIntegration` included) runs only when the task says `Gate: full`. A Verification that is the repo's
+own full verification does not make a task's gate full: it is deferred (see "Deferred verification").
+Any other `Gate:` value runs the full gate too (never less) and `rein plan-check` reports it.
+`Type: manual` Verifications are never run by the driver.
 
 **Human review.** A task with `Human review: true` and no Verification is decided by you alone: no
 worker runs. With a Verification, its gate runs first and, when green, you `approve` or `reject`. The
@@ -798,6 +798,37 @@ close it) where you answer it. Meanwhile Rein probes with a fresh start after `t
 doubling up to 16x); the first start that is no longer aborted carries on by itself, with no retry
 spent and no second bell. Rein never answers the dialog nor edits the agent's trust settings: the
 owner does. A quick agent gets the same `STALLED` notice from `rein quick watch`.
+
+### Deferred verification
+
+A task's Verification is often the repo's whole verification (`mise run verify`, the full suite, the
+build). Run after every task it repeats the same work N times, again at the repo gate and again in the
+integration's certification. So Ship splits each backticked Verification (`verification_scope.split`):
+
+- **Candidate-level commands** are the repo's `gate.fullVerify` (a string or a list), `commands.test` and
+  `commands.build`, compared whitespace-normalized; a template with `{target}`, `{files}` or `{tests}` is
+  never one. A command is split on top-level ` && ` only when it holds no other shell control outside
+  quotes (`;`, `||`, `|`, `&`, `$(`, backticks, parentheses, redirections, newlines); otherwise it is one unit.
+- **The task gate** runs only the targeted part, if any, then the task tier (lint, typecheck, affected tests),
+  which is the task's own evidence. The candidate-level part is not run: it is logged
+  (`verificationDeferred`), said ("T003 verification deferred to the candidate: ...") and kept on the task
+  (`deferred`) once the task closes green. A `Type: verification` task whose Verification is entirely
+  candidate-level gets the task tier plus that deferral; `Gate: full` in the plan still forces the full tier.
+  A synthetic fix task whose Verification falls back to the repo's full suite is deferred the same way.
+- **The repo gate** (once per repo, after every task is done) is given the deduplicated union of what its done
+  tasks deferred. Without an integration handoff, after the local full gate passes each deferred command runs
+  once, in order, on the repo's worktree (same execution slot and environment as a task Verification); one the
+  full gate just ran uncached on the unchanged tree is not run again. The first red one makes the repo gate red
+  (exit 1, with the command's output), a queue timeout waits like the gate, and a command that cannot run is
+  exit 126. The log has `deferredRun` (`exit N $ command`) and `deferredReused`. With a handoff
+  (`gate.integrationReady`) the repo gate runs the task tier scoped at the base, with `rein gate --tier task
+  --defer-full-test`, which skips the test step when the affected selection is the whole suite; the deferred
+  commands are not run: they are logged (`certificationOwns`) and kept in the state
+  (`certification_deferred`), and the finish summary lists them per repo.
+- **Deferred is not passed.** Nothing prints a deferred command as passed: it is either run once by the repo
+  gate (the log says so), or listed as "deferred to <repo>'s certification (not yet passed)". A recheck of
+  failing tests never touches deferred commands. `rein plan-check` reports a candidate-level Verification as
+  IMPORTANT (never blocking): give each task a targeted check (`testOne` or the affected tests) as its own evidence.
 
 ### The quick lane, end to end
 

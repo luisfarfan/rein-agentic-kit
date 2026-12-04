@@ -29,7 +29,8 @@ import roles  # noqa: E402
 # quick: +30 for relaying the agent's REPORT and `rein quick allow-config`.
 # rein-plan: +15 for the optional `Gate: full` field (a task gate's scope comes from its criterion).
 # rein-plan: +30 for `Paths:`, which lets ship run independent tasks of one repo in lanes.
-BUDGETS = {"rein-plan": 790, "rein-ship": 485, "rein-answer": 220, "rein-quick": 350, "rein-discover": 500}
+# rein-plan: +15 for deferring a Verification's candidate-level commands to one run per repo.
+BUDGETS = {"rein-plan": 805, "rein-ship": 485, "rein-answer": 220, "rein-quick": 350, "rein-discover": 500}
 
 
 def _skill_files() -> list:

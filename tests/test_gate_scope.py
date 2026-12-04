@@ -2,7 +2,8 @@
 
 `Type: verification` used to run the default gate (every slot: build, testIntegration) and never
 its own Verification. Now: its Verification plus the task tier, render demand kept; the full gate
-only on `Gate: full` or when the Verification is the repo's full verify.
+only on `Gate: full`; a candidate-level Verification (the repo's full verify, suite or build) is
+deferred to one run per repo and the task tier judges the task.
 """
 
 from __future__ import annotations
@@ -53,14 +54,31 @@ class Scope(unittest.TestCase):
         self.assertEqual(options, {"tier": "full"})
         self.assertIn("unrecognised", why)
 
-    def test_the_repo_full_verify_runs_the_full_gate(self):
+    def config(self, **cfg):
         with open(os.path.join(self.tmp.name, "flow.config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"gate": {"fullVerify": ["mise run verify"]}}, fh)
+            json.dump(cfg, fh)
+
+    def test_the_repo_full_verify_is_deferred_and_the_task_tier_judges_the_task(self):
+        self.config(gate={"fullVerify": ["mise run verify"]})
         options, why = ship.gate_scope(task("verification", "`mise run  verify`"), self.tmp.name, "abc")
-        self.assertEqual(options, {})
-        self.assertIn("gate.fullVerify", why)
+        self.assertEqual(options, {"tier": "task", "base": "abc", "keep_policy": True})
+        self.assertIn("candidate-level", why)
         options, _ = ship.gate_scope(task("verification", "`mise run test:one x`"), self.tmp.name, "abc")
         self.assertEqual(options["tier"], "task")
+
+    def test_the_suite_and_the_build_are_candidate_level_too(self):
+        self.config(commands={"test": "mise run test", "build": "pnpm build"})
+        for field in ("`mise run test`", "`pnpm build`", "`mise run test && pnpm build`"):
+            with self.subTest(field):
+                options, why = ship.gate_scope(task("verification", field), self.tmp.name, "abc")
+                self.assertEqual(options, {"tier": "task", "base": "abc", "keep_policy": True})
+                self.assertIn("candidate-level", why)
+
+    def test_gate_full_in_the_plan_still_forces_the_full_tier(self):
+        self.config(gate={"fullVerify": ["mise run verify"]})
+        options, why = ship.gate_scope(task("verification", "`mise run verify`", gate="full"), self.tmp.name, "abc")
+        self.assertEqual(options, {})
+        self.assertIn("Gate: full", why)
 
 
 class VerificationThatDoesNotRun(unittest.TestCase):

@@ -82,12 +82,14 @@ def slot_budget(repo: str, label: str, command: str, fallback: float) -> float:
 
 
 def plan(root: str, resolved: dict, tier: str = "", only=None, unit_only: bool = False,
-         base: str = "", changed: list = None) -> dict:
+         base: str = "", changed: list = None, defer_full_test: bool = False) -> dict:
     """`{"steps", "affected", "skipped"}` for one gate run.
 
     tier "task": lint and typecheck, then the tests affected by the change since
     `base` (or `changed`, repo-relative) instead of the `test` slot; no build, no
-    integration suite. Nothing affected: no test step (`skipped` says why).
+    integration suite. Nothing affected: no test step (`skipped` says why). `defer_full_test`: when
+    the affected selection is the whole suite, that step is skipped (the integration's certification
+    runs it), never run here.
     tier "integration": every gate slot except `testIntegration`.
     tiers "release" and legacy "full": every gate slot including `testIntegration`.
     no tier: every gate slot, `testIntegration` unless `unit_only`."""
@@ -115,6 +117,9 @@ def plan(root: str, resolved: dict, tier: str = "", only=None, unit_only: bool =
             info = _affected.compute(root, resolved, changed, base_ref=base)
         if info["mode"] == "run":
             steps.append(("test", info["command"], info["configured"]))
+        elif info["mode"] == "full" and defer_full_test:
+            skipped["test"] = ("deferred to the integration's certification (gate.integrationReady): "
+                               "the affected selection is the full suite")
         elif info["mode"] == "full" and has_test:
             steps.append(("test", commands["test"], commands["test"]))
         elif info["mode"] == "full":

@@ -362,6 +362,49 @@ def unbacked_findings(text: str, root: str, repo_paths: dict = None) -> list[dic
     return out
 
 
+CANDIDATE_CLASS = "candidate-level verification"
+
+
+def candidate_findings(text: str, root: str, repo_paths: dict = None) -> list[dict]:
+    """IMPORTANT (never BLOCKING) for a pending task whose backticked Verification holds a
+    candidate-level command: the repo's own full verification (`gate.fullVerify`, `commands.test`,
+    `commands.build`, verification_scope). Ship runs it once per repo on the integrated candidate, or
+    leaves it to the certification, so the task needs a targeted check of its own.
+
+    Read in the task's repo (`repo_root`, resolved config there); a repo that cannot be found is skipped:
+    its commands are not knowable from another tree."""
+    import detect as _detect  # local: plan_check stays importable without them
+    import verification_scope as _vscope
+
+    root = os.path.abspath(root)
+    out, resolved_by_root = [], {}
+    for task in _plan.parse_tasks_md(text):
+        field = (task.get("verificationRaw") or "").strip()
+        if task.get("checked") or not field.startswith("`") or field.startswith("``"):
+            continue
+        end = field.find("`", 1)
+        command = field[1:end].strip() if end > 0 else ""
+        if not command:
+            continue
+        where = repo_root(root, task.get("repo") or "", repo_paths)
+        if not where:
+            continue
+        if where not in resolved_by_root:
+            resolved_by_root[where] = _detect.resolve(where)
+        _targeted, deferred = _vscope.split(command, resolved_by_root[where])
+        if deferred:
+            out.append({
+                "taskId": task.get("id") or "?",
+                "severity": "IMPORTANT",
+                "classId": CANDIDATE_CLASS,
+                "text": (f"{task.get('id')}: Verification `{command}` is candidate-level (gate.fullVerify / "
+                         f"commands.test / commands.build): Ship runs it once per repo on the integrated "
+                         f"candidate, or leaves it to the certification. Give the task a targeted check "
+                         f"(testOne or the affected tests) as its own evidence."),
+            })
+    return out
+
+
 DECISION_STOP = "stop"
 DECISION_CONTINUE = "continue"
 
