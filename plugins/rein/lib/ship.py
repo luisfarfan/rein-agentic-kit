@@ -205,6 +205,7 @@ def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowe
         lines += ["", "The previous attempt failed this check; fix it:", task.last_failure]
     lines += ["", "Edit only the %s repository." % task.repo,
               "Commit your work on this worktree's branch when your checks pass. Never push.",
+              "Leave nothing uncommitted: new files included, or delete what is not part of the task.",
               "Never push, merge, open a pull request or deploy."]
     lines += GUARDRAILS
     lines.append("Never read or print .env* files or credentials.")
