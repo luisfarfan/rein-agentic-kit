@@ -180,7 +180,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 
 HERE = os.path.dirname(os.path.abspath(os.path.realpath(__file__)))
 PLUGIN_ROOT = os.path.dirname(HERE)
