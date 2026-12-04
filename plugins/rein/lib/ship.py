@@ -2089,6 +2089,14 @@ class _Driver:
             self.retire_lane(a.repo, a.lane, why, remove=action == "recreate")
         return "new-top-level", trunk_head, True
 
+    def lane_worktree_name(self, repo: str, lane: str, base: str) -> str:
+        """The Orca name of a new lane worktree: `<change>-<lane>`, plus its start commit when a retired
+        worktree of that lane is still on disk under the plain name."""
+        name = "%s-%s" % (self.change, lane)
+        if any(r.get("repo") == repo and r.get("lane") == lane for r in getattr(self.state, "retired_lanes", ())):
+            name += "-%s" % (base[:7] or "x")
+        return name
+
     def retire_lane(self, repo: str, lane: str, why: str, remove: bool) -> None:
         """Stop using a lane worktree. `remove`: ask Orca to delete it (never forced: a dirty one stays)."""
         rec = (self.state.lanes.get(repo) or {}).pop(lane, None) or {}
@@ -2175,7 +2183,7 @@ class _Driver:
             res = self.client.worker_start(
                 task.orca_task_id, worktree=worktree, agent=a.agent, model=a.model,
                 repo="id:%s" % repo["id"] if fresh and repo.get("id") else "",
-                name=("%s-%s" % (self.change, lane) if lane else self.change) if fresh else "",
+                name=(self.lane_worktree_name(a.repo, lane, lane_base) if lane else self.change) if fresh else "",
                 setup="run" if fresh else "", base_branch=lane_base if lane and fresh else "",
                 timeout=START_TIMEOUT_SECONDS)
         except OrcaError as exc:
@@ -2235,7 +2243,8 @@ class _Driver:
         lanes_on = getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1 or bool(self.state.lanes)
         # Taken when the worktree is given to the task; a retry continuing there keeps it, so what an
         # earlier attempt left uncommitted is still the task's own.
-        continuing = task.attempts > 0 and getattr(task, "untracked_where", "") == path and not base_moved
+        # Whatever reset its attempts (the owner's retry too): the same worktree and base is the same work.
+        continuing = bool(path) and getattr(task, "untracked_where", "") == path and not base_moved
         if lanes_on and path and os.path.isdir(path) and not getattr(self, "dry_run", False) and not continuing:
             task.untracked_at_launch, task.untracked_where = uncommitted_snapshot(path), path
         if lane and lane_base and task.launch_head and not _lanes.ancestor(path, lane_base, task.launch_head):

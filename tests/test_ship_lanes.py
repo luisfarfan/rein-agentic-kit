@@ -667,6 +667,25 @@ class DriverLanes(GitBase):
         self.assertEqual(t.lane_base, trunk_head)
         self.assertEqual(t.untracked_at_launch, {})  # kept: new.py is still the task's to commit
 
+    def test_an_owners_retry_keeps_the_snapshot_too(self):
+        # Final audit: the owner's retry resets attempts; the same worktree and base is still the same work.
+        t = self.lane_task()
+        drv = self.lane_driver(t)
+        drv.dispatch(sd.Dispatch("T2", "api", "new-lane", "claude", "sonnet", lane="L1"))
+        with open(os.path.join(self.lane, "new.py"), "w") as fh:
+            fh.write("x = 1\n")
+        t.status, t.attempts, t.dispatches = "running", 0, 1
+        drv.dispatch(sd.Dispatch("T2", "api", "id:repo1::" + self.lane, "claude", "sonnet", lane="L1"))
+        self.assertEqual(t.untracked_at_launch, {})
+        self.assertEqual(ship.uncommitted_work(self.lane, t.untracked_at_launch)[0], 1)
+
+    def test_a_lane_recreated_after_its_retirement_gets_its_own_name(self):
+        t = self.lane_task()
+        drv = self.lane_driver(t)
+        self.assertEqual(drv.lane_worktree_name("api", "L1", "abcdef123"), "chg-L1")
+        drv.state.retired_lanes.append({"repo": "api", "lane": "L1", "path": "/x", "why": "y"})
+        self.assertEqual(drv.lane_worktree_name("api", "L1", "abcdef123"), "chg-L1-abcdef1")
+
     def test_a_lost_landing_question_is_retried_on_resume(self):
         t = self.lane_task()
         t.status, t.landing = sd.LANDING, {"blocked": "x", "head": "abc"}
