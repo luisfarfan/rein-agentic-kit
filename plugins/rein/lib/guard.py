@@ -722,6 +722,59 @@ def _fingerprint(path: str, rel: str) -> str:
         raise GuardError("cannot read %s: %s" % (full, exc))
 
 
+_TICK = re.compile(rb"^([ \t]*[-*+][ \t]+)\[[ xX]\]", re.M)
+
+
+def _ticks_fingerprint(data: bytes) -> str:
+    """The digest of a plan with every task checkbox read as open: two versions of a plan that differ
+    only in which `- [ ]` / `- [x]` are ticked (or in CRLF against LF line ends, which git may convert
+    between its copy and the checkout's) have the same one, any other difference does not."""
+    return hashlib.sha1(_TICK.sub(rb"\1[ ]", data.replace(b"\r\n", b"\n"))).hexdigest()
+
+
+_TICKED_TASK = re.compile(rb"^[ \t]*[-*+][ \t]+\[[xX]\][ \t]+(T\d{1,4})\b", re.M | re.I)
+_TICKED_LINE = re.compile(rb"^[ \t]*[-*+][ \t]+\[[xX]\]", re.M)
+
+
+def _ticked_ids(data: bytes):
+    """The task ids ticked in a plan, upper-cased; None when a ticked line names no task id."""
+    ids = [m.group(1).decode("ascii").upper() for m in _TICKED_TASK.finditer(data)]
+    return set(ids) if len(ids) == len(_TICKED_LINE.findall(data)) else None
+
+
+def _read_plan(path: str, rel: str):
+    """The bytes of `rel` in the checkout now; None when it is not a regular file that can be read."""
+    full = os.path.join(path, rel)
+    if os.path.islink(full) or not os.path.isfile(full):
+        return None
+    try:
+        with open(full, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _ticks_of(path: str, rel: str) -> str:
+    """`_ticks_fingerprint` of `rel` in the checkout now; "" when it is not a regular file that can be read."""
+    data = _read_plan(path, rel)
+    return _ticks_fingerprint(data) if data is not None else ""
+
+
+def _ticks_at(path: str, commit: str, rel: str) -> str:
+    """`_ticks_fingerprint` of `rel` as `commit` has it; "" when it has no such regular file."""
+    if not commit:
+        return ""
+    try:
+        listed = subprocess.run(["git", "-C", path, "ls-tree", commit, "--", ":(literal)" + rel],
+                                capture_output=True, timeout=30)
+        if listed.returncode != 0 or not listed.stdout.startswith((b"100644 blob ", b"100755 blob ")):
+            return ""
+        proc = subprocess.run(["git", "-C", path, "show", "%s:%s" % (commit, rel)], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return _ticks_fingerprint(proc.stdout) if proc.returncode == 0 else ""
+
+
 def outside_ignore_globs(resolved) -> list:
     """`gate.outsideIgnore` of a resolved (or raw) flow config: repo-relative globs, `dir/` for a folder.
     Anything malformed ignores nothing."""
@@ -860,8 +913,14 @@ def outside_snapshot(paths, ignore_globs=(), ignore_for=None) -> dict:
                 ignore = list(ignore_for[real])
             else:
                 ignore = list(dict.fromkeys(_repo_outside_ignore(path) + list(ignore_globs or ())))
+            watched = _watched_paths(path, ignore)
             snap[real] = {"head": head.strip(), "refs": _ref_tips(path), "paths": {
-                rel: _fingerprint(path, rel) for rel in _watched_paths(path, ignore)}}
+                rel: _fingerprint(path, rel) for rel in watched}}
+            # A markdown file dirty now may be a plan another Rein run ticks while this worker runs:
+            # its content with the checkboxes read as open lets `outside_changes` tell a tick from an edit.
+            ticks = {rel: _ticks_of(path, rel) for rel in watched if rel.endswith(".md")}
+            if any(ticks.values()):
+                snap[real]["ticks"] = {rel: fp for rel, fp in ticks.items() if fp}
             if ignore:
                 snap[real]["ignore"] = ignore
         except GuardError as exc:
@@ -956,7 +1015,8 @@ def _head_moves(path: str, was: dict, head: str, accept=None, accepted=None) -> 
     return problems, doubts, unresolved
 
 
-def outside_changes(before: dict, ignore=(), warnings=None, unresolved=None, accept=None, accepted=None) -> list:
+def outside_changes(before: dict, ignore=(), warnings=None, unresolved=None, accept=None, accepted=None,
+                    ticked=()) -> list:
     """One problem per checkout of `before` that changed since: every path whose content or
     existence differs from what it was at launch -- edited, created or deleted, untracked ones
     included -- and the commits the worker could have made there (`_head_moves`).
@@ -974,8 +1034,17 @@ def outside_changes(before: dict, ignore=(), warnings=None, unresolved=None, acc
     `{"paths": [absolute path, ...], "commits": [sha (7+ chars), ...]}`. Only a path that differs now
     and a commit that is new now match; each match is left out of the result and appended to `accepted`
     as `{"kind", "id", "checkout", ...}` (a path with its fingerprint) for the log. Anything the owner
-    names that matches nothing stays a thing the caller reports (`unmatched_accepts`)."""
+    names that matches nothing stays a thing the caller reports (`unmatched_accepts`).
+
+    `ticked`: `{absolute path: task ids done}` of the plans other Rein runs tick in these checkouts
+    (another ship under the same plan root). Unlike `ignore`, each is still compared: a change of
+    which task checkboxes are ticked is left out (and told in `warnings`) only when every task ticked
+    in it now is one its own run has done -- a tick is what makes that run take a task as done, so a
+    worker's tick of anything else is a write. Any other edit of it is the worker's like any file.
+    Without the content it had at launch (a snapshot older than this) it is compared as any file."""
     skip = {os.path.realpath(p) for p in ignore or ()}
+    plans = {os.path.realpath(p): {str(t).upper() for t in (done or ())}
+             for p, done in (ticked.items() if isinstance(ticked, dict) else ())}
     problems = []
     if not isinstance(before, dict):
         raise GuardError("the launch snapshot of the other checkouts is unreadable")
@@ -1001,6 +1070,21 @@ def outside_changes(before: dict, ignore=(), warnings=None, unresolved=None, acc
                    if os.path.realpath(os.path.join(path, rel)) not in skip
                    and not _outside_ignored(rel, globs)
                    and old.get(rel, "clean") != now.get(rel, "clean")]
+        if plans:
+            launch_ticks = was.get("ticks") if isinstance(was.get("ticks"), dict) else {}
+            for rel in list(changed):
+                done = plans.get(os.path.realpath(os.path.join(path, rel)))
+                if done is None:
+                    continue
+                then = launch_ticks.get(rel, "") if rel in old else _ticks_at(path, str(was.get("head") or ""), rel)
+                data = _read_plan(path, rel)
+                ids = _ticked_ids(data) if data is not None else None
+                if then and data is not None and _ticks_fingerprint(data) == then and ids is not None \
+                        and ids <= done:
+                    changed.remove(rel)
+                    if warnings is not None:
+                        warnings.append("in %s: %s changed only in which tasks are ticked (another Rein run's plan)"
+                                        % (path, rel))
         what, doubts, held = [], [], []
         agreed = {entry_id(p) for p in (accept or {}).get("paths") or ()}
         if agreed:

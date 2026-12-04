@@ -47,6 +47,12 @@ class Vocabulary(unittest.TestCase):
         self.assertEqual(delivery.from_status({"state": "verifying", "run": "r/1"})[0], "verifying")
         self.assertEqual(delivery.from_status({"state": "integrated"})[0], "integrated")
 
+    def test_a_queue_that_does_not_hold_the_change_says_nothing(self):
+        # Canary: a handoff that failed after the request was recorded read "queued" (unknown -> queued).
+        for payload in ({"state": "unknown", "diagnostic": "this clone has not handed the change off"},
+                        {"state": "parked"}, {}):
+            self.assertEqual(delivery.from_status(payload)[0], "", payload)
+
     def test_decide_says_approved_is_reviewed(self):
         st = ss.ShipState(change="c", plan_path="", phase="auditing")
         st.tasks["T1"] = ss.TaskState(id="T1", repo="a", deps=[], human_review=False, verification="", type="",
@@ -111,6 +117,15 @@ class Repo(unittest.TestCase):
         state, detail = delivery.repo_delivery(str(self.root), self.head, self.base, "c", "queued")
         self.assertEqual(state, "integrated")
         self.assertIn("ancestry", detail)
+
+    def test_an_unknown_handoff_keeps_the_runs_floor(self):
+        self.status({"change": "c", "state": "unknown", "diagnostic": "this clone has not handed the change off"})
+        state, detail = delivery.repo_delivery(str(self.root), self.head, self.base, "c", "reviewed")
+        self.assertEqual(state, "reviewed", "a handoff the queue never took is not queued")
+        self.assertIn("has not handed the change off", detail)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
+        self.assertEqual(delivery.repo_delivery(str(self.root), self.head, self.base, "c", "reviewed")[0],
+                         "integrated")
 
     def test_without_a_handoff_only_ancestry_counts(self):
         self.status({"change": "c", "state": "integrated"})  # never asked: no handoff base

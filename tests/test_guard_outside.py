@@ -53,6 +53,81 @@ class Snapshot(unittest.TestCase):
         self.assertIn("proxima-qa", problems[0])
         self.assertIn("CLAUDE.md", problems[0])
 
+    PLAN = "openspec/changes/other/tasks.md"
+    OPEN = "# Tasks\n\n- [ ] T001 one\n  - Repo: api\n- [ ] T002 two\n"
+
+    def ticked(self, text):
+        return text.replace("- [ ] T001", "- [x] T001")
+
+    def plan_at(self, text):
+        full = os.path.join(self.qa, self.PLAN)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write(text)
+        return full
+
+    def test_another_runs_plan_ticked_is_not_the_workers(self):
+        # Canary: two ships under one plan root; each one's ticks failed the other's tasks.
+        full = self.plan_at(self.OPEN)
+        commit(self.qa, self.PLAN, self.OPEN, "plan")
+        before = guard.outside_snapshot([self.qa])  # clean at launch: compared with HEAD's copy
+        self.plan_at(self.ticked(self.OPEN))
+        warnings = []
+        self.assertEqual(guard.outside_changes(before, warnings=warnings, ticked={full: ["T001"]}), [])
+        self.assertIn("ticked", warnings[0])
+        self.assertEqual(len(guard.outside_changes(before)), 1, "not a sibling plan: any change is a write")
+
+    def test_a_plan_dirty_at_launch_is_compared_by_its_ticks(self):
+        full = self.plan_at(self.OPEN)  # untracked at launch
+        before = guard.outside_snapshot([self.qa])
+        self.plan_at(self.ticked(self.OPEN))
+        self.assertEqual(guard.outside_changes(before, warnings=[], ticked={full: ["T001"]}), [])
+        stale = json.loads(json.dumps(before))
+        for snap in stale.values():
+            snap.pop("ticks", None)  # a snapshot taken before ticks were recorded proves nothing
+        self.assertEqual(len(guard.outside_changes(stale, warnings=[], ticked={full: ["T001"]})), 1)
+
+    def test_an_edit_of_another_runs_plan_is_still_a_write(self):
+        full = self.plan_at(self.OPEN)
+        commit(self.qa, self.PLAN, self.OPEN, "plan")
+        before = guard.outside_snapshot([self.qa])
+        self.plan_at(self.ticked(self.OPEN) + "- [ ] T003 smuggled in\n")
+        problems = guard.outside_changes(before, warnings=[], ticked={full: ["T001"]})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(self.PLAN, problems[0])
+        self.plan_at(self.OPEN.replace("T002 two", "T002 rewritten"))
+        self.assertEqual(len(guard.outside_changes(before, warnings=[], ticked={full: ["T001"]})), 1)
+
+    def test_a_tick_of_a_task_its_run_has_not_done_is_a_write(self):
+        # Audit: a tick makes that run take the task as done on resume, skipping its verification.
+        full = self.plan_at(self.OPEN)
+        commit(self.qa, self.PLAN, self.OPEN, "plan")
+        before = guard.outside_snapshot([self.qa])
+        self.plan_at(self.OPEN.replace("- [ ] T002", "- [X] T002"))
+        self.assertEqual(len(guard.outside_changes(before, warnings=[], ticked={full: ["T001"]})), 1)
+        self.assertEqual(guard.outside_changes(before, warnings=[], ticked={full: ["t001", "T002"]}), [])
+        self.plan_at(self.OPEN.replace("- [ ] T002 two", "- [x] no id"))
+        self.assertEqual(len(guard.outside_changes(before, warnings=[], ticked={full: ["T001", "T002"]})), 1)
+
+    def test_crlf_plans_compare_by_their_ticks(self):
+        crlf = self.OPEN.replace("\n", "\r\n")
+        full = self.plan_at(crlf)
+        commit(self.qa, self.PLAN, crlf, "plan")
+        before = guard.outside_snapshot([self.qa])
+        self.plan_at(self.ticked(crlf))
+        self.assertEqual(guard.outside_changes(before, warnings=[], ticked={full: ["T001"]}), [])
+
+    def test_a_plan_turned_into_a_link_is_a_write(self):
+        full = self.plan_at(self.OPEN)
+        commit(self.qa, self.PLAN, self.OPEN, "plan")
+        before = guard.outside_snapshot([self.qa])
+        target = os.path.join(self.tmp, "elsewhere.md")
+        with open(target, "w") as fh:
+            fh.write(self.ticked(self.OPEN))
+        os.remove(full)
+        os.symlink(target, full)
+        self.assertEqual(len(guard.outside_changes(before, warnings=[], ticked={full: ["T001"]})), 1)
+
     def test_a_commit_in_a_sibling_is_caught(self):
         before = guard.outside_snapshot([self.qa])
         commit(self.qa, "app.py", "x = 5\n", "chore: sneaky")
@@ -123,9 +198,52 @@ class Ship(ShipCase):
         self.assertIn("CLAUDE.md", specs[1])
         self.assertIn("outside", specs[1])
 
+    def two_ships_under_one_root(self, during, done=("T001",)):
+        """This ship runs T001 while another ship under the same plan root has its own plan, which
+        `during` changes while T001's worker runs."""
+        self.write_plan("# Change: demo\n\n- [ ] T001 Add the api endpoint\n  - Repo: proxima-api\n"
+                        "  - Verification: `pnpm test`\n")
+        other = os.path.join(self.root, "plans", "other", "tasks.md")
+        os.makedirs(os.path.dirname(other))
+        with open(other, "w") as fh:
+            fh.write("- [ ] T001 other\n- [ ] T002 other\n")
+        with open(os.path.join(self.root, ".gitignore"), "w") as fh:
+            fh.write(".rein/\n")
+        make_repo(self.root, hook=False)  # the plan root is a checkout the guard watches
+        os.makedirs(os.path.join(self.root, ".rein", "ship"), exist_ok=True)
+        with open(os.path.join(self.root, ".rein", "ship", "other.json"), "w") as fh:
+            json.dump({"change": "other", "plan_path": other, "tasks": {
+                t: {"id": t, "status": "done" if t in done else "pending"} for t in ("T001", "T002")}}, fh)
+        fake = FakeOrca(self.root, repos=("proxima-api",))
+        calls = []
 
-if __name__ == "__main__":
-    unittest.main()
+        def gates(p, unit_only, timeout=None, **kw):
+            if kw.get("tier") == "task":
+                calls.append(p)
+                if len(calls) <= 2:  # the retry puts the plan back as it was at the first launch
+                    with open(other, "w") as fh:
+                        fh.write(during if len(calls) == 1 else "- [ ] T001 other\n- [ ] T002 other\n")
+            return 0, "ok"
+        fake.on_audit = self.approve_audit()
+        self.run_ship(fake, gates)
+        return [t["spec"] for t in fake.tasks.values() if t["title"].startswith("T001")]
+
+    def test_another_ships_ticks_under_the_same_root_are_not_the_workers(self):
+        # Canary (REIN 2.5.1): the API and Admin ships shared Engineering as plan root; each one's
+        # ticks in its own tasks.md failed the other's tasks as writes outside the worktree.
+        specs = self.two_ships_under_one_root("- [x] T001 other\n- [ ] T002 other\n")
+        self.assertEqual(len(specs), 1, self.out)
+        self.assertIn("ticked", self.out)
+
+    def test_a_tick_the_other_ship_has_not_made_is_still_a_write(self):
+        specs = self.two_ships_under_one_root("- [x] T001 other\n- [ ] T002 other\n", done=())
+        self.assertEqual(len(specs), 2, self.out)
+        self.assertIn("plans/other/tasks.md", specs[1])
+
+    def test_another_ships_plan_edited_is_still_a_write(self):
+        specs = self.two_ships_under_one_root("- [x] T001 other\n- [ ] T002 rewritten\n")
+        self.assertEqual(len(specs), 2, self.out)
+        self.assertIn("plans/other/tasks.md", specs[1])
 
 
 class UntrackedAndIgnored(unittest.TestCase):
@@ -426,3 +544,7 @@ class OutsideIgnoreIsExact(unittest.TestCase):
         self.assertEqual(len(guard.outside_changes(before)), 1)
         self.assertEqual(guard.outside_ignore_globs({"gate": ["x"]}), [])
         self.assertEqual(guard.outside_ignore_globs({"gate": {"outsideIgnore": "x"}}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
