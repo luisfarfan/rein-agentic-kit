@@ -84,13 +84,43 @@ class ArgvTests(unittest.TestCase):
             ["ORCA", "orchestration", "run-create", "--objective", "obj", "--json", "--full"],
             ["ORCA", "orchestration", "run-use", "--id", "run_1", "--json", "--full"],
             ["ORCA", "orchestration", "worker-show", "--dispatch", "d1", "--json", "--full"],
-            ["ORCA", "orchestration", "worker-list", "--json", "--full"],
+            # After run-use the client names its Run on every run-scoped verb.
+            ["ORCA", "orchestration", "worker-list", "--run", "run_1", "--json", "--full"],
             ["ORCA", "orchestration", "worker-list", "--run", "run_1", "--json", "--full"],
             ["ORCA", "orchestration", "worker-release", "--dispatch", "d1", "--json", "--full"],
             ["ORCA", "orchestration", "worker-stop", "--dispatch", "d1", "--json", "--full"],
             ["ORCA", "orchestration", "worker-abandon", "--dispatch", "d1", "--json", "--full"],
-            ["ORCA", "orchestration", "gate-list", "--json", "--full"],
+            ["ORCA", "orchestration", "gate-list", "--run", "run_1", "--json", "--full"],
         ])
+
+    def test_a_client_names_its_own_run_whatever_the_terminal_coordinates(self):
+        # Two ship drivers started from one terminal: Orca's implicit Run is the last one created
+        # there, so without --run the first driver's tasks and workers went to the second's Run.
+        fake = _Fake()
+        fake.envelope = {"ok": True, "result": {"run": {"id": "run_A"}}}
+        first = _client(fake)
+        first.run_create("rein ship a")
+        fake.envelope = {"ok": True, "result": {"run": {"id": "run_B"}}}
+        second = _client(fake)
+        second.run_create("rein ship b")
+        fake.calls.clear()
+        first.task_create("spec", "T002", [])
+        first.worker_start("task_2", worktree="new-top-level", agent="claude", model="sonnet")
+        first.check(wait=False)
+        first.reply("m1", "ok")
+        second.worker_list("run_X")  # an explicit Run is kept
+        for call in fake.calls[:4]:
+            self.assertEqual(call[call.index("--run") + 1], "run_A", call)
+        self.assertEqual(fake.calls[4].count("--run"), 1)
+        self.assertIn("run_X", fake.calls[4])
+
+    def test_without_a_run_the_calls_are_unchanged(self):
+        fake = _Fake()
+        c = _client(fake)
+        c.task_create("spec", "T1", [])
+        c.check(wait=False)
+        c.gate_create("task_1", "q?", ["a"])
+        self.assertFalse(any("--run" in call for call in fake.calls))
 
     def test_task_create_gate_create_reply_worktree_set(self):
         fake = _Fake()
