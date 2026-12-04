@@ -130,4 +130,11 @@ def render(entries: list) -> str:
         for extra in ("verification", "guard", "error"):
             if e.get(extra):
                 lines.append("    %s: %s" % (extra, e[extra]))
+        # Deferred is not passed: each line says who runs it (or ran it).
+        for key, label in (("verificationDeferred", "verification deferred to the candidate (not run, not passed)"),
+                           ("certificationOwns", "left to the integration's certification (not run, not passed)"),
+                           ("deferredRun", "deferred verification run once"),
+                           ("deferredReused", "deferred verification not run again")):
+            if isinstance(e.get(key), list) and e[key]:
+                lines.append("    %s: %s" % (label, "; ".join(str(x) for x in e[key])))
     return "\n".join(lines)

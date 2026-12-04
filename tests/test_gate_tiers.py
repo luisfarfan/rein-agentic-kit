@@ -117,6 +117,22 @@ class TestTaskTier(TierCase):
         self.assertEqual(code, 0, payload)
         self.assertIn("FULL", self.runs())
 
+    def test_defer_full_test_leaves_a_full_selection_to_the_certification(self):
+        self.init(self.full_commands())
+        code, payload = self.gate("--tier", "task", "--base", "no-such-ref", "--defer-full-test")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.runs(), ["lint", "typecheck"], "the whole suite did not run")
+        test = payload["report"]["results"]["test"]
+        self.assertEqual(test["outcome"], "skipped")
+        self.assertIn("deferred to the integration's certification", test["error"])
+
+    def test_defer_full_test_still_runs_the_affected_tests(self):
+        self.init(self.full_commands())
+        self.write("src/app/catalog/service.py", "x = 2\n")
+        code, payload = self.gate("--tier", "task", "--base", self.base, "--defer-full-test")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.runs(), ["lint", "typecheck", "one tests/unit/catalog/test_service.py"])
+
     def test_bad_tier_is_usage(self):
         self.init(self.full_commands())
         res = subprocess.run([sys.executable, REIN, "gate", self.root, "--tier", "nope"],

@@ -26,7 +26,9 @@ Subcommands:
                       slot's timeout is 2x its slowest recent pass (2-30 min); without
                       history, --timeout or ship.gateTimeoutSeconds.
                       --tier task --base <ref>: lint, typecheck and only the tests the
-                      change since <ref> reaches (gate.affected); --tier full: every
+                      change since <ref> reaches (gate.affected; --defer-full-test skips
+                      the test step when that selection is the whole suite, left to the
+                      integration's certification); --tier full: every
                       gate slot with testIntegration. Both without the render demand
   rein gate-log <change> [--root <plan repo>] | --path <checkout>  [--json]
                       every gate a ship run (task and repo gates, next to its state) or a
@@ -426,7 +428,8 @@ def cmd_gate(argv: list[str]) -> int:
     # Only the gate slots, cheap first, stopping at the first that does not pass (gate_run).
     # --tier task: lint, typecheck and the tests the change since --base reaches.
     planned = _gate_run.plan(resolved["root"], resolved, tier=tier, only=only,
-                             unit_only="--unit-only" in argv, base=_opt(argv, "base"))
+                             unit_only="--unit-only" in argv, base=_opt(argv, "base"),
+                             defer_full_test="--defer-full-test" in argv)
     # Each slot's budget: 2x its slowest recent pass in this repo (within [2, 30] min), else
     # the timeout above. History needs a repo identity, so only a git checkout keeps one.
     history_repo = (_opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])) \
@@ -664,8 +667,11 @@ def cmd_plan_check(argv: list[str]) -> int:
             # file's git checkout), `plan.repos`, or the plan root's sibling of that name.
             # Last, and only when needed: Orca's registered repos (a plan in an Orca worktree has
             # no sibling checkouts).
-            findings += _plan_check.unbacked_findings(text, _opt(argv, "root") or _plan_root_of(path),
-                                                      repo_paths=_plan_check.lazy(_orca_repo_paths))
+            plan_root = _opt(argv, "root") or _plan_root_of(path)
+            repo_paths = _plan_check.lazy(_orca_repo_paths)
+            findings += _plan_check.unbacked_findings(text, plan_root, repo_paths=repo_paths)
+            # A Verification that is the repo's own full verification: Ship defers it (never BLOCKING).
+            findings += _plan_check.candidate_findings(text, plan_root, repo_paths=repo_paths)
     # Scoped to the tasks this run will actually execute: a BLOCKING finding
     # pinned to a task nobody will touch cannot waste an implementer, and
     # stopping for it is the false stop the scoping exists to prevent. A

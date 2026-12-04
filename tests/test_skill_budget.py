@@ -28,7 +28,8 @@ import roles  # noqa: E402
 # ship: +25 for the temp-root refusal and --allow-temp-root.
 # quick: +30 for relaying the agent's REPORT and `rein quick allow-config`.
 # rein-plan: +15 for the optional `Gate: full` field (a task gate's scope comes from its criterion).
-BUDGETS = {"rein-plan": 760, "rein-ship": 485, "rein-answer": 220, "rein-quick": 350, "rein-discover": 500}
+# rein-plan: +15 for deferring a Verification's candidate-level commands to one run per repo.
+BUDGETS = {"rein-plan": 775, "rein-ship": 485, "rein-answer": 220, "rein-quick": 350, "rein-discover": 500}
 
 
 def _skill_files() -> list:
