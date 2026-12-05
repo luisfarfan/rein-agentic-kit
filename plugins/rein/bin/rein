@@ -1087,8 +1087,6 @@ def cmd_doctor(argv: list[str]) -> int:
             "pluginRoot": PLUGIN_ROOT,
             "project": resolved,
             "plan": {**plan, "state": plan_state},
-            # reaches: committed at HEAD, so a worker's worktree has it; false = only in this checkout
-            "ruleFiles": _project_brief.rule_files(resolved["root"]),
             # Annotated, not raw: the text path below compares each persisted
             # command against the currently resolved one and says "stale" when
             # they differ. Emitting the raw report here made the two surfaces

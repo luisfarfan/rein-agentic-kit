@@ -166,12 +166,9 @@ class TestDoctorFlagsLocalOnlyRules(Project):
         self.assertIn("rule files  : AGENTS.md, CLAUDE.local.md (LOCAL ONLY)", out)
         self.assertIn("WARNING: CLAUDE.local.md are only in this checkout", out)
 
-    def test_doctor_json_carries_the_rule_files_additively(self):
+    def test_doctor_json_keeps_its_pinned_keys(self):
         self.committed_and_local()
-        report = json.loads(self.doctor("--json").stdout)
-        self.assertEqual(report["ruleFiles"], [{"path": "AGENTS.md", "reaches": True},
-                                               {"path": "CLAUDE.local.md", "reaches": False}])
-        self.assertIn("project", report)
+        self.assertNotIn("ruleFiles", json.loads(self.doctor("--json").stdout))
 
     def test_doctor_says_nothing_new_without_rule_files(self):
         self.repo()

@@ -152,9 +152,9 @@ rein migrate-config [root] [--write]
                  # v1 -> v2 flow.config.json: drop models/limits/worktree, add `ship`.
                  # Prints a diff; writes only with --write
 rein doctor [root] # 🩺 start here: stack, resolved commands, and the source of each
-                 # --json: {"version", "pluginRoot", "project", "plan", "ruleFiles", "verifyState", "ledger"}
-                 # ruleFiles: agent rule files (AGENTS.md, CLAUDE.md, .claude/rules/ ...) and whether each is
-                 # committed at HEAD (`reaches`); text mode names the ones that exist only in this checkout
+                 # --json: {"version", "pluginRoot", "project", "plan", "verifyState", "ledger"}
+                 # text mode also lists the agent rule files (AGENTS.md, CLAUDE.md, .claude/rules/ ...) and
+                 # flags the ones that exist only in this checkout (not committed at HEAD)
 rein detect      # resolved stack + commands as JSON (config > task runner > autodetect)
 rein tasks       # the plan, parsed (--change <name> for openspec, --source, --path)
 rein route assessment.json --agent codex  # evidence-backed advice; no dispatch
