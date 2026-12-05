@@ -6,8 +6,7 @@ autodetect change, or a newly-set `subproject` key can all rewrite the
 resolved command out from under an already-persisted report.
 
 Runs the real CLI as a subprocess with HOME pointed at a tmpdir, so the
-real ~/.claude/rein/verify state is never touched (same convention as
-tests/test_baseline_cli.py).
+real ~/.claude/rein/verify state is never touched.
 """
 
 from __future__ import annotations

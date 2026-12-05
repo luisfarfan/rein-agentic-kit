@@ -44,13 +44,11 @@ import plan as _plan
 import plan_check as _plan_check
 import project_brief as _brief
 import quota
-import run_events as _events
 import roles as _roles
 import ship_decide as sd
 import ship_state as ss
 import ship_watch as _watch
 import startup_dialog as _dialog
-import token_report as _tr
 import verification_scope as _vscope
 import verify as _verify
 import worker_leases as _leases
@@ -1315,14 +1313,6 @@ def _crashed(key, exc):
     return sd.GateVerdict(key[1], 126, why, key[2] if len(key) > 2 else "")
 
 
-def rein_version() -> str:
-    try:
-        with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
-            return str(json.load(fh).get("version") or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
 def audit_words(basis: str) -> str:
     """ship_decide.audit_basis in words."""
     which, _, how = (basis or "").partition(":")
@@ -1527,7 +1517,6 @@ class _Driver:
             if self.state.audit_rounds > rounds and self.state.phase == "fixing":
                 self.state.fix_round_base = {r: head_sha(p) for r, p in self.state.worktree_paths.items()}
             self.save()
-            self.observe(before, current)
             for action in actions:
                 follow = self.execute(action)
                 if follow is not None:
@@ -2031,18 +2020,6 @@ class _Driver:
     def note_launch(self, task, agent, model) -> None:
         """Record how far Orca's answer confirms what this launch asked for (the caller saves)."""
         task.identity = "refused" if task.refused else quota.identity(task.requested, agent, model)
-        self.record([_events.launched("implement", task.id, task.requested, "%s/%s" % (agent, model) if agent else "",
-                                      task.identity, task.escalated, task.dispatches)])
-
-    def record(self, events) -> None:
-        if not getattr(self, "dry_run", False):
-            _events.append(self.state.run_id, time.time(), events)
-
-    def observe(self, before, event) -> None:
-        try:
-            self.record(_events.of(before, event, self.state, self.clock()))
-        except Exception as exc:  # an observer never stops the run it watches
-            self.say("could not record the event: %s" % exc)
 
     def stop_refused(self, task) -> None:
         try:
@@ -2444,8 +2421,6 @@ class _Driver:
                                          "holder_task": entry["holder_task"], "opened_at": self.clock(),
                                          # kept for the auditor once the owner answers (owner_decisions)
                                          "question": str(entry.get("question") or "")[:DECISION_QUESTION_CAP]}
-            self.record([dict({"event": "question", "kind": kind},
-                              **({"class": entry.get("qclass") or "unclassified"} if kind == "question" else {}))])
             for extra in ("repo", "reason", "dispatch", "recheck", "qclass"):  # a repo gate's repo, a red one's failure, a stall's worker
                 if entry.get(extra):
                     self.state.gates[gate_id][extra] = entry[extra]
@@ -2597,7 +2572,6 @@ class _Driver:
             self.say("%s: %s" % (repo, handoff))
 
         def job(cancel=None):
-            began = time.monotonic()
             if not path:
                 return sd.RepoGateVerdict(repo, 126, "no worktree is recorded for %s" % repo, recheck)
             revalidated = revalidate_wait(path, wait_inputs)
@@ -2609,8 +2583,7 @@ class _Driver:
                     code, "could not run")))
                 waiting = code == _execution.QUEUE_EXIT
                 return sd.RepoGateVerdict(repo, 126 if waiting else code, text, recheck, waiting,
-                                          inputs=wait_snapshot(path) if waiting else {},
-                                          seconds=time.monotonic() - began)
+                                          inputs=wait_snapshot(path) if waiting else {})
             # Candidate-level commands the tasks deferred run here only when this gate is the repo's
             # whole verification; the tree state around the gate lets one of its steps stand in for one.
             own_run = bool(deferred) and not owned
@@ -2658,7 +2631,7 @@ class _Driver:
                 _gate_log.append(log, entry, root=path)
             return sd.RepoGateVerdict(repo, code, reason, admission_waiting=waiting,
                                       inputs=wait_snapshot(path) if waiting else {},
-                                      checks=checks, seconds=time.monotonic() - began,
+                                      checks=checks,
                                       deferred_to_certification=list(deferred) if owned and code == 0 else [])
         return job
 
@@ -2708,7 +2681,6 @@ class _Driver:
                         or bool(getattr(self.state, "lanes", None)))
 
         def job(cancel=None):
-            began = time.monotonic()
             held, flagged, vchecks, vdefects, policy = [], False, [], [], []
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
@@ -2929,7 +2901,7 @@ class _Driver:
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
                                   checks=checks, defects=(red_defects(out) if gate_code else []) + vdefects,
-                                  seconds=time.monotonic() - began, deferred=list(deferred))
+                                  deferred=list(deferred))
         return job
 
     def run_gate(self, a):
@@ -3112,8 +3084,6 @@ class _Driver:
             self.state.audit_strict, self.state.audit_allowed, self.state.audit_requested)
         refused = excluded or not quota.authorized(self.state.audit_allowed, agent, model, self.state.audit_strict)
         self.state.audit_identity = "refused" if refused else quota.identity(self.state.audit_requested, agent, model)
-        self.record([_events.launched("audit", "", self.state.audit_requested, "%s/%s" % (agent, model) if agent else "",
-                                      self.state.audit_identity, attempt=self.state.audit_rounds + 1)])
         self.state.audit_basis = self.state.audit_start_basis  # this auditor's, not a later choice's
         if self.state.audit_identity == "substituted" and self.state.audit_basis:
             self.state.audit_basis = sd.audit_basis((agent or self.state.audit_requested.split("/")[0], model), self.state.changed_files, self.cfg,
@@ -3371,7 +3341,6 @@ class _Driver:
 
     # -- start, resume, loop, finish
     def setup(self):
-        resumed = bool(self.state.run_id)
         if not self.state.launched_agents and self.state.implementer_agents:
             # A state from before launched agents were recorded: what was asked is all it knows.
             self.state.launched_agents = list(self.state.implementer_agents)
@@ -3380,7 +3349,6 @@ class _Driver:
         else:
             self.state.run_id = oc.run_id_of(self.client.run_create("rein ship %s" % self.change))
             self.save()
-        self.record([_events.started(self.state, resumed, rein_version())])
         pending = [t for t in self.state.tasks.values() if not t.orca_task_id and t.status != "done"]
         while pending:
             ready = [t for t in pending if all(not self.state.tasks.get(d) or self.state.tasks[d].orca_task_id
@@ -3660,7 +3628,6 @@ class _Driver:
         else:
             self.say("stopped before the audit; re-run `rein ship %s` to continue" % self.change)
         self.ring(summary)
-        delta = {}
         try:
             delta = quota.usage_delta(self.state.quota_before, self.limits())
             for provider, windows in delta.items():
@@ -3668,7 +3635,6 @@ class _Driver:
                     "%s %s" % (w, "n/a" if v is None else "%+g%%" % v) for w, v in windows.items())))
         except Exception as exc:  # best effort, never crash a finished run
             self.say("usage report unavailable: %s" % exc)
-        self.token_report(delta)
         pending = []
         if ok:
             bindings = getattr(self.state, "integration_bases", {})
@@ -3689,8 +3655,6 @@ class _Driver:
             states = [r["state"] for r in self.state.delivery_repos.values()]
             self.state.delivery = _delivery.least(states) or self.state.delivery
             self.save()
-        done = sum(t.status == "done" for t in tasks)
-        self.record([_events.finished(done, len(tasks), result, self.state.delivery, delta)])
         if self.state.delivery:
             self.say("delivery: %s%s" % (_delivery.label(self.state.delivery),
                                          "; `rein ship %s --status` refreshes it" % self.change
@@ -3699,24 +3663,6 @@ class _Driver:
             self.say("integration handoff pending for %s; the rest were handed off" % ", ".join(pending))
             return 126
         return 0 if ok else 1
-
-    def token_report(self, delta=None):
-        # Quota use is per provider for the whole run, so every repo's ledger row carries the same figures.
-        used = {p: w for p, w in (delta or {}).items() if any(v is not None for v in w.values())}
-        for repo, path in self.state.worktree_paths.items():
-            try:
-                folder = os.path.join(_tr.PROJECTS, re.sub(r"[^A-Za-z0-9]", "-", path))
-                summary = _tr.summarize(folder) if os.path.isdir(folder) else {}
-                if not summary.get("agents_counted"):
-                    self.say("tokens: no Claude transcripts for %s" % path)
-                    continue
-                summary["wf_id"], summary["change"] = "ship-%s-%s" % (self.state.run_id, repo), self.change
-                if used:
-                    summary["quota"] = used
-                recorded = _tr.append_to_ledger(summary, _tr.LEDGER_PATH)
-                print(_tr.render_text(summary, recorded), flush=True)
-            except Exception as exc:
-                self.say("tokens: report for %s failed: %s" % (path, exc))
 
 
 def stop_wait(root: str, change: str, task: str = "", repo: str = "", now: Callable[[], float] = time.time) -> int:
@@ -3842,8 +3788,6 @@ def delivery_status(root: str, change: str, client=None, driver_alive=None) -> i
         print("  %s: %s -- %s" % (repo, found or "unknown", detail))
     alive = driver_alive if driver_alive is not None else (lambda c: _watch.driver_alive(c, root=root))
     if state.phase == "done" and not alive(change):
-        if overall and overall != state.delivery:
-            _events.append(state.run_id, time.time(), [{"event": "delivery", "state": overall}])
         state.delivery = overall
         for repo, found, detail in lines:
             state.delivery_repos[repo] = {"state": found, "detail": detail[:300]}

@@ -136,7 +136,6 @@ class FinishReportsEveryRepo(unittest.TestCase):
         for name in ("restore_launch_profiles", "release_leases"):
             setattr(drv, name, lambda: None)
         drv.limits = lambda: {}
-        drv.token_report = lambda delta=None: None
         drv.client = mock.Mock()
         calls = []
 

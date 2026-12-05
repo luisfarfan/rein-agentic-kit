@@ -228,7 +228,6 @@ class GateVerdict:
     checks: list | None = None
     # failure_triage.defect_ids of the checks that proved the code red, and of no other.
     defects: list = field(default_factory=list)
-    seconds: float | None = None  # how long the job took (run_events.py)
     # The candidate-level commands of the task's Verification the gate left out
     # (verification_scope.split): the repo gate runs them once, or the certification does.
     deferred: list = field(default_factory=list)
@@ -264,7 +263,6 @@ class RepoGateVerdict:
     admission_waiting: bool = False
     inputs: dict = field(default_factory=dict)
     checks: list | None = None  # as GateVerdict.checks; None for a recheck
-    seconds: float | None = None
     # Candidate-level commands this green gate did NOT run because the integration's certification
     # (gate.integrationReady) owns them. Recorded in ShipState.certification_deferred: not passed.
     deferred_to_certification: list = field(default_factory=list)

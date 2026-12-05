@@ -7,7 +7,7 @@ Subcommands:
                       evidence-backed advice; no dispatch or account query
   rein doctor         environment probe (plugin wiring, CLIs, config, stack);
                       --json returns {"version", "pluginRoot", "project", "plan",
-                      "verifyState", "ledger"}
+                      "verifyState"}
   rein detect         resolved stack + commands as JSON (config > runner > auto)
   rein verify         actually RUN each resolved command and report the truth --
                       "could these be INVOKED", exit 0 when they all could, even
@@ -64,11 +64,6 @@ Subcommands:
                       [root] [--change <name>] [--base <ref>] [--json]. Exit 0 it stands,
                       1 something is missing or stale, 126 it cannot be determined
   rein review         record / check a review episode (approval is state-bound; --base <ref> binds it to the files that changed)
-  rein token-report   real per-model token accounting for the last agent run;
-                      --sessions [--days N] aggregates local Claude transcripts (read-only)
-  rein ledger         summary of recorded runs (per project / per session);
-                      --json returns {"runs": [...]}
-  rein baseline       mark/show/clear the reference run compared against
   rein ship <change>  drive a plan through Orca workers: dispatch, gate, audit.
                       [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run | --detach]
                       [--allow-temp-root]
@@ -158,14 +153,6 @@ Subcommands:
                       task only loses its record. The record is deleted before Orca
                       removes the worktree (only that file, never .rein/). Run it from
                       outside the worktree. Exit 0 closed / 1 blockers / 126 Orca
-  rein benchmark startup [--profile default|lean|both] [--source <dir>] [--model <m>]
-                      [--max-tokens <n>] [--json]
-                      the first-turn context a fresh Claude worker loads under each launch
-                      profile (ship.launchProfile): one `claude -p` reply per profile in a
-                      scratch repo with --source's CLAUDE.md/AGENTS.md (default: here), on
-                      your subscription (default model haiku). --max-tokens (default 30000)
-                      applies to lean, and to default only when it is the profile asked for.
-                      Exit 0 within / 1 over the limit / 2 usage / 126 claude failed
   rein migrate-config [root] [--write]
                       v1 -> v2 flow.config.json: drop models/limits/worktree, add the
                       ship block. Prints a diff; writes only with --write
@@ -229,7 +216,6 @@ class _Lazy:
 
 
 _guard = _Lazy("guard")
-_profile = _Lazy("launch_profile")
 _quick = _Lazy("quick_driver")
 _inbox = _Lazy("quick_inbox")
 _quota = _Lazy("quota")
@@ -239,7 +225,6 @@ _ship = _Lazy("ship")
 _answer = _Lazy("ship_answer")
 _done = _Lazy("ship_done")
 _watch = _Lazy("ship_watch")
-_tr = _Lazy("token_report")
 
 USAGE = __doc__
 
@@ -941,69 +926,6 @@ def cmd_status(argv: list[str]) -> int:
     return result["exit"]
 
 
-def cmd_token_report(argv: list[str]) -> int:
-    return _tr.main(argv)
-
-
-def cmd_ledger(argv: list[str]) -> int:
-    rows = _tr.read_ledger()
-
-    if not rows and "--json" in argv:
-        print(json.dumps({"runs": []}, indent=2))
-        return 0
-    if not rows:
-        print(f"ledger is empty ({_tr.LEDGER_PATH})")
-        print("run `rein token-report` on a run's transcripts to record one")
-        return 0
-
-    as_json = "--json" in argv
-    if as_json:
-        print(json.dumps({"runs": rows}, indent=2, ensure_ascii=False))
-        return 0
-
-    try:
-        baseline = _tr.read_baseline()
-    except _tr.BaselineCorruptError as exc:
-        print(str(exc))
-        return 1
-    print(_tr.render_ledger(rows, _tr.LEDGER_PATH, baseline))
-    return 0
-
-
-def cmd_baseline(argv: list[str]) -> int:
-    if not argv:
-        print("usage: rein baseline <mark|show|clear> [wf_id]")
-        return 2
-    sub, rest = argv[0], argv[1:]
-
-    if sub == "mark":
-        try:
-            record = _tr.mark_baseline(_positional(rest) or None)
-        except (ValueError, OSError) as exc:
-            print(str(exc))
-            return 1
-        project = record.get("project") or "unknown project"
-        print(f"baseline marked: {record['wf_id']} ({project})")
-        return 0
-
-    if sub == "show":
-        try:
-            baseline = _tr.read_baseline()
-        except _tr.BaselineCorruptError as exc:
-            print(str(exc))
-            return 1
-        print(_tr.render_baseline(baseline))
-        return 0
-
-    if sub == "clear":
-        print("baseline cleared" if _tr.clear_baseline() else "no baseline marked")
-        return 0
-
-    print(f"unknown baseline subcommand: {sub}\n")
-    print("usage: rein baseline <mark|show|clear> [wf_id]")
-    return 2
-
-
 def cmd_serve_probe(argv: list[str]) -> int:
     """Start `--command`, poll `--url` until it accepts a TCP connection, tear down.
 
@@ -1084,26 +1006,6 @@ def _annotated_verify_state(verify_state, resolved):
     return out
 
 
-def _ledger_facts() -> tuple:
-    """`(ledger path, its rows, newest workflow run dir or None)` for `rein doctor`, read without
-    loading token_report (a driver module). The same files and rules as
-    token_report.LEDGER_PATH / read_ledger / latest_workflow_dir; tests/test_core_boundary.py
-    pins that they agree."""
-    import glob
-    path = os.path.join(os.path.expanduser("~/.claude/rein"), "runs.jsonl")
-    rows = []
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    rows.append(json.loads(line))
-                except ValueError:
-                    continue
-    dirs = glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", "*", "subagents",
-                                  "workflows", "wf_*"))
-    return path, rows, (max(dirs, key=os.path.getmtime) if dirs else None)
-
-
 def cmd_doctor(argv: list[str]) -> int:
     root = argv[0] if argv and not argv[0].startswith("-") else "."
     resolved = _detect.resolve(root)
@@ -1129,7 +1031,6 @@ def cmd_doctor(argv: list[str]) -> int:
     # verify` ran and persisted a report; nothing here re-derives it.
     verify_state = _verify.read_state(resolved["root"])
     verify_results = (verify_state or {}).get("results", {})
-    ledger_path, runs, latest = _ledger_facts()
 
     if "--json" in argv:
         report = {
@@ -1144,11 +1045,6 @@ def cmd_doctor(argv: list[str]) -> int:
             # command that had changed under it, the exact defect
             # TestChangedCommandIsStale exists to prevent for the text output.
             "verifyState": _annotated_verify_state(verify_state, resolved),
-            "ledger": {
-                "path": ledger_path,
-                "runCount": len(runs),
-                "latestWorkflowRun": latest,
-            },
         }
         print(json.dumps(report, indent=2))
         return 0
@@ -1245,8 +1141,6 @@ def cmd_doctor(argv: list[str]) -> int:
         for item in resolved["unknown"]:
             print(f"    - {item['what']}: {item['consequence']}")
         print()
-    print(f"  ledger : {ledger_path} ({len(runs)} run(s) recorded)")
-    print(f"  latest workflow run : {latest or '(none found)'}")
     return 0
 
 
@@ -1626,62 +1520,6 @@ def cmd_quick(argv: list[str]) -> int:
     )
 
 
-LEAN_STARTUP_LIMIT = 30000  # tokens; the lean profile measured 21.2k, the default 59.0k (claude -p)
-
-
-def cmd_benchmark(argv: list[str]) -> int:
-    """`rein benchmark startup`: measure what a fresh worker loads before its brief."""
-    usage = ("usage: rein benchmark startup [--profile default|lean|both] [--source <dir>] "
-             "[--model <m>] [--max-tokens <n>] [--json]")
-    if not argv or argv[0] != "startup":
-        print(usage)
-        return 2
-    opts = {"--profile": "both", "--source": ".", "--model": "haiku", "--max-tokens": ""}
-    rest, as_json = argv[1:], False
-    while rest:
-        flag = rest.pop(0)
-        if flag == "--json":
-            as_json = True
-        elif flag in opts and rest and not rest[0].startswith("--"):
-            opts[flag] = rest.pop(0)
-        else:
-            print(usage)
-            return 2
-    profiles = list(_profile.PROFILES) if opts["--profile"] == "both" else [opts["--profile"]]
-    if any(p not in _profile.PROFILES for p in profiles):
-        print(usage)
-        return 2
-    try:
-        limit = int(opts["--max-tokens"]) if opts["--max-tokens"] else LEAN_STARTUP_LIMIT
-    except ValueError:
-        print(usage)
-        return 2
-    if not shutil.which("claude"):
-        print("claude is not on PATH")
-        return 126
-    source = os.path.abspath(opts["--source"])
-    results = [_profile.measure(p, source=source, model=opts["--model"]) for p in profiles]
-    for r in results:
-        bounded = r["profile"] == "lean" or opts["--profile"] == r["profile"]
-        r["limit"] = limit if bounded else None
-        r["over"] = bool(bounded and r["tokens"] is not None and r["tokens"] > limit)
-    code = 126 if any(r["error"] for r in results) else (1 if any(r["over"] for r in results) else 0)
-    if as_json:
-        print(json.dumps({"model": opts["--model"], "source": source, "results": results}, indent=2))
-        return code
-    for r in results:
-        if r["error"]:
-            print(f"{r['profile']:8} error: {r['error']}")
-            continue
-        verdict = "" if r["limit"] is None else (" OVER the limit of %d" % r["limit"] if r["over"]
-                                                 else " (limit %d)" % r["limit"])
-        print(f"{r['profile']:8} {r['tokens']:>8,} tokens in the first turn{verdict}")
-    known = {r["profile"]: r["tokens"] for r in results if r["tokens"]}
-    if len(known) == 2:
-        print(f"lean saves {1 - known['lean'] / known['default']:.0%} of the startup context on every turn")
-    return code
-
-
 def cmd_migrate_config(argv: list[str]) -> int:
     """Show (and with --write, apply) the v1 -> v2 rewrite of flow.config.json."""
     usage = "usage: rein migrate-config [root] [--write]"
@@ -1811,9 +1649,6 @@ COMMANDS = {
     "next": cmd_next,
     "review": cmd_review,
     "status": cmd_status,
-    "token-report": cmd_token_report,
-    "ledger": cmd_ledger,
-    "baseline": cmd_baseline,
     "serve-probe": cmd_serve_probe,
     "ship": cmd_ship,
     "answer": cmd_answer,
@@ -1821,12 +1656,11 @@ COMMANDS = {
     "done": cmd_done,
     "quick": cmd_quick,
     "migrate-config": cmd_migrate_config,
-    "benchmark": cmd_benchmark,
 }
 
 
 # argparse prints their own help and exits before anything is read or run.
-_OWN_HELP = ("discover-check", "route", "token-report")
+_OWN_HELP = ("discover-check", "route")
 
 
 def _command_usage(name: str) -> str:

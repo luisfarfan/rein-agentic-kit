@@ -306,7 +306,6 @@ class FinishAndWatch(unittest.TestCase):
         drv.say = drv.ring = drv.said.append
         drv.restore_launch_profiles = drv.release_leases = lambda: None
         drv.limits = lambda: {}
-        drv.token_report = lambda delta=None: None
         drv.client = mock.Mock()
         drv.save = lambda: None
         with mock.patch.object(ship._ready, "enqueue", lambda *a: True):

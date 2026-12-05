@@ -24,7 +24,6 @@ import gate  # noqa: E402
 import orca_client  # noqa: E402
 import ship  # noqa: E402
 import ship_state  # noqa: E402
-import token_report  # noqa: E402
 from orca_client import OrcaClient  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "orca")
@@ -32,7 +31,6 @@ ENV = {"ORCA_TERMINAL_HANDLE": "term_coordinator"}
 # Every driver these tests start records its live workers in a host-wide registry (worker_leases):
 # never the owner's real one, which live ship runs on this machine also use.
 os.environ.setdefault("REIN_STATE_DIR", tempfile.mkdtemp(prefix="rein-test-state-"))
-os.environ.setdefault("REIN_EVENTS_DIR", tempfile.mkdtemp(prefix="rein-test-events-"))
 
 PLAN = """# Change: demo
 
@@ -301,10 +299,7 @@ class ShipCase(unittest.TestCase):
         self.write_plan(PLAN)
         self.state_file = os.path.join(self.root, ".rein", "ship", "demo.json")
         self.wt = os.path.join(self.tmp.name, "wt")
-        self.ledger = os.path.join(self.tmp.name, "runs.jsonl")
-        self._saved = (ship._tr.PROJECTS, ship._tr.LEDGER_PATH, ship.changed_files, ship.run_task_verification)
-        ship._tr.PROJECTS = os.path.join(self.tmp.name, "projects")
-        ship._tr.LEDGER_PATH = self.ledger
+        self._saved = (ship.changed_files, ship.run_task_verification)
         ship.changed_files = lambda path, base: ["src/%s.py" % os.path.basename(path)]
         self.verifications = []  # (command, path) of every task verification the driver ran
 
@@ -331,7 +326,7 @@ class ShipCase(unittest.TestCase):
         self.clock_value = 1000.0
 
     def _restore(self):
-        ship._tr.PROJECTS, ship._tr.LEDGER_PATH, ship.changed_files, ship.run_task_verification = self._saved
+        ship.changed_files, ship.run_task_verification = self._saved
         ship._guard.check = self._real_guard_check
         ship._guard.config_snapshot, ship._guard.config_drift = self._real_config
 
@@ -1688,20 +1683,11 @@ class TestHumanReview(ShipCase):
 
 
 class TestQuotaMeasurement(ShipCase):
-    """I10: the first quota snapshot is persisted; the usage delta reaches the ledger row."""
+    """I10: the first quota snapshot is persisted; the run's summary reports the usage delta."""
 
-    def seed_transcript(self, path):
-        folder = os.path.join(ship._tr.PROJECTS, ship.re.sub(r"[^A-Za-z0-9]", "-", path))
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "agent-a.jsonl"), "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"message": {"model": "claude-sonnet-5", "usage": {
-                "input_tokens": 5, "output_tokens": 1, "cache_read_input_tokens": 10,
-                "cache_creation_input_tokens": 0}}}) + "\n")
-
-    def test_quota_before_is_persisted_once_and_the_ledger_row_carries_the_delta(self):
+    def test_quota_before_is_persisted_once_and_the_run_reports_the_delta(self):
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit()
-        self.seed_transcript(self.wtpath("proxima-api"))
         real = fake._answer
         calls = {"n": 0}
 
@@ -1718,10 +1704,6 @@ class TestQuotaMeasurement(ShipCase):
         self.assertEqual({w: state.quota_before["claude"][w] for w in ('session', 'weekly')},
                          {"session": 1.0, "weekly": 11.0})
         self.assertIn('_quota_epoch', state.quota_before['claude'])
-        rows = token_report.read_ledger(self.ledger)
-        row = next(r for r in rows if r["wf_id"].endswith("proxima-api"))
-        self.assertGreater(row["quota"]["claude"]["weekly"], 0)
-        self.assertEqual(row["quota"]["claude"]["session"], 0.0)
         self.assertIn("usage claude:", self.out)
 
     def test_a_braked_codex_dispatches_to_antigravity(self):

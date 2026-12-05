@@ -5,8 +5,7 @@
 2  the hook check re-runs `pre-commit` too, on what each commit staged, so `--no-verify` does not
    skip it; a hook that cannot be re-run reliably is not green;
 3  the plan root's `gate.protected` applies to every repo of the change;
-4  `rein verify --plan --change <name>` selects the change (an unknown one is an explicit error);
-5  `rein ledger --json` with an empty ledger prints `{"runs": []}`."""
+4  `rein verify --plan --change <name>` selects the change (an unknown one is an explicit error)."""
 
 from __future__ import annotations
 
@@ -458,27 +457,6 @@ class VerifyPlanChange(unittest.TestCase):
                               capture_output=True, text=True, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(list(json.loads(proc.stdout)["results"]), ["T009"])
-
-
-class LedgerJson(unittest.TestCase):
-    def setUp(self):
-        self.home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.home, True)
-
-    def cli(self, *args):
-        env = dict(os.environ, HOME=self.home)
-        return subprocess.run([sys.executable, REIN, "ledger", *args], capture_output=True, text=True,
-                              timeout=60, env=env)
-
-    def test_an_empty_ledger_with_json_is_an_empty_runs_list(self):
-        proc = self.cli("--json")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout), {"runs": []})
-
-    def test_an_empty_ledger_without_json_is_still_text(self):
-        proc = self.cli()
-        self.assertEqual(proc.returncode, 0)
-        self.assertIn("ledger is empty", proc.stdout)
 
 
 # --- 6b -----------------------------------------------------------------------------------------

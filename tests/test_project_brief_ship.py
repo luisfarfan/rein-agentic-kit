@@ -14,7 +14,6 @@ import unittest
 
 from test_ship import PLAN, Drained, FakeOrca, ShipCase, scripted_gate  # sets sys.path
 import project_brief as pb  # noqa: E402
-import run_events  # noqa: E402
 import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
 import ship_state as ss  # noqa: E402
@@ -48,11 +47,6 @@ class BriefCase(ShipCase):
             self.git(path, "init", "-q", "-b", "main")
             self.git(path, "add", "-A")
             self.git(path, "commit", "-q", "--allow-empty", "-m", "init")
-        self.events = os.path.join(self.tmp.name, "events")  # this test's own: the module-wide one is shared
-        saved = os.environ.get("REIN_EVENTS_DIR")
-        os.environ["REIN_EVENTS_DIR"] = self.events
-        self.addCleanup(lambda: os.environ.__setitem__("REIN_EVENTS_DIR", saved) if saved is not None
-                        else os.environ.pop("REIN_EVENTS_DIR", None))
 
     @staticmethod
     def git(path, *args):
@@ -84,17 +78,9 @@ class BriefCase(ShipCase):
         """Another run in the same project. Never `setUp()` again: it would stack its patches of the
         module (ShipCase saves what it replaces), and the second restore would leave them in place."""
         shutil.rmtree(os.path.join(self.root, ".rein"), ignore_errors=True)
-        shutil.rmtree(self.events, ignore_errors=True)
 
     def state(self):
         return ss.load(self.state_file)
-
-    def run_event_lines(self):
-        out = []
-        for name in sorted(os.listdir(self.events)) if os.path.isdir(self.events) else []:
-            with open(os.path.join(self.events, name), encoding="utf-8") as fh:
-                out += [json.loads(line) for line in fh if line.strip()]
-        return out
 
 
 class TestTheSpecCarriesTheBrief(BriefCase):
@@ -180,13 +166,6 @@ class TestOperationalQuestions(BriefCase):
         self.assertIn("answered an operational question from the project brief (test: flow.config.json commands.test)",
                       self.out)
 
-    def test_the_auto_answer_is_recorded_with_its_class_and_fact_but_no_text(self):
-        self.run_with_question("operational: how do I run one test?")
-        found = [e for e in self.run_event_lines() if e.get("event") == "question"]
-        self.assertEqual([(e["kind"], e["class"], e["auto"], e["fact"]) for e in found],
-                         [("question", "operational", True, "testOne")])
-        self.assertNotIn("pnpm", json.dumps(found))
-
     def test_an_operational_question_the_brief_does_not_settle_goes_to_the_owner(self):
         for text in ("operational: the build command?",           # not declared
                      "operational: what is the test command for the admin package?",  # more than the fact
@@ -231,18 +210,11 @@ class TestOperationalQuestions(BriefCase):
 
 
 class TestTheClassIsRecorded(BriefCase):
-    def test_a_classified_question_records_its_class_in_the_event_the_gate_and_the_decision(self):
+    def test_a_classified_question_records_its_class_in_the_gate_and_the_decision(self):
         fake = self.run_with_question("product: REST or GraphQL?")
         self.assertEqual(len(fake.gates), 1)
         gate = list(self.state().gates.values())[0]
         self.assertEqual(gate["qclass"], "product")
-        events = [e for e in self.run_event_lines() if e.get("event") == "question"]
-        self.assertEqual([(e["kind"], e["class"], "auto" in e) for e in events], [("question", "product", False)])
-
-    def test_an_unclassified_question_is_counted_as_such(self):
-        self.run_with_question("REST or GraphQL?")
-        events = [e for e in self.run_event_lines() if e.get("event") == "question"]
-        self.assertEqual([e["class"] for e in events], ["unclassified"])
 
     def test_the_owners_answer_keeps_the_class(self):
         fake = self.fake(autocomplete=False)
@@ -278,16 +250,6 @@ class TestDecide(unittest.TestCase):
         self.assertEqual(plain.pending_gates, [{"task_id": "T001", "question": "hi?", "options": [], "kind": "question",
                                                 "message_id": "m1", "audit": ""}])
         self.assertEqual(plain.tasks["T001"].status, "gated")
-
-    def test_the_auto_answer_is_one_event_with_the_fact(self):
-        old = self.running()
-        event = sd.Question("d1", "m1", "operational: x", "operational", "a", "s", "lint")
-        new, _ = sd.decide(old, event, sd.ShipConfig())
-        self.assertEqual(run_events.of(old, event, new, 5.0),
-                         [{"event": "question", "kind": "question", "class": "operational", "auto": True,
-                           "fact": "lint"}])
-        odd = sd.Question("d1", "m1", "operational: x", "operational", "a", "s", "/etc/passwd")
-        self.assertEqual(run_events.of(old, odd, new, 5.0)[0]["fact"], "other")
 
 
 if __name__ == "__main__":

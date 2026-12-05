@@ -152,7 +152,7 @@ rein migrate-config [root] [--write]
                  # v1 -> v2 flow.config.json: drop models/limits/worktree, add `ship`.
                  # Prints a diff; writes only with --write
 rein doctor [root] # 🩺 start here: stack, resolved commands, and the source of each
-                 # --json: {"version", "pluginRoot", "project", "plan", "verifyState", "ledger"}
+                 # --json: {"version", "pluginRoot", "project", "plan", "verifyState"}
                  # text mode also lists the agent rule files (AGENTS.md, CLAUDE.md, .claude/rules/ ...) and
                  # flags the ones that exist only in this checkout (not committed at HEAD)
 rein detect      # resolved stack + commands as JSON (config > task runner > autodetect), plus what the
@@ -234,16 +234,6 @@ rein status [root] [--change <name>] [--base <ref>] [--json]
                  # runs nothing and writes nothing (see "Evidence status"). Exit 0 it stands, 1 something
                  # is missing or stale (a plan's `Verification [full]:` command no gate attested on this
                  # tree is named and exits 1), 126 it cannot be determined
-rein token-report # what a run really cost, per agent and per model
-rein token-report --sessions [--days N | --since ISO] [--json] [--findings-only] [--save F] [--compare F] [--case ID]
-                 # how REIN and native sessions were used, with findings (see "Usage measurement")
-rein token-report --prune DAYS [--yes]  # count (or delete) REIN's own records older than DAYS
-rein ledger      # history across projects, with deltas vs a marked baseline (--json: {"runs": [...]},
-                 # {"runs": []} when there is none yet; without --json an empty ledger is a text line, exit 0)
-rein baseline    # mark the run everything is compared against (mark|show|clear)
-rein benchmark startup [--profile default|lean|both] [--source <dir>] [--model <m>] [--max-tokens <n>] [--json]
-                 # what a fresh Claude worker loads before its brief, per ship.launchProfile: one `claude -p`
-                 # reply per profile (Haiku, on your subscription). Exit 0 · 1 over --max-tokens (30000, lean) · 126
 ```
 
 `rein serve-probe` (start a dev server, wait for its URL, tear it down) is
@@ -288,7 +278,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.admissionWaitMinutes` | `120` | How long a task or repo gate the execution engine did not admit (queue timeout, exit 75) keeps re-running by itself (30 s doubling to 5 min, same worker attempt, no retry spent, no worker slot held) before an `admission` gate asks you with the diagnostic; `0` = ask at once |
 | `ship.stallMinutes` | `10` | A worker or quick agent with no sign of work (no commit, edit or question) that long after launch asks the owner; `0` = never |
 | `ship.trustProbeSeconds` | `30` | Startup dialogs, below. Must be positive: `0` or a bad value keeps the default |
-| `ship.launchProfile` | `default` | `lean`: before a Claude **implementer** starts in an existing worktree, Rein puts a `.claude/settings.local.json` there that turns your user plugins off and denies the tools a worker never uses (Agent, Artifact, Workflow, Skill …; never ToolSearch). Measured: 59.0k → 21.2k tokens of startup context, re-read on every turn. Only where git ignores the file; the owner's own file is put back before the audit (auditors always run on the default) and when the run stops. The first worker of a repo starts on the default (Orca creates its worktree at launch). Check it with `rein benchmark startup` |
+| `ship.launchProfile` | `default` | `lean`: before a Claude **implementer** starts in an existing worktree, Rein puts a `.claude/settings.local.json` there that turns your user plugins off and denies the tools a worker never uses (Agent, Artifact, Workflow, Skill …; never ToolSearch). Measured: 59.0k → 21.2k tokens of startup context, re-read on every turn. Only where git ignores the file; the owner's own file is put back before the audit (auditors always run on the default) and when the run stops. The first worker of a repo starts on the default (Orca creates its worktree at launch). |
 | `ship.reviewDir` | `""` | Where a `Human review` task's `review-<task>.md` goes, relative to the plan root. Default: `openspec/changes/<change>/`, else `.rein/review/<change>/` |
 | `ship.gateTimeoutSeconds` | `900` | A gate slot's timeout until that slot has passed in the repo; after that, twice its slowest of the last five passes, between 2 and 30 minutes. Raise it for a slow suite |
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
@@ -739,7 +729,7 @@ never pass. Without `gate.outsideIgnore` every change counts.
 - REIN compares each Ship launch with what Orca answers and says which case it was: **reported** (Orca
   named that model), **substituted** (another one) or **unverified** (Orca named none, so only the agent
   was checked). A requested model is never shown as a confirmed one. Even a reported model is what Orca
-  configured: only a transcript shows what the provider served (`rein token-report --sessions`). With
+  configured: only a transcript shows what the provider served. With
   `ship.requireReportedModel: true`, an unverified launch is refused like an unauthorized one, and so
   is a model other than the one asked for when no list applies. It is off by default, because many
   launches report no model. It is fixed when `rein ship` starts, and any value other than `true` or
@@ -1094,80 +1084,6 @@ Plans with no `[full]` line get the output they always got.
 > **A resolved command is an inference until something runs it.** `rein verify` executes each one
 > and reports what happened, distinguishing *"the binary is missing"* (a **setup** problem) from
 > *"the suite ran and failed"* (a **code** problem) — conflating them sends you to the wrong file.
-
-## Usage measurement
-
-```bash
-rein token-report && rein ledger
-```
-
-Reads Claude Code's own JSONL transcripts (including `cache_read`) and breaks a run down per
-agent and **per model**. A run is summarized into `~/.claude/rein/runs.jsonl` by `rein token-report`; `rein ship`
-appends a row per repo it worked in when Claude transcripts for it exist (otherwise it prints that it has
-none and goes on; a Codex-only run leaves no row) and prints the usage delta per provider when it finishes.
-
-### How you use REIN, and what to change
-
-```bash
-rein token-report --sessions --days 7                  # tables, usage, findings, what can't be seen
-rein token-report --sessions --days 7 --findings-only
-rein token-report --sessions --since 2026-12-01 --save ~/rein-baseline.json    # a baseline
-rein token-report --sessions --days 7 --compare ~/rein-baseline.json           # two windows, per day
-rein token-report --sessions --days 7 --case long-context-turns > case.md      # start an experiment
-```
-
-It runs only when you ask, spends no model turns, sends nothing and writes only the `--save` file, which it
-never overwrites. It reads:
-
-| Source | What it gives |
-|---|---|
-| Claude Code transcripts (`$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`; `--projects-dir` for another), including native sessions | tokens and the model observed in each turn, context size, compactions, subagents, API errors, verification commands and repeated reads |
-| Each subagent's `.meta.json`, written by Claude Code | whether its launch **named** a model. Some launches record only a resolved model, so they stay unknown |
-| Ship events (`~/.claude/rein/ship-events/`) | launches and their model identity, checks and what followed, questions, waiting time, audits, plan size and delivery |
-| Gate logs (`~/.claude/rein/verify/log/`) | time, cache, failures and queue per slot. They cover the whole host, including temporary checkouts |
-
-Every section is labelled **observed** or **inferred**, and what's missing is listed as **not
-observable**, never as 0. Execution mode, verification commands and repeated work are inferred.
-Repeated checks are a range, because the text of a shell command only hints at whether it changed files.
-
-- **Verification commands** are recognised by name: common test, lint, typecheck and build tools, and mise
-  tasks whose name starts with `test`, `lint`, `verify`, `ci` or a similar word (`mise run test:unit`,
-  `mise exec -- pytest`). `test:watch`, `lint:fix` or `ci:deploy` don't count, and neither does a task with
-  another name, even if it runs checks. Two different commands are never treated as the same check.
-- **Subagent tokens** go to the model that processed each turn. A launch counts once, under the known
-  model with most turns. `several_models` counts the subagents that used more than one, `unknown` is a
-  turn with no recorded model, and a launch differs from its request only if that model never ran.
-- **Plan size** says whether two tasks could overlap: different repos, and neither depends on the other.
-  That's what the plan allows. How many workers really ran at once isn't recorded.
-
-**Findings** come from fixed thresholds in `usage_report.py`, each with a minimum sample. Each one gives
-its evidence, a recommendation and what to measure next, plus:
-
-- its origin: `workflow`, `rein`, `provider`, `environment` or `unknown`. Nothing here can show that
-  your harness caused something, so no finding blames it;
-- its certainty: `demonstrated` (that event was recorded), `correlation`, `hypothesis` or
-  `insufficient-data`.
-
-They're advice, not rules, and never claim savings, quality or a cause. Tokens processed aren't quota or billing.
-
-**Comparing windows.** `--save` keeps the aggregate, so a baseline outlives the transcripts Claude Code
-deletes. `--compare` refuses a report counted differently or with other definitions (2.3.1 changed them:
-`report_schema` 2, so save a new baseline), warns when windows overlap or differ in
-length, and never calls a change better or worse. `rein baseline` is different: it marks one run in the ledger.
-
-**Improving REIN from it:** see [the laboratory](laboratory.md).
-
-**Privacy and retention.** Ship events are REIN's only new record. They hold numbers, model names, words
-from REIN's own vocabulary and hashed ids, never projects, paths, prompts, output, answers or accounts.
-Only significant changes are recorded, never a poll. `REIN_EVENTS=0` turns them off, and
-`REIN_EVENTS_DIR` moves them. The `--save` file and `--json` hold anonymous totals, so they're also the
-export to share. The ledger and gate logs do name local projects and paths, so don't share those. Nothing
-expires by itself: `--prune DAYS` counts the events and gate logs that old, and `--yes`
-deletes them. It never touches the ledger (`rein baseline` compares with its rows; delete the file yourself
-to clear it), transcripts, gate caches, baselines or saved reports.
-
-**On the word "savings":** this measures *consumption*. A saving needs a baseline. Mark one with
-`rein baseline mark` and every later run in that project gets a signed delta.
 
 ---
 

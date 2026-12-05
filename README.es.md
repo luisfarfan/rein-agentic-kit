@@ -287,17 +287,7 @@ Conviene tener presentes estos límites:
   despachos cuando llegan datos válidos, pero no garantiza que la fuente se
   actualice ni que quede capacidad para terminar toda una tarea.
 
-Para entender cómo trabajas y qué conviene cambiar, ejecuta
-`rein token-report --sessions --days 7`. Lee las transcripciones locales de Claude Code
-(también las sesiones nativas) y los registros propios de REIN. Muestra totales sin contenido
-de conversaciones y da recomendaciones con su evidencia y su grado de certeza. No envía nada.
-Puedes [guardar una línea base y comparar periodos](docs/reference.md#how-you-use-rein-and-what-to-change),
-y convertir un hallazgo en [un experimento](docs/laboratory.md).
-La [última medición](docs/research/2026-11-29-native-first/RESULTS.md) también corrige un
-conteo duplicado. El historial sigue disponible mediante `token-report`, `ledger` y
-`baseline`. El informe de tokens lee transcripciones de Claude Code; no es una
-contabilidad completa de todas las sesiones de Codex. Los estudios históricos
-están enlazados en la documentación de investigación.
+Los estudios históricos están enlazados en la documentación de investigación.
 
 ## Documentación y desarrollo
 

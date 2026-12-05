@@ -27,7 +27,6 @@ plugins/rein/
 ├── lib/orca_client.py            the only module that shells out to `orca`
 ├── lib/quota.py                  reads `orca account list`: implementer choice, brakes, usage delta
 ├── lib/migrate_config.py         v1 -> v2 flow.config.json rewrite
-├── lib/token_report.py           per-model token accounting, ledger, baseline
 ├── lib/serve.py                  dev-server lifecycle for rendered verification
 ├── bin/rein                      the CLI (see docs/reference.md for every subcommand)
 ├── settings.json                 empty by default (see note)

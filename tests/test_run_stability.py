@@ -5,7 +5,6 @@ Deterministic: no agent, no network. tests/test_check_evidence.py covers the sam
 from __future__ import annotations
 
 import ast
-import glob
 import json
 import os
 import sys
@@ -22,10 +21,9 @@ sys.path.insert(0, LIB)
 import failure_triage as triage  # noqa: E402
 import gate_run  # noqa: E402
 import quota  # noqa: E402
-import run_events  # noqa: E402
 import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
-import token_report  # noqa: E402
+import ship_state  # noqa: E402
 import verify  # noqa: E402
 from test_model_policy import OK, config, dispatched, state_of  # noqa: E402
 from test_ship import PLAN, FakeOrca, ShipCase, _flag, gate_report, scripted_gate  # noqa: E402
@@ -451,9 +449,9 @@ class EscalationOfALostStart(unittest.TestCase):
         first, second = (triage.defect_ids("test", ["FAILED t.py::a - assert 1 == %d" % n]) for n in (2, 3))
         state = state_of(agent="codex", model="m", failed_on=["codex", "m"], code_reds=2, failing=first)
         driver = ship._Driver.__new__(ship._Driver)
-        driver.cfg, driver.say, recorded = cfg, lambda text: None, []
+        driver.cfg, driver.say = cfg, lambda text: None
         driver.save = driver.open_pending = lambda: None
-        driver.record, driver.client = recorded.extend, mock.Mock()
+        driver.client = mock.Mock()
         driver.client.worker_show.return_value = {"worker": {"startOptions": {"launch": {"effective": {
             "agent": "codex", "model": "m"}}}}}
         driver.rows = lambda: [{"taskId": "t1", "dispatchId": "d1"}]
@@ -466,7 +464,6 @@ class EscalationOfALostStart(unittest.TestCase):
         driver.state = state
         driver.dispatch(retry)
         driver.client.worker_start.assert_not_called()
-        self.assertEqual([(e["requested"], e["escalated"]) for e in recorded], [("codex/other", False)])
         state.tasks["1"].status = "gating"
         state, _ = sd.decide(state, verdict("again", "code", defects=second), cfg)
         self.assertEqual((state.tasks["1"].failed_on, state.tasks["1"].failed_escalated), (["codex", "m"], False))
@@ -489,7 +486,7 @@ class AuditorCredit(unittest.TestCase):
             setattr(driver.state, key, value)
         driver.cfg = sd.ShipConfig()
         driver.save = driver.open_pending = lambda: None
-        driver.record, driver.client = lambda events: None, mock.Mock()
+        driver.client = mock.Mock()
         driver.client.worker_show.return_value = {"worker": {"startOptions": {"launch": {"effective": launch}}}}
         driver.adopt_audit([{"taskId": "t9", "dispatchId": "d9"}])
         return driver.state
@@ -499,9 +496,7 @@ class AuditorCredit(unittest.TestCase):
             state = self.driver({"agent": "claude", "model": "claude-sonnet-5-5"}, audit_basis=later)
             event = sd.AuditVerdict("APPROVED", 0, [], [])
             new, _ = sd.decide(state, event, sd.ShipConfig())
-            [found] = run_events.of(state, event, new, 1.0)
-            self.assertEqual((found["basis"], new.audit_basis, new.audit_reviewed),
-                             ("normal:preferred", "normal:preferred", True))
+            self.assertEqual((new.audit_basis, new.audit_reviewed), ("normal:preferred", True))
 
     def test_a_substituted_auditor_is_not_the_preferred_one(self):
         state = self.driver({"agent": "codex", "model": "x"}, audit_basis="normal:preferred")
@@ -525,7 +520,7 @@ class Adoption(unittest.TestCase):
         driver.state, driver.say = state_of(**dict(values, **task)), lambda text: None
         driver.cfg = sd.ShipConfig(require_reported_model=strict_now)
         driver.save = driver.open_pending = lambda: None
-        driver.record, driver.client = lambda events: None, mock.Mock()
+        driver.client = mock.Mock()
         driver.client.worker_show.return_value = {"worker": {"startOptions": {"launch": {"effective": launch}}}}
         driver.adopt_started(driver.state.tasks["1"], [{"taskId": "t1", "dispatchId": "d9"}])
         return driver.state.tasks["1"]
@@ -544,13 +539,6 @@ class Adoption(unittest.TestCase):
 
 class Records(ShipCase):
     """The whole driver on a fake Orca, and what it leaves behind."""
-
-    def setUp(self):
-        super().setUp()
-        self.events = os.path.join(self.tmp.name, "events")
-        patch = mock.patch.dict(os.environ, {"REIN_EVENTS_DIR": self.events})
-        patch.start()
-        self.addCleanup(patch.stop)
 
     def run_it(self, gates, launch=None, flow=None, **fake_kw):
         self.write_plan(PLAN.split("- [ ] T002")[0])
@@ -571,16 +559,6 @@ class Records(ShipCase):
         self.code = self.run_ship(fake, gates)
         return fake
 
-    def recorded(self):
-        out = []
-        for path in glob.glob(os.path.join(self.events, "*.jsonl")):
-            with open(path, encoding="utf-8") as fh:
-                out += [json.loads(line) for line in fh]
-        return out
-
-    def of(self, name):
-        return [e for e in self.recorded() if e["event"] == name]
-
     def test_an_infrastructure_failure_costs_no_worker(self):
         answers = [(1, gate_report(1, REFUSED, "build"))]
 
@@ -588,17 +566,15 @@ class Records(ShipCase):
             return answers.pop(0) if answers and tier != "full" else (0, gate_report(0, "ok"))
         fake = self.run_it(gates)
         self.assertEqual(self.code, 0, self.out)
-        self.assertEqual(len([e for e in self.of("launch") if e["role"] == "implement"]), 1)
-        self.assertEqual([(e["outcome"], e["kinds"], e["next"]) for e in self.of("check") if e["scope"] == "task"],
-                         [("blocked", ["infra"], "rerun"), ("green", [], "none")])
+        self.assertEqual(ship_state.load(self.state_file).tasks["T001"].dispatches, 1)
         self.assertEqual(fake.gates, [], "nothing to ask")
 
-    def test_an_unreported_model_is_said_and_recorded_as_unverified(self):
+    def test_an_unreported_model_is_said_and_kept_as_unverified(self):
         self.run_it(scripted_gate(), launch={"agent": "codex"}, flow={"ship": {"models": {
             "implement": ["codex/m"], "audit": ["codex/m"], "auditRisky": ["codex/m"]}}})
         self.assertEqual(self.code, 0, self.out)
-        self.assertEqual({(e["role"], e["identity"], e["reported"]) for e in self.of("launch")},
-                         {("implement", "unverified", "codex/"), ("audit", "unverified", "codex/")})
+        state = ship_state.load(self.state_file)
+        self.assertEqual((state.tasks["T001"].identity, state.audit_identity), ("unverified", "unverified"))
         self.assertIn("model not verified", self.out)
         self.assertNotIn("None", self.out)
         self.assertIn("its model was not verified", self.out)
@@ -609,7 +585,7 @@ class Records(ShipCase):
         self.assertTrue(fake.stopped, self.out)
         self.assertIn("ship.requireReportedModel", " ".join(g["question"] for g in fake.gates))
         self.assertNotEqual(self.code, 0)
-        self.assertEqual({e["identity"] for e in self.of("launch")}, {"refused"})
+        self.assertEqual(ship_state.load(self.state_file).tasks["T001"].identity, "refused")
 
     def test_a_refused_audit_is_credited_to_nobody(self):
         fake = self.run_it(scripted_gate(), launch={"agent": "codex", "model": "x"}, auto_resolve="skip",
@@ -618,103 +594,11 @@ class Records(ShipCase):
         self.assertTrue(fake.stopped, self.out)
         self.assertIn("no reviewer's verdict taken", self.out)
         self.assertNotIn("by the preferred reviewer)", self.out)
-        self.assertEqual(self.of("audit"), [])
-
-    def test_records_explain_the_run_and_name_nothing(self):
-        self.run_it(scripted_gate(1))
-        rows = self.recorded()
-        self.assertEqual([e["event"] for e in rows][0], "start")
-        self.assertEqual({k: rows[0][k] for k in ("tasks", "repos", "edges", "parallel", "resumed")},
-                         {"tasks": 1, "repos": 1, "edges": 0, "parallel": 1, "resumed": False})
-        self.assertEqual([e["verdict"] for e in self.of("audit")], ["APPROVED"])
-        self.assertEqual(self.of("finish")[-1]["audit"], "approved")
-        text = json.dumps(rows)
-        for private in ("demo", "T001", "proxima", self.tmp.name, "gate output", os.path.expanduser("~")):
-            self.assertNotIn(private, text)
-        self.assertEqual({len(e["run"]) for e in rows}, {12})
-        [path] = glob.glob(os.path.join(self.events, "*.jsonl"))
-        self.assertEqual(os.stat(path).st_mode & 0o077, 0, "only the owner reads it")
-
-    def test_the_report_reads_what_the_driver_writes(self):
-        self.run_it(scripted_gate(1))
-        os.makedirs(os.path.join(self.tmp.name, "projects"), exist_ok=True)
-        report = token_report.sessions_report(1, os.path.join(self.tmp.name, "projects"), events_dir=self.events)
-        shipped = report["usage"]["ship"]
-        self.assertEqual((shipped["runs"], shipped["ignored_lines"], shipped["launches"]["implement"],
-                          shipped["launches"]["audit"]), (1, 0, 2, 1))
-        self.assertEqual((shipped["size"]["small"], shipped["audits"]["verdict"]["APPROVED"],
-                          shipped["delivery"]["reviewed"]), (1, 1, 1))
-
-    def test_they_can_be_turned_off_and_never_stop_a_run(self):
-        with mock.patch.dict(os.environ, {"REIN_EVENTS": "0"}):
-            self.run_it(scripted_gate())
-        self.assertEqual((self.code, os.path.exists(self.events)), (0, False), self.out)
-        os.remove(self.state_file)
-        with open(self.events, "w", encoding="utf-8"):
-            pass  # a file where the folder should be
-        with mock.patch.object(run_events, "of", side_effect=RuntimeError("boom")):
-            self.run_it(scripted_gate())
-        self.assertEqual(self.code, 0, self.out)
 
 
 class Hygiene(unittest.TestCase):
-    def test_waiting_records_nothing(self):
-        state = state_of(status="running", dispatch_id="d1", started_at=1.0)
-        new, _ = sd.decide(state, sd.Tick(2.0, OK), sd.ShipConfig())
-        self.assertEqual(run_events.of(state, sd.Tick(2.0, OK), new, 2.0), [])
-
-    def test_a_wait_is_recorded_once(self):
-        state = gating()
-        for expected in (1, 0, 0):
-            event = sd.GateVerdict("1", 126, "queue", "d1", admission_waiting=True)
-            new, _ = sd.decide(state, event, sd.ShipConfig())
-            self.assertEqual(len(run_events.of(state, event, new, 1.0)), expected)
-            state, state.tasks["1"].status = new, "gating"
-
-    def test_a_verdict_counts_when_it_is_taken_and_only_by_known_names(self):
-        state = state_of(status="done")
-        state.phase, state.audit_basis = "auditing", "normal:preferred"
-
-        def step(state, event):
-            new, _ = sd.decide(state, event, sd.ShipConfig())
-            return new, [e for e in run_events.of(state, event, new, 1.0) if e["event"] == "audit"]
-        _, [odd] = step(state, sd.AuditVerdict("SECRETX /Users/x", 1, [], []))
-        self.assertEqual(odd["verdict"], "other")
-        held, none = step(state, sd.AuditVerdict("APPROVED", 0, [], [], ["it wrote outside"]))
-        self.assertEqual((none, held.audit_reviewed), ([], False))
-        held.gates, held.pending_gates = {"g": {"task_id": None, "kind": "audit_guard"}}, []
-        for answer, want in (("accept", ["APPROVED"]), ("reject", [])):
-            new, found = step(held, sd.GateResolved("g", answer))
-            self.assertEqual(([e["verdict"] for e in found], new.audit_reviewed), (want, bool(want)))
-
-    def test_a_private_model_name_never_reaches_a_record(self):
-        for name in ("claude/acme-corp-prod", "codex/123456789012", "claude/claude-sonnet-123456789012",
-                     "claude/sonnet-12-34-56-78-90-12"):
-            self.assertEqual(run_events._public(name).split("/")[1], "other", name)
-        self.assertEqual(run_events._public("claude/claude-sonnet-5-5"), "claude/claude-sonnet-5-5")
-        e = run_events.launched("audit", "", "claude/arn:aws:bedrock:us:123456789012:x", "my-host/secret", "substituted")
-        self.assertEqual((e["requested"], e["reported"]), ("claude/other", "other/other"))
-
-    def test_parallel_counts_tasks_that_could_overlap_in_different_repos(self):
-        def t(tid, repo, *deps, review=False):
-            return sd.TaskState(id=tid, repo=repo, deps=list(deps), human_review=review, verification="", type="")
-        for expected, why, tasks in (
-            (0, "no tasks", []),
-            (1, "one repo runs one task at a time", [t("1", "a"), t("2", "a"), t("3", "a", "1")]),
-            (2, "across levels: 2 and 3 overlap once 1 is done", [t("1", "api"), t("2", "api"), t("3", "admin", "1")]),
-            (3, "independent", [t("1", "a"), t("2", "b"), t("3", "c")]),
-            (2, "fan-out after a first task", [t("1", "a"), t("2", "b", "1"), t("3", "c", "1")]),
-            (1, "a chain across repos", [t("1", "a"), t("2", "b", "1"), t("3", "c", "2")]),
-            (1, "a transitive dependency through a third task", [t("3", "b", "2"), t("2", "a", "1"), t("1", "a")]),
-            (1, "a review with no worker takes no slot", [t("1", "a"), t("2", "b", review=True)]),
-            (1, "but still carries the dependency", [t("1", "a"), t("2", "x", "1", review=True), t("3", "b", "2")]),
-            (1, "a cycle never hangs", [t("1", "a", "2"), t("2", "b", "1")]),
-            (2, "a plan that is refused before it runs; here it must only not fail", [t("1", "a", "gone"), t("2", "b")]),
-        ):
-            self.assertEqual(run_events.parallel(tasks), expected, why)
-
     def test_nothing_here_can_reach_the_network(self):
-        for name in ("run_events", "usage_report", "token_report", "failure_triage"):
+        for name in ("failure_triage",):
             with open(os.path.join(LIB, name + ".py"), encoding="utf-8") as fh:
                 tree = ast.parse(fh.read())
             used = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}

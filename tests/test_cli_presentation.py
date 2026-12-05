@@ -101,7 +101,6 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
 
         plugin_root = os.path.join(REPO_ROOT, "plugins", "rein")
         rein_on_path = shutil.which("rein") or "(not on PATH -- call it via $CLAUDE_PLUGIN_ROOT/bin/rein)"
-        ledger_path = os.path.join(self.home, ".claude", "rein", "runs.jsonl")
         import version as _version  # noqa: E402 -- the single source `bin/rein` imports
         rein_version = _version.VERSION
         # The capabilities section reports what is actually on THIS machine's
@@ -150,8 +149,6 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
             "    - integration branch: the remote names no default branch and no branch is checked out here; "
             "declare gate.integrationBranch\n"
             "\n"
-            f"  ledger : {ledger_path} (0 run(s) recorded)\n"
-            "  latest workflow run : (none found)\n"
         )
         self.assertEqual(
             result.stdout, expected,
@@ -192,7 +189,7 @@ class TestResolvedCommandsTableAligns(DoctorFixture):
 class TestDoctorJsonKeysArePinned(DoctorFixture):
     """AC6: `rein doctor --json` keeps every key unchanged."""
 
-    TOP_LEVEL = {"version", "pluginRoot", "project", "plan", "verifyState", "ledger"}
+    TOP_LEVEL = {"version", "pluginRoot", "project", "plan", "verifyState"}
 
     def test_top_level_keys_are_exactly_the_pinned_set(self):
         self._write_config({"commands": {"test": "./ok.sh"}})

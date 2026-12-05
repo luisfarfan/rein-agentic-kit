@@ -75,7 +75,7 @@ class B1PlanVerificationField(unittest.TestCase):
 class B1RealVerificationInTheDriver(ShipCase):
     def setUp(self):
         super().setUp()
-        ship.run_task_verification = self._saved[3]  # the real runner, not ShipCase's stub
+        ship.run_task_verification = self._saved[1]  # the real runner, not ShipCase's stub
         for repo in ("proxima-api", "proxima-admin"):
             os.makedirs(self.wtpath(repo), exist_ok=True)
 
