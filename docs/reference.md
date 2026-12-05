@@ -103,8 +103,8 @@ rein done <change> [--root <plan repo>] [--native <manifest.json>] [--dry-run] [
                  # Exit: 0 closed · 1 blockers · 2 usage · 126 Orca error or a rejected --push
 rein quick "<sentence>" [--repo <name>] [--base <branch>] [--here [--dirty-ok]] [--agent <id> [--model <m>]] [--linear <id>] [--allow-config <path,...>]
                  # hand a small change to a cheap agent chosen by quota, in a tab you talk to.
-                 # Default: its own worktree off develop (or the remote's default branch, else main,
-                 # when the repo has no develop; --base names one). Prefers origin/<base> after a fetch; if the fetch fails it
+                 # Default: its own worktree off the integration branch (gate.integrationBranch, else the
+                 # remote's default branch; refuses when that is ambiguous; --base names one). Prefers origin/<base> after a fetch; if the fetch fails it
                  # uses the stored origin/<base>, or the local branch when there is none, and says so.
                  # --here uses the checkout you are in, on its current branch (--dirty-ok if it has
                  # uncommitted work). --allow-config: the gate config this task may change.
@@ -152,7 +152,13 @@ rein migrate-config [root] [--write]
                  # Prints a diff; writes only with --write
 rein doctor [root] # 🩺 start here: stack, resolved commands, and the source of each
                  # --json: {"version", "pluginRoot", "project", "plan", "verifyState", "ledger"}
-rein detect      # resolved stack + commands as JSON (config > task runner > autodetect)
+rein detect      # resolved stack + commands as JSON (config > task runner > autodetect), plus what the
+                 # project has around REIN (`boundary`: CI, hooks, queue; `agentFiles`), the
+                 # `integrationBranch` ({name, source: config | remote-default | current | ambiguous}),
+                 # what was `verified` per command slot and an `unknown` list ({what, consequence}),
+                 # e.g. nested manifests the test command does not reach. Read-only: nothing is run.
+                 # `capabilityScope` separates tools on this machine from what this repo has. No `graphify`,
+                 # `serena` or `codegraph` probes.
 rein tasks       # the plan, parsed (--change <name> for openspec, --source, --path)
 rein route assessment.json --agent codex  # evidence-backed advice; no dispatch
 rein discover-check report.json --root .  # check cited evidence; read-only
@@ -276,7 +282,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.requireReportedModel` | `false` | Refuse a launch whose model Orca does not report, or is not an authorized one (see "Model policy") |
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
-| `gate.integrationReady` · `gate.integrationBranch` | unset · `develop` | Hand an independently approved change to the project's integration queue (see "Integration handoff") |
+| `gate.integrationReady` · `gate.integrationBranch` | unset · the remote's default branch (else the current branch) | Hand an independently approved change to the project's integration queue (see "Integration handoff"). Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
 | `gate.execution.cache` · `gate.cacheInputs` | `false` · unset | Opt in to the gate cache in a repo with an admission runner, and declare the ignored inputs and version commands its key hashes (see `gate.execution`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
@@ -286,7 +292,6 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.regenerable` | `[]` | Gitignored files a worktree's setup regenerates (repo-relative globs, trailing `/` for a folder): `rein done` / `rein quick close` do not count them as lost and need no `--yes` for them |
 | `gate.protected` | `[]` | Globs a task may not change unless its own text names them. `flow.config.json` and the config of every task runner a gate command uses are always protected (see "Guardrails"). A plan root's globs apply to every repo of the change |
 | `gate.outsideIgnore` · `gate.outsideWatch` | `[]` · `[]` | Writes outside the worktree (below) |
-| `retrieval.codegraph` | — | Present in the example file; no code reads it today (see the limitations) |
 
 **What the plan root passes on.** In a ship run the `ship` block is read from the plan root. Of the `gate`
 block, a repo being judged also takes from the plan root: `gate.env` (the repo's own value wins),
@@ -451,7 +456,7 @@ decide whether the earlier evidence still holds.
 
 **Integration handoff.** `gate.integrationReady` is a command prefix the project owns, e.g.
 `["sh", "scripts/integration-queue-hook.sh"]`. Rein uses it only as it is at the change's exact base,
-when that base is already on `origin/<gate.integrationBranch>` (default `develop`) and the config and
+when that base is already on `origin/<gate.integrationBranch>` (default: the remote's default branch) and the config and
 every script it names are unchanged since: `<prefix> eligible <base>` (exit 0) lets the repo's full
 gate before the audit run the task tier from that base, the integration verifying the combined
 candidate; after an approved audit (ship) or `rein quick done`, `<prefix> enqueue <change> <review root>`
@@ -850,8 +855,8 @@ integration's certification. So Ship splits each backticked Verification (`verif
 `rein quick "<sentence>"` (`/rein-quick`) is the no-plan path for one small change in one repo.
 
 1. **Start.** Picks the implementer by quota (as ship does; `--agent` overrides), resolves the repo
-   (`--repo`, else the one you are in), creates a worktree from `origin/<base>` (`develop`; the remote's
-   default branch, else `main`, if the repo has no `develop`; `--base` names it). It tries to fetch first;
+   (`--repo`, else the one you are in), creates a worktree from `origin/<base>` (`gate.integrationBranch`, else the remote's
+   default branch; ambiguous, it refuses; `--base` names it). It tries to fetch first;
    if the fetch fails it uses the stored `origin/<base>` as it was, or the local branch when there is no
    remote one, and says so — or, with `--here`,
    uses your checkout on its current branch, even a local-only one (`--dirty-ok` if it has uncommitted
@@ -989,9 +994,7 @@ to clear it), transcripts, gate caches, baselines or saved reports.
   paths, files outside any repo and writes that were reverted before the end of the task are
   invisible, and a commit swept in by another identity is only flagged as unresolved. Declare the
   siblings a task really writes into (`gate.outsideWatch`); the rest is the owner's judgement.
-- **Config keys that do nothing yet.** `retrieval.codegraph` is in the example file but no code reads
-  it, and `tracker.kind` is only displayed by `rein doctor` (no Beads sync). The skills probe
-  `codegraph` on their own.
+- **Config keys that do nothing yet.** `tracker.kind` is only displayed by `rein doctor` (no Beads sync).
 - **Help is incomplete.** `rein --help` omits flags the parsers accept (`gate --only/--timeout/--json/--render/
   --browser-tools/--url/--change`, `verify --plan`) and the `serve-probe` command; the CLI block above has them.
   `rein <cmd> --help` prints the usage line for most commands and runs the command for a few (`gate`, `next`).
