@@ -19,6 +19,7 @@ REPO = os.path.dirname(HERE)
 LIB = os.path.join(REPO, "plugins", "rein", "lib")
 REIN = os.path.join(REPO, "plugins", "rein", "bin", "rein")
 sys.path.insert(0, LIB)
+sys.path.insert(0, HERE)
 
 import detect  # noqa: E402
 import gate  # noqa: E402
@@ -437,6 +438,62 @@ class AbsentKeysChangeNothing(Project):
         for tier in ("", "task", "full"):
             planned = gate_run.plan(".", resolved, tier=tier, changed=["a.py"])
             self.assertEqual(sorted(planned), ["affected", "skipped", "steps"], tier)
+
+
+class OuterBound(Project):
+    def test_declared_commands_extend_what_one_gate_may_take(self):
+        import ship
+        self.init(self.plain())
+        plain = ship.gate_outer_bound(self.root, True, 100.0, repo="r", tier="task")
+        plain_full = ship.gate_outer_bound(self.root, True, 100.0, repo="r", tier="full")
+        self.write("flow.config.json", json.dumps({"stack": "python", "commands": self.plain(), "gate": {
+            "alwaysRun": ["a", "b"], "areas": {"src/**": ["c"], "docs/**": ["d", "e"]}}}))
+        self.assertEqual(ship.gate_outer_bound(self.root, True, 100.0, repo="r", tier="task"), plain + 500.0)
+        self.assertEqual(ship.gate_outer_bound(self.root, True, 100.0, repo="r", tier="full"), plain_full + 200.0)
+        self.write("flow.config.json", json.dumps({"stack": "python", "commands": self.plain(),
+                                                    "gate": {"alwaysRun": 3}}))
+        self.assertEqual(ship.gate_outer_bound(self.root, True, 100.0, repo="r", tier="task"), plain)
+
+
+class QuickLane(unittest.TestCase):
+    """`rein quick done` plans its gate through the same gate_run.plan."""
+
+    def case(self):
+        from test_quick_driver import CONFIG, DoneCase, _Gate
+        outer = self
+
+        class Case(DoneCase):
+            def runTest(self):
+                pass
+        case = Case()
+        case.setUp()
+        outer.addCleanup(case.doCleanups)
+        return case, CONFIG, _Gate
+
+    def test_declared_checks_run_in_the_quick_gate(self):
+        case, config, _Gate = self.case()
+        case.make_repo(config=dict(config, gate=dict(config.get("gate") or {}, alwaysRun=["make invariants"])))
+        case.write("src/foo.ts", "v2\n")
+        code, run, _ = case.done()
+        self.assertEqual(code, 0, case.text())
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test", "alwaysRun#1"])
+        self.assertEqual(run.calls[3][1], "make invariants")
+
+    def test_a_malformed_declaration_is_126_and_nothing_runs(self):
+        case, config, _Gate = self.case()
+        case.make_repo(config=dict(config, gate=dict(config.get("gate") or {}, taskTest="never")))
+        case.write("src/foo.ts", "v2\n")
+        code, run, _ = case.done()
+        self.assertEqual((code, run.calls), (126, []))
+        self.assertIn("invalid gate configuration: gate.taskTest", case.text())
+        self.assertIn("not a verdict on the code", case.text())
+
+    def test_without_the_keys_the_quick_gate_is_what_it_was(self):
+        case, config, _Gate = self.case()
+        case.make_repo(config=config)
+        case.write("src/foo.ts", "v2\n")
+        code, run, _ = case.done()
+        self.assertEqual((code, run.slots()), (0, ["lint", "typecheck", "test"]))
 
 
 if __name__ == "__main__":
