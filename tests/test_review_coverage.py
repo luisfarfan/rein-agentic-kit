@@ -388,6 +388,29 @@ class TestCli(Repo):
         self.assertIn("coverage: unverified", out.stdout)
 
 
+class TestTheAuditorIsToldTheBase(unittest.TestCase):
+    def spec(self, **kw):
+        import ship
+        return ship.build_audit_spec({}, {"/wt/a": ["x.py"]}, "R", "/wt/a", "demo", **kw)
+
+    def test_the_record_command_carries_base_when_the_driver_knows_it(self):
+        text = self.spec(audit_base="abc123")
+        self.assertIn("--change demo --base abc123 --verdict", text)
+        self.assertIn("a deleted one too", text)
+
+    def test_without_a_base_the_command_is_what_it_was(self):
+        text = self.spec()
+        self.assertNotIn("--base", text)
+        self.assertIn("--files <comma-separated changed files that still exist;", text)
+
+    def test_the_audit_skill_asks_for_the_base_context_files_and_deletions(self):
+        with open(os.path.join(os.path.dirname(HERE), "plugins", "rein", "skills", "rein-audit", "SKILL.md"),
+                  encoding="utf-8") as fh:
+            text = fh.read()
+        for needle in ("--base", "context files", "deleted", "unverified"):
+            self.assertIn(needle, text)
+
+
 # What the integration queue of PROXIMA Engineering requires of an episode, re-implemented minimally
 # so the test imports nothing from PROXIMA. Source (read-only, never edited):
 #   products/proxima/proxima-engineering/scripts/integration-candidate.py

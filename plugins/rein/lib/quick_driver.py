@@ -706,7 +706,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
         {"why": record.get("sentence") or ""}, {workspace: changed}, profile["text"], workspace, change,
         env_lines={workspace: _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=repo))},
         gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base)},
-        owner_decisions=quick.owner_decisions(record))
+        owner_decisions=quick.owner_decisions(record), audit_base=str(record.get("base_sha") or ""))
     baseline = ship._episode_stamp(_gate.latest_episode(workspace, change))
     # The auditor is a reviewer: it must not write outside its worktree or edit protected config.
     # Looked at now, compared when it ends (an APPROVED recorded after a breach is never green).
