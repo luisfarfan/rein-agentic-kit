@@ -1,14 +1,15 @@
 """Every gate Rein runs, kept where it can be read afterwards.
 
-A run's per-task gates and per-repo full gates were only lines in the driver's tab: which
-tier ran, which slots, how long each took, which were reused from the cache and which
-`gate.env` names were applied could not be audited once the tab was gone. Each gate now
-appends one JSON line:
+Each gate appends one JSON line per run: which checks ran (`slots`: the check id, its command, outcome
+and the zero-test fact), under ONE tree identity (`treeState`, taken before the first check and again
+after the last; a run during which the tree changed is `treeChanged` and carries no `treeState`: it is
+evidence for neither tree). `rein status` reads only this log.
 
-- the ship driver, next to the change's state: `<root>/.rein/ship/<change>.gates.jsonl`
-  (archived with it by `rein done`);
 - `rein gate` and `rein quick done`, per checkout: `~/.claude/rein/verify/log/<name>-<hash>.jsonl`
-  (`$REIN_GATE_LOG_DIR` moves it).
+  (`$REIN_GATE_LOG_DIR` moves it);
+- the ship driver, a record of its own per-task and per-repo gates, next to the change's state:
+  `<root>/.rein/ship/<change>.gates.jsonl` (archived with it by `rein done`). Nothing reads it for
+  evidence: the checkout it lives in is the implementer's to write.
 
 `rein gate-log` prints either. Values of the environment are never written, only names.
 """
@@ -22,14 +23,13 @@ import re
 import threading
 import time
 
-import gate_cache as _gate_cache
 import verify as _verify
 from version import VERSION
 
 _LOCK = threading.Lock()
 SLOT_FIELDS = ("outcome", "exitCode", "elapsedMs", "budgetSeconds", "command",
-               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence", "deferred", "zeroTests",
-               "zeroRunner")
+               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence", "zeroTests",
+               "zeroRunner", "testsObserved")
 
 
 def ship_state_path(repo_root: str, change: str) -> str:
@@ -55,9 +55,9 @@ def root_log_path(root: str) -> str:
 
 
 def summarize(report) -> dict:
-    """What a gate report says about itself: tier, slots (with time, cache and budget), env names,
-    affected tests and the decision. `report` is `rein gate --json` output (text or parsed), or a
-    bare `gate_run` report; anything unreadable gives no slots."""
+    """What a gate report says about itself: tier, checks (`slots`, with time and budget), env names,
+    affected tests, the tree it judged and the decision. `report` is `rein gate --json` output (text or
+    parsed), or a bare `gate_run` report; anything unreadable gives no slots."""
     if isinstance(report, str):
         try:
             report = json.loads(report)
@@ -72,17 +72,12 @@ def summarize(report) -> dict:
     for name, res in results.items():
         if not isinstance(res, dict):
             continue
-        slot = {"slot": res.get("slot") or name, "cached": bool(res.get("cached"))}
+        slot = {"slot": res.get("slot") or name}
         slot.update({k: res.get(k) for k in SLOT_FIELDS if k in res})
         slots.append(slot)
     out = {"slots": slots}
-    # A check a slot left to a named certifier is listed where `rein status` already reads it: under
-    # `certificationOwns` (the integration's) or `verificationDeferred` (the repo's full gate).
-    for slot in slots:
-        left = slot.get("deferred")
-        if isinstance(left, dict) and left.get("command"):
-            out.setdefault(left.get("key") or "verificationDeferred", []).append(left["command"])
-    for key in ("tier", "env", "affected", "declared"):
+    for key in ("tier", "env", "affected", "declared", "treeState", "head", "treeChanged", "changedDuringRun",
+                "baseRef", "baseSha", "plan", "policyDigest", "envDigest", "covered"):
         if key in inner:
             out[key] = inner[key]
     if decision:
@@ -91,25 +86,8 @@ def summarize(report) -> dict:
     return out
 
 
-def tree_fields(root: str) -> dict:
-    """`treeState` and `head` of the checkout a gate just judged, so `rein status` can tell which tree an
-    entry is about. Empty when git cannot say (the entry is then "not attributable", never guessed)."""
-    try:
-        state = _gate_cache.tree_state(root)
-        head = _gate_cache._git(root, "rev-parse", "HEAD") if state else None
-    except Exception:  # a log entry is never worth failing the gate it describes
-        return {}
-    if not state:
-        return {}
-    return dict({"treeState": state}, **({"head": head.decode("utf-8", "replace").strip()} if head else {}))
-
-
-def append(path: str, entry: dict, root: str = "") -> None:
-    """Add one line; a log that cannot be written never fails the gate it describes.
-
-    With `root`, the entry also records the tree state of that checkout (`treeState`, `head`)."""
-    if root and "treeState" not in entry:
-        entry = dict(entry, **tree_fields(root))
+def append(path: str, entry: dict) -> None:
+    """Add one line; a log that cannot be written never fails the gate it describes."""
     line = json.dumps(dict(entry, at=entry.get("at") or time.time(),
                            reinVersion=entry.get("reinVersion") or VERSION), sort_keys=True)
     try:
@@ -151,9 +129,9 @@ def render(entries: list) -> str:
         if affected:
             lines.append("    affected tests: %s (%s file(s))" % (affected.get("mode"), affected.get("count")))
         for s in e.get("slots") or []:
-            lines.append("    %-15s %-13s exit=%s %6sms%s%s" % (
+            lines.append("    %-15s %-13s exit=%s %6sms%s" % (
                 s.get("slot"), s.get("outcome"), "-" if s.get("exitCode") is None else s.get("exitCode"),
-                s.get("elapsedMs", "-"), " cached" if s.get("cached") else "",
+                s.get("elapsedMs", "-"),
                 "  budget %gs" % s["budgetSeconds"] if isinstance(s.get("budgetSeconds"), (int, float)) else ""))
             if "queueMs" in s:
                 lines[-1] += "  queue=%sms run=%sms" % (s["queueMs"], s["runMs"])
@@ -167,9 +145,11 @@ def render(entries: list) -> str:
         for extra in ("verification", "guard", "error"):
             if e.get(extra):
                 lines.append("    %s: %s" % (extra, e[extra]))
+        if e.get("treeChanged"):
+            lines.append("    the tree changed while the checks ran (%s): evidence for no tree"
+                         % ", ".join(map(str, e.get("changedDuringRun") or ["?"])[:10]))
         # Deferred is not passed: each line says who runs it (or ran it).
-        for key, label in (("verificationDeferred", "verification deferred to the candidate (not run, not passed)"),
-                           ("certificationOwns", "left to the integration's certification (not run, not passed)"),
+        for key, label in (("certificationOwns", "left to the integration's certification (not run, not passed)"),
                            ("deferredRun", "deferred verification run once"),
                            ("deferredReused", "deferred verification not run again")):
             if isinstance(e.get(key), list) and e[key]:

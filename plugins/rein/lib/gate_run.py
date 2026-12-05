@@ -1,15 +1,19 @@
-"""How `rein gate` runs the project's checks: which slots, in what order, and when to stop.
+"""How `rein gate` runs the project's checks: which, in what order, and when to stop.
 
 `verify.verify_commands` answers "can every configured command be invoked" and
 so runs all of them. A gate asks a different question -- "did the checks pass" --
-and only the gate slots answer it. So a gate:
+and only the gate checks answer it. So a gate:
 
-- runs only `lint`, `typecheck`, `build`, `test` (and `testIntegration` when the
-  caller asks for it), never `testOne` against a fake target, `serve`, or a
+- runs only `lint`, `typecheck`, `build`, `test`, `testIntegration`, the project's declared checks and
+  the plan's `Verification [full]:` commands, never `testOne` against a fake target, `serve`, or a
   custom slot: their result was ignored anyway, after paying for the run;
-- runs the cheap slots first and stops at the first one that does not pass,
+- runs the cheap checks first and stops at the first one that does not pass,
   reporting the rest as `skipped`, so a lint error is not followed by a
   ten-minute suite whose verdict cannot change the outcome.
+
+`requirements` is the one definition of what a certification requires; `rein gate` runs it and
+`rein status` judges against it. Two tiers: the default runs all of it, `task` a declared subset
+(lint, typecheck, the tests the change reaches, `gate.alwaysRun`, the matched `gate.areas`).
 
 The report has the shape `verify_commands` returns, so `gate.decide_gate` and
 the ship driver's failure detail read it unchanged.
@@ -17,27 +21,35 @@ the ship driver's failure detail read it unchanged.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
+import json
+import re
 import time
 from typing import Callable
 
 import affected as _affected
 import failure_triage as _triage
+import gate as _gate
 import gate_cache as _cache
 import gate_declared as _declared
 import gate_execution as _execution
+import integration_ready as _ready
+import plan as _plan
+import risk as _risk
 import verify as _verify
 
 # Cheap first. testIntegration (an e2e/integration suite) is the slowest by nature.
 ORDER = ("lint", "typecheck", "build", "test", "testIntegration")
 INTEGRATION = "testIntegration"
-TIERS = ("", "task", "integration", "release", "full")
+TIERS = ("", "task")
 # A task's gate runs lightweight whole-repo checks and the tests its change reaches.
 TASK_SLOTS = ("lint", "typecheck")
-
-
-def includes_release(tier: str, unit_only: bool) -> bool:
-    return tier in ("release", "full") or (not tier and not unit_only)
+# Checks that must show tests ran: a silent exit 0 proves nothing.
+TEST_SLOTS = ("test", INTEGRATION)
+ALWAYS_RUN = "alwaysRun"
+AREAS = "areas"
+FULL = "full"
 
 
 def call_with(fn: Callable, *args, **kw):
@@ -52,17 +64,18 @@ def call_with(fn: Callable, *args, **kw):
     return fn(*args, **{k: v for k, v in kw.items() if k in names})
 
 
-def gate_slots(commands: dict, only=None, integration: bool = True) -> list:
+def normalized(command) -> str:
+    return " ".join(str(command or "").split())
+
+
+def selected(only, check_id: str) -> bool:
+    """Whether `--only` (check ids, or a group name: `alwaysRun`, `areas`, `full`) names this check."""
+    return only is None or check_id in only or re.split(r"[#:]", check_id)[0] in only
+
+
+def gate_slots(commands: dict, only=None) -> list:
     """The configured gate slots to run, in run order."""
-    out = []
-    for slot in ORDER:
-        if slot == INTEGRATION and not integration:
-            continue
-        if only is not None and slot not in only:
-            continue
-        if (commands.get(slot) or "").strip():
-            out.append(slot)
-    return out
+    return [s for s in ORDER if selected(only, s) and (commands.get(s) or "").strip()]
 
 
 BUDGET_MIN = 120.0
@@ -82,99 +95,142 @@ def slot_budget(repo: str, label: str, command: str, fallback: float) -> float:
     return min(max(BUDGET_FACTOR * max(passes), BUDGET_MIN), BUDGET_MAX)
 
 
-ALWAYS_RUN = "alwaysRun"
-AREAS = "areas"
+# ----------------------------------------------------------- requirements --
 
 
-def _declared_steps(declared: dict, steps: list, matched) -> list:
-    """The steps `gate.alwaysRun` and the matched `gate.areas` add, named distinctly from the slots
-    (`alwaysRun#1`, `areas:<glob>#1`). A command the gate already runs is not run a second time."""
-    seen = {" ".join(c.split()) for _s, c, _k in steps}
-    out = []
-    for slot, command in ([("%s#%d" % (ALWAYS_RUN, i), c) for i, c in enumerate(declared["alwaysRun"], 1)]
-                          + [("%s:%s#%d" % (AREAS, glob, i), c) for glob in matched
-                             for i, c in enumerate(declared["areas"][glob], 1)]):
-        key = " ".join(command.split())
-        if key not in seen:
-            seen.add(key)
-            out.append((slot, command, command))
+def changed_since(root: str, base: str = ""):
+    """The files changed since `base` (REIN's own, `gate.review_base`, when none is given) as `(files, why)`;
+    `(None, why not)` when they are not known: an unknown change may reach anything."""
+    try:
+        return _affected.changed_files(root, base or _gate.review_base(root)), ""
+    except (RuntimeError, _gate.Undeterminable) as exc:
+        return None, "the changes since the base are not known (%s)" % exc
+
+
+def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None) -> dict:
+    """The change's plan. Where it is (`plan.path`) comes from the base's config when there is one: a change
+    does not get to point the requirement at a plan of its own choosing."""
+    plan = (resolved or {}).get("plan") or {}
+    configured = plan.get("path", "")
+    if isinstance(base_cfg, dict):
+        configured = ((base_cfg.get("plan") or {}).get("path") or "") if isinstance(base_cfg.get("plan"), dict) else ""
+    return _plan.read_plan(root, source=plan.get("source", ""), change=change, configured=configured)
+
+
+def digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def policy(resolved: dict, base_cfg) -> dict:
+    """The policy a certification is judged under: `review.required`, the risky paths and the certifier from
+    the BASE's config (the working tree's when there is no base), and `gate.alwaysRun` / `gate.areas` as the
+    checks ran them. A change does not get to write the policy it is judged by."""
+    source = base_cfg if isinstance(base_cfg, dict) else resolved
+    review, cert = _risk.read(source), _ready.certifier(source)
+    gate = (resolved or {}).get("gate") if isinstance((resolved or {}).get("gate"), dict) else {}
+    return {"review": {"required": review["mode"], "riskyPaths": review["extra"]},
+            "certifier": {"command": cert["command"], "covers": cert["covers"]},
+            "alwaysRun": gate.get("alwaysRun"), "areas": gate.get("areas")}
+
+
+def policy_digest(resolved: dict, base_cfg) -> str:
+    return digest(policy(resolved, base_cfg))
+
+
+def context(resolved: dict, base_cfg, base_ref: str, base_sha: str, doc: dict, env: dict) -> dict:
+    """What a gate run's evidence needs besides the tree: the base (ref and sha), the plan read (path and
+    sha256), a digest of the policy (`policy`) and a digest of the expanded `gate.env`."""
+    out = {"baseSha": base_sha, "policyDigest": policy_digest(resolved, base_cfg), "envDigest": digest(env or {})}
+    if base_ref:
+        out["baseRef"] = base_ref
+    if (doc or {}).get("exists"):
+        try:
+            with open(doc["path"], "rb") as fh:
+                out["plan"] = {"path": doc["path"], "sha256": hashlib.sha256(fh.read()).hexdigest()}
+        except OSError:
+            out["plan"] = {"path": doc["path"], "sha256": ""}
     return out
 
 
-def plan(root: str, resolved: dict, tier: str = "", only=None, unit_only: bool = False,
-         base: str = "", changed: list = None, defer_full_test: bool = False,
-         task_verification: bool = False) -> dict:
-    """`{"steps", "affected", "skipped"}` for one gate run.
+def requirements(root: str, resolved: dict, base: str = "", changed=None, doc: dict = None, repo: str = "",
+                 covers=()) -> list:
+    """The ordered checks a certification of this tree requires, each `{"id", "command", "kind"}`:
 
-    tier "task": lint and typecheck, then the tests affected by the change since
-    `base` (or `changed`, repo-relative) instead of the `test` slot; no build, no
-    integration suite. Nothing affected: no test step (`skipped` says why). `defer_full_test`: when
-    the affected selection is the whole suite, that step is skipped (the integration's certification
-    runs it), never run here.
-    tier "integration": every gate slot except `testIntegration`.
-    tiers "release" and legacy "full": every gate slot including `testIntegration`.
-    no tier: every gate slot, `testIntegration` unless `unit_only`.
-
-    A project that declares `gate.alwaysRun`, `gate.areas` or `gate.taskTest` (gate_declared) gets
-    more, and a malformed declaration raises gate_declared.ConfigError; without them nothing below
-    differs. `gate.alwaysRun` adds its commands to every tier; `gate.areas` adds, at the task tier,
-    the commands of the areas a changed file matches. `gate.taskTest` acts only at the task tier, on the
-    step that would run the whole project suite: `deferred` skips it and records who owns it,
-    `affected` leaves it to the task's own Verification when the caller says one will run
-    (`task_verification`) and otherwise falls back to running it, with the reason in `declared`."""
+    every configured slot (`lint`, `typecheck`, `build`, `test`, `testIntegration`); every `gate.alwaysRun#n`;
+    every `gate.areas` entry a file changed since `base` matches (all of them when the change is not known);
+    every `Verification [full]:` line of the plan's tasks for `repo`. A command already required by an
+    earlier check is not required twice: its line says `sameAs` that check. A `[full]` line that is not a
+    runnable command is `kind: "owed"`: nothing can run it, so nothing can ever stand for it.
+    A check the declared certifier `covers` is `covered`: not run here, not owed, and `rein status` asks the
+    certifier about it. Raises gate_declared.ConfigError."""
     declared = _declared.require(resolved)
-    out = _slot_plan(root, resolved, tier, only, unit_only, base, changed, defer_full_test,
-                     task_verification, declared)
-    if not declared["declared"]:
-        return out
     commands = (resolved or {}).get("commands") or {}
-    note = out.pop("_declared", {})
-    known = note.pop("changed", None)
-    run_always = only is None or ALWAYS_RUN in only
-    matched, area_why = {}, ""
-    if declared["areas"] and tier == "task" and (only is None or AREAS in only):
-        if known is None:
-            known = changed
-        if known is None and base:
-            try:
-                known = _affected.changed_files(root, base)
-            except RuntimeError as exc:
-                area_why = "the changes since %s are not known (%s)" % (base, exc)
-        elif known is None:
-            area_why = "no --base was given, so the changed files are not known"
-        if known is not None:
-            matched = _declared.match_areas(declared["areas"], known)
-        else:  # an unknown change may reach any area: run them all rather than none
-            matched = {glob: [] for glob in declared["areas"]}
-    extra = _declared_steps(declared if run_always else dict(declared, alwaysRun=[]), out["steps"], matched)
-    if extra:
-        # After the project's own checks, before the integration suite (the slowest, which stays last).
-        at = next((i for i, st in enumerate(out["steps"]) if st[0] == INTEGRATION), len(out["steps"]))
-        out["steps"][at:at] = extra
-    summary = {"alwaysRun": list(declared["alwaysRun"]),
-               "areas": {"declared": sorted(declared["areas"]),
-                         "matched": {g: files[:20] for g, files in matched.items()},
-                         **({"reason": area_why} if area_why else {})}}
-    if declared["taskTest"]:
-        summary["taskTest"] = {"mode": declared["taskTest"], **note}
-    out["declared"] = summary
-    return out
+    checks = [{"id": s, "command": commands[s], "kind": "slot"} for s in ORDER
+              if s != INTEGRATION and (commands.get(s) or "").strip()]
+    seen = {normalized(c["command"]): c["id"] for c in checks}
+
+    def add(check_id, command, kind, **extra):
+        key = normalized(command)
+        if key in seen:
+            if kind == FULL:
+                checks.append({"id": check_id, "command": command, "kind": kind, "sameAs": seen[key]})
+            return
+        seen[key] = check_id
+        checks.append({"id": check_id, "command": command, "kind": kind, **extra})
+
+    for i, command in enumerate(declared["alwaysRun"], 1):
+        add("%s#%d" % (ALWAYS_RUN, i), command, ALWAYS_RUN)
+    if declared["areas"]:
+        known = changed if changed is not None else changed_since(root, base)[0]
+        for glob, found in _declared.match_areas(declared["areas"], known).items():
+            for i, command in enumerate(declared["areas"][glob], 1):
+                add("%s:%s#%d" % (AREAS, glob, i), command, AREAS, files=found[:20])
+    n = 0
+    for task in (doc or {}).get("tasks") or []:
+        if repo and task.get("repo") and task["repo"] != repo:
+            continue
+        for line in task.get("verifications") or []:
+            if line.get("tier") != "full":
+                continue
+            n += 1
+            command = normalized(line.get("command")) if line.get("kind") == "command" else ""
+            if command:
+                add("%s#%d" % (FULL, n), command, FULL, task=task.get("id"))
+            else:
+                checks.append({"id": "%s#%d" % (FULL, n), "command": (line.get("raw") or "").strip(),
+                               "kind": "owed", "task": task.get("id")})
+    if (commands.get(INTEGRATION) or "").strip():
+        checks.append({"id": INTEGRATION, "command": commands[INTEGRATION], "kind": "slot"})
+    for c in checks:
+        if covers and selected(covers, c["id"]):
+            c["covered"] = True
+    return checks
 
 
-def _slot_plan(root, resolved, tier, only, unit_only, base, changed, defer_full_test, task_verification,
-               declared) -> dict:
-    """The slots of the project's own commands: `plan` without what `gate_declared` adds."""
-    commands = (resolved or {}).get("commands") or {}
+def plan(root: str, resolved: dict, tier: str = "", only=None, base: str = "", changed: list = None,
+         defer_full_test: bool = False, doc: dict = None, repo: str = "", covers=()) -> dict:
+    """`{"steps", "affected", "skipped", "declared", "owed"}` for one gate run; `steps` are
+    `(slot, command, configured)`. A malformed `gate.alwaysRun` / `gate.areas` raises gate_declared.ConfigError.
+
+    The default tier runs `requirements`. Tier "task": lint and typecheck, then the tests the change since
+    `base` (or `changed`, repo-relative) reaches instead of the `test` slot, then `gate.alwaysRun` and the
+    matched `gate.areas`; no build, no integration suite, no `[full]` line. Nothing affected: no test step
+    (`skipped` says why). `defer_full_test`: when the affected selection is the whole suite, that step is
+    skipped (the integration's certification runs it), never run here."""
     if tier != "task":
-        integration = includes_release(tier, unit_only)
-        return {"steps": [(s, commands[s], commands[s]) for s in gate_slots(commands, only, integration)],
-                "affected": None, "skipped": {}}
-    steps = [(s, commands[s], commands[s]) for s in gate_slots(commands, only, integration=False)
-             if s in TASK_SLOTS]
+        wanted = requirements(root, resolved, base, changed, doc, repo, covers)
+        return {"steps": [(c["id"], c["command"], c["command"]) for c in wanted
+                          if c["kind"] != "owed" and "sameAs" not in c and not c.get("covered")
+                          and selected(only, c["id"])],
+                "affected": None, "skipped": {}, "declared": _declared_summary(wanted),
+                "owed": [c for c in wanted if c["kind"] == "owed" and not c.get("covered")],
+                "covered": [c["id"] for c in wanted if c.get("covered")]}
+    declared = _declared.require(resolved)
+    commands = (resolved or {}).get("commands") or {}
+    steps = [(s, commands[s], commands[s]) for s in gate_slots(commands, only) if s in TASK_SLOTS]
     info, skipped = None, {}
-    task_test, note = declared["taskTest"], {}
     has_test = bool((commands.get("test") or "").strip())
-    if (has_test or (commands.get("testOne") or "").strip()) and (only is None or "test" in only):
+    if (has_test or (commands.get("testOne") or "").strip()) and selected(only, "test"):
         if changed is None:
             if not base:
                 info = {"strategy": "", "mode": "full", "targets": [],
@@ -190,37 +246,37 @@ def _slot_plan(root, resolved, tier, only, unit_only, base, changed, defer_full_
         if info["mode"] == "run":
             steps.append(("test", info["command"], info["configured"]))
         elif info["mode"] == "full" and defer_full_test:
-            skipped["test"] = ("deferred to the integration's certification (gate.integrationReady): "
+            skipped["test"] = ("deferred to the integration's certification (gate.certifier): "
                                "the affected selection is the full suite")
-        elif info["mode"] == "full" and has_test and task_test == "deferred":
-            who, key = _declared.certifier(resolved)
-            why = ("deferred to %s (gate.taskTest: deferred): the affected selection is the full suite, "
-                   "which does not run at the task tier" % who)
-            skipped["test"] = {"why": why, "deferred": {"command": commands["test"], "to": who, "key": key}}
-            note.update(applied=True, deferred={"command": commands["test"], "to": who})
-        elif info["mode"] == "full" and has_test and task_test == "affected" and task_verification:
-            # The Verification stands for the task, not for the project suite: that is still owed, to the
-            # declared certifier or the full gate, and recorded so the log and `rein status` say so.
-            who, key = _declared.certifier(resolved)
-            why = ("the task's own Verification stands in for the project-wide test command "
-                   "(gate.taskTest: affected): the affected selection is the full suite, owed to %s" % who)
-            skipped["test"] = {"why": why, "deferred": {"command": commands["test"], "to": who, "key": key}}
-            note.update(applied=True, replacedBy="the task's Verification", deferred={"command": commands["test"], "to": who})
         elif info["mode"] == "full" and has_test:
             steps.append(("test", commands["test"], commands["test"]))
-            if task_test == "affected":
-                note.update(applied=False, fallback="full",
-                            why="the task declares no runnable Verification to select tests, so the "
-                                "full project suite runs (gate.taskTest: affected)")
         elif info["mode"] == "full":
             skipped["test"] = "the full suite is needed (%s) and the repo defines no `test`" % info["reason"]
         else:
             skipped["test"] = ("no affected tests (%s); the full suite runs once per repo before the audit"
                                % info["reason"])
-    out = {"steps": steps, "affected": info, "skipped": skipped}
-    if declared["declared"]:
-        out["_declared"] = dict(note, changed=changed)
-    return out
+    known = changed
+    if known is None and base and declared["areas"]:
+        known = changed_since(root, base)[0]
+    seen = {normalized(c) for _s, c, _k in steps}
+    extra = [("%s#%d" % (ALWAYS_RUN, i), c) for i, c in enumerate(declared["alwaysRun"], 1) if selected(only, ALWAYS_RUN)]
+    extra += [("%s:%s#%d" % (AREAS, glob, i), c) for glob in _declared.match_areas(declared["areas"], known)
+              for i, c in enumerate(declared["areas"][glob], 1) if selected(only, AREAS)]
+    for slot, command in extra:
+        if normalized(command) not in seen:
+            seen.add(normalized(command))
+            steps.append((slot, command, command))
+    summary = {"alwaysRun": list(declared["alwaysRun"]),
+               "areas": {"declared": sorted(declared["areas"]),
+                         "matched": {g: files[:20] for g, files in _declared.match_areas(declared["areas"], known).items()}}}
+    return {"steps": steps, "affected": info, "skipped": skipped, "declared": summary, "owed": []}
+
+
+def _declared_summary(wanted: list) -> dict:
+    return {"alwaysRun": [c["command"] for c in wanted if c["kind"] == ALWAYS_RUN],
+            "areas": {"matched": {c["id"].split("#")[0][len(AREAS) + 1:]: c.get("files", [])
+                                  for c in wanted if c["kind"] == AREAS}},
+            "full": [c["command"] for c in wanted if c["kind"] in (FULL, "owed")]}
 
 
 DEFAULT_GATE_TIMEOUT_SECONDS = 900.0
@@ -248,8 +304,8 @@ def step_budget(repo: str, slot: str, configured: str, commands: dict, fallback:
 
 
 def is_declared_slot(slot: str) -> bool:
-    """A step `gate.alwaysRun` or `gate.areas` added (see `plan`), not one of the project's own slots."""
-    return slot.startswith((ALWAYS_RUN + "#", AREAS + ":"))
+    """A step `gate.alwaysRun`, `gate.areas` or a plan's `[full]` line added, not one of the project's own slots."""
+    return slot.startswith((ALWAYS_RUN + "#", AREAS + ":", FULL + "#"))
 
 
 def execution_slot_of(execution: object, commands: dict, slot: str, configured: str) -> str:
@@ -262,112 +318,51 @@ def execution_slot_of(execution: object, commands: dict, slot: str, configured: 
     return slot
 
 
-def _skipped(slot: str, command: str, why) -> dict:
-    """A slot that was not run. `why` is a string, or `{"why", "deferred": {"command", "to", "key"}}` for
-    a check left to a named certifier: the entry then says so (`deferred`), so no consumer reads it as a pass."""
-    detail = why if isinstance(why, dict) else {"why": why}
-    entry = _verify.CommandResult(slot, command, True, _verify.OUTCOME_SKIPPED, None, [], 0,
-                                  error=detail["why"]).to_dict()
-    if detail.get("deferred"):
-        entry["deferred"] = detail["deferred"]
-    return entry
+def _skipped(slot: str, command: str, why: str) -> dict:
+    """A slot that was not run."""
+    return _verify.CommandResult(slot, command, True, _verify.OUTCOME_SKIPPED, None, [], 0, error=why).to_dict()
+
+
+# What a recognised runner prints when tests ran: unittest, pytest, jest, vitest, mocha, cargo, go, phpunit,
+# rspec. Anything else that printed something counts as ran, and is shown as "unrecognised runner".
+_COUNTED = (
+    re.compile(r"^Ran [1-9]\d* tests?\b", re.MULTILINE),
+    re.compile(r"\b[1-9]\d* passed\b"),
+    re.compile(r"^\s*[1-9]\d* passing\b", re.MULTILINE),
+    re.compile(r"^OK \([1-9]\d* tests?\b", re.MULTILINE),
+    re.compile(r"\b[1-9]\d* examples?, 0 failures"),
+    re.compile(r"^test result: ok\. [1-9]\d* passed", re.MULTILINE),
+    re.compile(r"^ok[ \t]+\S+[ \t]+\S+", re.MULTILINE),
+)
+
+
+def tests_observed(output) -> str:
+    """`counted` when a recognised runner's summary says tests ran, else `unrecognised`."""
+    text = output if isinstance(output, str) else ""
+    return "counted" if any(p.search(text) for p in _COUNTED) else "unrecognised"
 
 
 def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], env: dict = None,
-              run: Callable = _verify.run_one, fail_fast: bool = True, cache: bool = False,
-              history_repo: str = "", skipped: dict = None, prepare: str = "",
-              resolved: dict | None = None, run_evidence: str = "") -> dict:
+              run: Callable = _verify.run_one, fail_fast: bool = True, history_repo: str = "",
+              skipped: dict = None, prepare: str = "", resolved: dict | None = None) -> dict:
     """Run `[(slot, command, configured)]` in order; after the first slot that is not ok, skip the rest.
 
     `timeout_for(slot, configured)` is each slot's budget. A slot whose outcome is anything but
     `ok` (failed, timeout, not invocable) ends the run: what follows is reported
-    `skipped`, naming the slot that stopped it. With `cache`, a slot that passed on
-    this exact tree state, command and env is reused (`"cached": true`) instead of run,
-    and a new pass is stored (gate_cache); nothing else is ever stored. With
+    `skipped`, naming the slot that stopped it. Every step runs: there is no result cache. With
     `history_repo`, each pass's duration is recorded for the slot's next budget.
 
-    `prepare` (gate.prepare: generated code, a schema) may change the tree the slots check. So a
-    gate with one is answered wholly from the cache (every slot passed on this exact tree, with
-    this prepare) or not at all: then prepare runs FIRST, and every slot looks up and stores its
-    pass under the tree as prepare left it -- the tree it really checked. When prepare fails,
-    every slot is `not_invocable`: the environment could not run the checks, which says nothing
-    about the code.
+    `prepare` (gate.prepare: generated code, a schema) may change the tree the slots check, so it runs
+    FIRST; when it fails, every slot is `not_invocable`: the environment could not run the checks, which
+    says nothing about the code.
 
-    `run_evidence` (a directory) is one ship run's own store: unless `gate.execution.runEvidence`
-    is false, caching is on for this call even where the global cache is off, but only a pass of
-    this run (at most RUN_EVIDENCE_MAX_AGE old, same full key) is reused and the global cache is
-    neither read nor written."""
+    The tree is identified after `prepare` and again after the last check. The report carries
+    `treeState` and `head` when they are the same; when they are not it carries `treeChanged` and the
+    files that changed during the run, and no `treeState`: the run is evidence for neither tree."""
     results: dict = {}
     stopped_by = ""
     unprepared = ""  # why gate.prepare failed, once it did
-
     execution = _execution.settings(resolved)
-    evidence = ""
-    global_off = execution is not None and not (isinstance(execution, dict) and execution.get("cache") is True)
-    # Run evidence stands in where the global cache is off (a repo with `gate.execution`); a repo whose
-    # global cache is on keeps it, which outlives the run. `cache` is False under --no-cache: that
-    # disables run evidence too.
-    if run_evidence and cache and global_off and not (isinstance(execution, dict)
-                                                      and execution.get("runEvidence") is False):
-        evidence = run_evidence
-    if evidence:
-        cache = True
-    elif global_off:
-        # Off unless the repo opts in (`gate.execution.cache: true`): the tree state, command and env
-        # cannot attest ignored inputs, wrapped toolchains or external services by themselves.
-        cache = False
-    versions = {}  # the `gate.cacheInputs.versions` output, once per gate
-
-    def identity(slot, command, configured):
-        """Beyond the tree, command and env, in a repo that opted in: the engine, the tools the command
-        starts, and its declared `gate.cacheInputs` (ignored files, version commands' output)."""
-        if execution is None:
-            return ""
-        try:
-            name = execution_slot_of(execution, (resolved or {}).get("commands") or {}, slot, configured)
-            admitted = _execution.admission(execution, name)
-        except ValueError:
-            return None  # an invalid declaration is never answered from the cache
-        if "fingerprint" not in versions:
-            versions["fingerprint"] = _cache.version_fingerprint(resolved, root, env)
-        inputs = _cache.declared_inputs_fingerprint(resolved, root)
-        if versions["fingerprint"] is None or inputs is None:
-            return None  # a declared input Rein could not read: never answered from the cache
-        return "%s\n%s\n%s\n%s" % (_cache.engine_identity(admitted, root, env),
-                                     _cache.tool_fingerprint(command, env, root), inputs, versions["fingerprint"])
-
-    def cache_key(slot, command, configured=None):
-        state = _cache.tree_state(root)  # per slot: an earlier slot may have written files
-        extra = identity(slot, command, configured if configured is not None else command)
-        if not state or extra is None:
-            return ""
-        keyed = command + ("\n# gate.prepare: " + prepare if prepare else "")
-        if slot == "test":
-            keyed += "\n# zero-test rule: 1"  # a pass stored before that rule existed must miss, not be reused
-        if extra:
-            keyed += "\n# execution: " + extra
-        return _cache.key(root, state, slot, keyed, env or {})
-
-    def storable(slot, configured, entry):
-        """Why a pass may not be stored ("" when it may): a governed slot needs the engine's word."""
-        if execution is None:
-            return ""
-        try:
-            name = execution_slot_of(execution, (resolved or {}).get("commands") or {}, slot, configured)
-            governed = bool(_execution.mode_for(execution, name))
-        except ValueError:
-            return "invalid gate.execution"
-        return _cache.storable_execution_pass(entry) if governed else ""
-
-    def lookup(slot, command, configured=None):
-        k = cache_key(slot, command, configured)
-        if evidence:
-            hit = _cache.get(root, k, store=evidence, max_age=_cache.RUN_EVIDENCE_MAX_AGE) if k else None
-        else:
-            hit = _cache.get(root, k) if k else None
-        if hit is not None:
-            hit.pop("storedAt", None)
-        return k, hit
 
     def invoke(slot, command, configured, budget):
         extra = {}
@@ -382,30 +377,18 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         return call_with(run, slot, command, root, budget,
                          configured=configured, env=env or None, **extra)
 
-    pending = list(steps)
-    if prepare:
-        hits = {s: lookup(s, c, k)[1] for s, c, k in steps} if cache else {}
-        if steps and cache and all(h is not None for h in hits.values()):
-            for slot, hit in hits.items():
-                results[slot] = {**hit, "cached": True, **({"runEvidence": True} if evidence else {})}
-            pending = []  # every slot is answered for this tree: nothing to prepare
-        elif steps:
-            pres = invoke("prepare", prepare, prepare, timeout_for("prepare", prepare))
-            results["prepare"] = pres.to_dict()
-            if pres.outcome != _verify.OUTCOME_OK:
-                results["prepare"]["errorLines"] = _verify.failure_lines(pres.output)
-                lines = results["prepare"]["errorLines"] or [pres.error or "exit %s" % pres.exit_code]
-                unprepared = "gate.prepare failed ($ %s): %s" % (prepare, " | ".join(lines)[-500:])
-    for slot, command, configured in pending:
+    if prepare and steps:
+        pres = invoke("prepare", prepare, prepare, timeout_for("prepare", prepare))
+        results["prepare"] = pres.to_dict()
+        if pres.outcome != _verify.OUTCOME_OK:
+            results["prepare"]["errorLines"] = _verify.failure_lines(pres.output)
+            lines = results["prepare"]["errorLines"] or [pres.error or "exit %s" % pres.exit_code]
+            unprepared = "gate.prepare failed ($ %s): %s" % (prepare, " | ".join(lines)[-500:])
+    before = _cache.snapshot(root)
+    for slot, command, configured in steps:
         if stopped_by:
             results[slot] = _skipped(slot, configured, "skipped: %s did not pass first" % stopped_by)
             continue
-        k = ""
-        if cache and not unprepared:
-            k, hit = lookup(slot, command, configured)
-            if hit is not None:
-                results[slot] = {**hit, "cached": True, **({"runEvidence": True} if evidence else {})}
-                continue
         if unprepared:
             results[slot] = _verify.CommandResult(slot, configured, False, _verify.OUTCOME_NOT_INVOCABLE, None,
                                                   [], 0, error=unprepared).to_dict()
@@ -414,40 +397,44 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         res = invoke(slot, command, configured, budget)
         entry = res.to_dict()
         entry["budgetSeconds"] = budget
-        # A test slot that exited 0 and ran no test: the fact is recorded whatever the runner (`rein status`
-        # reads it). For cargo and go, whose exit code never says it, it is not a pass either; the phrases of
-        # jest, vitest and pytest keep the gate's exit as it always was (`--passWithNoTests` stays green).
-        zero = _verify.zero_test_runner(res.output, res.output_head) \
-            if slot == "test" and res.outcome == _verify.OUTCOME_OK else ""
-        if slot == "test":
-            entry["zeroTests"] = bool(zero)  # always written for a test slot that ran: `rein status` needs the key
+        if slot in TEST_SLOTS and res.outcome == _verify.OUTCOME_OK:
+            # A test check that exited 0 and ran no test: the fact is recorded whatever the runner (`rein
+            # status` reads it). A silent run, and cargo and go (whose exit code never says it), are not a
+            # pass either; the phrases of jest, vitest and pytest keep the gate's exit as it always was
+            # (`--passWithNoTests` stays green here, and does not stand in `rein status`).
+            zero = "silent" if not (res.output or "").strip() else \
+                _verify.zero_test_runner(res.output, res.output_head)
+            entry["zeroTests"] = bool(zero)  # always written for a test check that ran: `rein status` needs the key
             if zero:
                 entry["zeroRunner"] = zero
-        if zero in ("cargo", "go"):
-            entry["outcome"] = _verify.OUTCOME_PROVES_NOTHING
-            entry["error"] = "the test command ran no tests"
+            else:
+                entry["testsObserved"] = tests_observed(res.output)
+            if zero in ("cargo", "go", "silent"):
+                entry["outcome"] = _verify.OUTCOME_PROVES_NOTHING
+                entry["error"] = ("the test command printed nothing: it proves no test ran" if zero == "silent"
+                                  else "the test command ran no tests")
         if entry["outcome"] != _verify.OUTCOME_OK:
             entry["errorLines"] = _verify.failure_lines(res.output)
             entry.update(_triage.capture_evidence(res.output))  # the excerpt may leave it out
             if fail_fast:
                 stopped_by = slot
-        else:
-            refused = storable(slot, configured, entry) if k else ""
-            if k and not refused:
-                _cache.put(root, k, entry, store=evidence)
-            elif k:
-                entry["cacheRefused"] = refused
-            if history_repo and not entry.get("reusedEvidence"):
-                _cache.record_pass(history_repo, slot, configured, entry.get("runMs", res.elapsed_ms) / 1000.0)
+        elif history_repo and not entry.get("reusedEvidence"):
+            _cache.record_pass(history_repo, slot, configured, entry.get("runMs", res.elapsed_ms) / 1000.0)
         results[slot] = entry
     for slot, why in (skipped or {}).items():
         results[slot] = _skipped(slot, "", why)
-    budgets = [timeout_for(s, k) for s, _c, k in steps]
-    return {
+    after = _cache.snapshot(root) if before else None
+    report = {
         "root": root,
-        "timeoutSeconds": max(budgets) if budgets else 0,
+        "timeoutSeconds": max([timeout_for(s, k) for s, _c, k in steps] or [0]),
         "checkedAt": time.time(),
         "results": results,
         "allInvocable": all(r["invocable"] for r in results.values()),
         "order": [s for s, _c, _k in steps],
     }
+    if before and after and before["state"] == after["state"]:
+        report.update(treeState=before["state"], head=before["head"])
+    elif before:
+        report.update(treeChanged=True, changedDuringRun=_cache.changed_between(before, after)[:50]
+                      if after else ["(git could not say what the tree is after the run)"])
+    return report

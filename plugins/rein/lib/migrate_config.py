@@ -20,7 +20,6 @@ DEFAULT_SHIP = {
     "taskTimeoutMinutes": 45,
     "gateTimeoutSeconds": 900,
     "largeChangeFiles": 25,
-    "riskyPaths": ["**/auth/**", "**/payments/**", "**/migrations/**"],
 }
 
 

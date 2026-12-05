@@ -28,7 +28,7 @@ import threading
 import affected as _affected
 import gate_declared as _gate_declared
 import integration_ready as _ready
-import review_required as _review_required
+import risk as _risk
 
 CONFIG_NAME = "flow.config.json"
 
@@ -575,7 +575,7 @@ def _hook_files(root: str) -> list[str]:
 
 def _boundary(root: str, gate: dict) -> dict:
     ci, hooks = _ci_files(root), _hook_files(root)
-    queue = gate.get("integrationReady")
+    queue = _ready.certifier({"gate": gate})["command"]
     return {
         "ci": {"present": bool(ci), "files": ci},
         "hooks": {"present": bool(hooks), "files": hooks},
@@ -1312,7 +1312,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         result["serve"] = serve
     if verify_warnings:
         result["verifyWarnings"] = verify_warnings
-    # A malformed gate.alwaysRun / gate.areas / gate.taskTest: reported here and refused by the gate
+    # A malformed gate.alwaysRun / gate.areas: reported here and refused by the gate
     # (gate_declared). Present only when there is one, so a valid config resolves exactly as before.
     gate_errors = _gate_declared.errors(result)
     if gate_errors:
@@ -1320,7 +1320,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
     # `review.required` is read by `rein status`; present only when the config declares a review block.
     if "review" in cfg:
         result["review"] = cfg["review"]
-        review_errors = _review_required.errors(result)
+        review_errors = _risk.errors(result)
         if review_errors:
             result["reviewErrors"] = review_errors
     return result

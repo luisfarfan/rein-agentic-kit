@@ -41,9 +41,9 @@ import os
 import posixpath
 import re
 import shlex
-import subprocess
 
 import angular_impact
+import gitcmd as _gitcmd
 
 DEFAULT_MAX = 40
 ANGULAR_ITERATION_MAX = 40
@@ -651,13 +651,10 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
 
 
 def _git_lines(root: str, *args: str) -> list:
-    try:
-        proc = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
-    except OSError as exc:
-        raise RuntimeError("git could not run: %s" % exc)
-    if proc.returncode != 0:
-        raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or "git %s failed" % args[0])
-    return [line for line in proc.stdout.splitlines() if line.strip()]
+    code, text = _gitcmd.run(root, *args)
+    if code != 0:
+        raise RuntimeError("git %s failed (exit %d)" % (args[0], code))
+    return [line for line in text.splitlines() if line.strip()]
 
 
 def changed_files(root: str, base: str) -> list:

@@ -1,367 +1,366 @@
-"""What evidence stands for the tree as it is now? Read-only: nothing is run and nothing is written.
+"""What evidence stands for the tree as it is now? Read-only: nothing is run and nothing is written,
+except that a declared certifier (`gate.certifier`) is asked for its `status`.
 
-Two kinds of evidence, each judged against the current tree and each with its provenance:
+- the REQUIREMENT is `gate_run.requirements`, the same list `rein gate` runs;
+- the EVIDENCE is REIN's own gate log: per check, its latest result under the tree identity taken before
+  the first check and again after the last, run under the current policy. Nothing else is read;
+- the tree stands (exit 0) only if EVERY required check has a latest result on the current tree that is ok
+  (and ran tests where it is a test check). A green subset never clears a red or missing check; red then
+  green on the identical tree stands and says so;
+- a review is required per `review.required` (risk.py) read from the BASE, never from the change.
 
-- verification: gate-log entries whose recorded `treeState` is the tree's state right now
-  (`gate_cache.tree_state`). An entry written before entries carried one is "not attributable",
-  never matched by guesswork.
-- review: `gate.check_review` (hashes of the reviewed files, coverage of the files that changed
-  since the recorded base, a moved base).
-
-Provenance, only from markers that already exist: `engine` when a slot carries the execution engine's
-state, `local` when REIN's own gate or driver ran the command, `unknown` otherwise. `pipeline`
-(the project's integration boundary certified it) is never inferred here: asking the boundary means
-running its command, which this does not do.
-
-A verification stands only if tests ran at the level the project requires: a full-tier pass (any tier
-but `task`) whose `test` slot ran. A task-tier pass is `partial` ("task-tier only") and a pass whose test
-slot was skipped is `no_tests` ("no tests ran"); neither stands, and a later task gate on the same tree
-does not hide an earlier full pass. What a declared certifier covers is `deferred`, never standing.
-
-The review is required per `review.required` (review_required): by default when the plan declares `Risk`,
-or when no plan was read (a risk is declared only in a plan: with none it is unknown, not absent). A review that exists must be current whether or not it was required.
-
-Exit: 0 the evidence stands, 1 something is missing or stale, 126 it cannot be determined (a missing
-test command and a malformed `review.required` included).
+Everything REIN records is a local attestation, said once, in `LIMITS`.
+Exit: 0 it stands, 1 something is missing, stale or not observed, 126 it cannot be determined.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
-import subprocess
 import tempfile
 
 import detect as _detect
 import gate as _gate
 import gate_cache as _gate_cache
+import gate_declared as _declared
 import gate_env as _gate_env
 import gate_log as _gate_log
-import plan as _plan
-import review_required as _review_required
+import gate_run as _gate_run
+import gitcmd as _gitcmd
+import integration_ready as _ready
+import risk as _risk
 
 EXIT_STANDS = 0
 EXIT_MISSING = 1
 EXIT_UNDETERMINABLE = 126
 
-_LOCAL_KINDS = ("gate", "quick", "task", "repo")
-
 LIMITS = (
-    "Attested locally: no pipeline certification is observed by this command.",
+    "Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline "
+    "certified it. Git-ignored files, the process environment, installed toolchains and external services are "
+    "not part of a tree's identity. A declared certifier is asked, never assumed.",
     "A review binds the files it declares and the changed files; an interaction with code the reviewer "
     "did not declare as context and that lies outside the plan Paths is covered only by the certification "
     "of the composed candidate. This is not a guarantee of semantic validity.",
 )
-
-
-def _provenance(entry: dict) -> str:
-    if any(isinstance(s, dict) and s.get("executionState") for s in entry.get("slots") or []):
-        return "engine"
-    if entry.get("kind") in _LOCAL_KINDS:
-        return "local"
-    return "unknown"
+_SETUP = ("not_invocable", "timeout")
 
 
 def _usable(entry: dict) -> bool:
     return isinstance(entry.get("slots"), list) and bool(entry["slots"]) and isinstance(entry.get("exit"), int)
 
 
-def _verification(root: str, change: str, tree: str) -> dict:
-    if not tree:
-        return {"state": "undeterminable", "provenance": None, "unattributable": 0,
-                "reason": "git cannot give the tree state here (not a git checkout?)"}
-    entries = _gate_log.read(_gate_log.root_log_path(root))
-    if change:
-        entries += _gate_log.read(_gate_log.ship_log_path(_gate_log.ship_state_path(root, change)))
-    entries = [e for e in entries if _usable(e)]
-    entries.sort(key=lambda e: float(e.get("at") or 0))
-    unattributable = sum(1 for e in entries if not e.get("treeState"))
-    matching = [e for e in entries if e.get("treeState") == tree]
-    out = {"unattributable": unattributable}
-    if not matching:
-        other = [e for e in entries if e.get("treeState")]
-        if other:
-            out.update(state="stale", provenance=None,
-                       reason="the %d recorded gate(s) judged a different tree" % len(other))
-        else:
-            out.update(state="missing", provenance=None, reason="no gate evidence is recorded for this tree"
-                       + (" (%d older entr%s carry no tree state: not attributable)"
-                          % (unattributable, "y" if unattributable == 1 else "ies") if unattributable else ""))
-        return out
-    last = matching[-1]  # a later red on the same tree outweighs an earlier pass
-    chosen = last
-    if last["exit"] == 0:
-        # Only greens after the latest red count; the strongest of them speaks for the tree, so a task
-        # gate run after a full gate does not hide it.
-        tail = []
-        for e in matching:
-            tail = [] if e["exit"] != 0 else tail + [e]
-        chosen = next((e for e in reversed(tail) if _level(e) == "full"), last)
-    deferred = _deferred(chosen)
-    out.update(
-        provenance=_provenance(chosen), tier=chosen.get("tier") or "default", exit=chosen["exit"],
-        at=chosen.get("at"), kind=chosen.get("kind"), deferred=deferred,
-        slots=[{"slot": s.get("slot"), "outcome": s.get("outcome"), "cached": bool(s.get("cached"))}
-               for s in chosen["slots"] if isinstance(s, dict)])
-    level = _level(chosen) if chosen["exit"] == 0 else ""
-    if level == "full":
-        out.update(state="passed", reason="")
-    elif level == "deferred":
-        out.update(state="deferred", reason="passed, but left to a certification this command does not observe: "
-                   + "; ".join(deferred[:5]))
-    elif level == "partial":
-        out.update(state="partial", reason="task-tier only: the tests the change reaches ran, not the project's "
-                   "full suite (run `rein gate --tier full`)")
-    elif level == "not_attributable":
-        out.update(state="not_attributable", reason="not attributable: the gate entry was written before zero-test "
-                   "recording, so it cannot say that tests ran (run `rein gate --tier full` again)")
-    elif level == "no_tests":
-        out.update(state="no_tests", reason="no tests ran: the gate passed with its test slot skipped, absent or running no test")
-    elif chosen["exit"] == _gate.EXIT_SETUP:
-        out.update(state="undeterminable", reason="the last gate on this tree could not run (a setup problem)")
+def _check_state(results: list) -> dict:
+    """The state of one check from its results on this tree, oldest first."""
+    last = results[-1]
+    out = {"at": last["at"]}
+    if last["outcome"] == "ok":
+        out["state"] = "no_tests" if last.get("zeroTests") else "passed"
+        if out["state"] == "passed" and last.get("testsObserved") == "unrecognised":
+            out["testsObserved"] = "unrecognised runner"
+        if any(r["outcome"] != "ok" for r in results[:-1]):
+            out["rerunAfterRed"] = True
     else:
-        out.update(state="failed", reason="the last gate on this tree failed (exit %s)" % chosen["exit"])
+        out["state"] = "setup" if last["outcome"] in _SETUP else "failed"
+        out["outcome"] = last["outcome"]
     return out
 
 
-def _deferred(entry: dict) -> list:
-    return [str(x) for key in ("certificationOwns", "verificationDeferred")
-            for x in (entry.get(key) if isinstance(entry.get(key), list) else [])]
-
-
-def _level(entry: dict) -> str:
-    """What a green entry proves: `deferred` (left to a certifier), `no_tests` (no `test` slot passed),
-    `partial` (the task tier: only the tests the change reaches) or `full`."""
-    if _deferred(entry):
-        return "deferred"
-    ran = [s for s in entry.get("slots") or [] if isinstance(s, dict) and s.get("slot") == "test"
-           and s.get("outcome") == "ok"]
-    if not any(s.get("zeroTests") is False for s in ran):
-        # a test slot with no `zeroTests` key is an entry from before the fact was recorded: it cannot say
-        # that a test ran, and it is never taken for a pass
-        return "not_attributable" if any("zeroTests" not in s for s in ran) else "no_tests"
-    return "partial" if entry.get("tier") == "task" else "full"
-
-
-def _normalized(command) -> str:
-    return " ".join(str(command or "").split())
-
-
-def _full_verification(root: str, change: str, tree: str, cfg: dict = None):
-    """The plan's `Verification [full]:` commands and whether each stands for this tree, or None when the
-    plan declares none (or there is none to read). Covered only by an attestation of that exact command on
-    this tree (a gate slot, or a deferred command the repo gate ran, that passed); else, with a declared
-    certifier (`gate.integrationReady`) it is deferred to it, which this command does not observe; else owed."""
-    cfg = cfg or _detect.resolve(root, facts=False)
-    doc = _plan.read_plan(root, source=cfg["plan"]["source"], change=change,
-                          configured=cfg["plan"].get("path", ""))
-    if not doc.get("exists"):
-        return None
-    repo = _gate_env.repo_name_of(root)
-    wanted = []
-    for task in doc.get("tasks") or []:
-        if task.get("repo") and task["repo"] != repo:
-            continue
-        for line in task.get("verifications") or []:
-            command = _normalized(line.get("command"))
-            if line.get("tier") == "full" and line.get("kind") == "command" and command and command not in wanted:
-                wanted.append(command)
-    if not wanted:
-        return None
-    entries = _gate_log.read(_gate_log.root_log_path(root))
-    if change:
-        entries += _gate_log.read(_gate_log.ship_log_path(_gate_log.ship_state_path(root, change)))
-    entries = sorted((e for e in entries if e.get("treeState") == tree and e.get("exit") == 0 and tree),
+def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> dict:
+    if not tree:
+        return {"state": "undeterminable", "checks": [], "reason": "git cannot give the tree state here (not a git checkout?)"}
+    if not ((cfg.get("commands") or {}).get("test") or "").strip() or not reqs:
+        return {"state": "undeterminable", "checks": [],
+                "reason": "no test command resolves for this project (stack unknown): set commands.test in "
+                          "flow.config.json"}
+    # A task-tier run is a partial run: it never stands for the repo, whatever it happened to run.
+    entries = sorted((e for e in _gate_log.read(_gate_log.root_log_path(root))
+                      if _usable(e) and e.get("tier") != "task"),
                      key=lambda e: float(e.get("at") or 0))
-    gate_cfg = cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {}
-    out = []
-    for command in wanted:
-        stood = None
-        for entry in entries:
-            ran = [s.get("command") for s in entry.get("slots") or []
-                   if isinstance(s, dict) and s.get("outcome") == "ok"]
-            ran += [str(x).split(" $ ", 1)[1] for x in entry.get("deferredRun") or []
-                    if str(x).startswith("exit 0 $ ")]
-            ran += [str(x).split(": ", 1)[0] for x in entry.get("deferredReused") or []]
-            if command in (_normalized(c) for c in ran):
-                stood = entry
-        if stood is not None:
-            out.append({"command": command, "state": "covered", "provenance": _provenance(stood)})
-        elif gate_cfg.get("integrationReady"):
-            out.append({"command": command, "state": "deferred", "to": "gate.integrationReady",
-                        "reason": "left to the declared certifier; its result is not observed here"})
+    on_tree = [e for e in entries if e.get("treeState") == tree]
+    other_policy = [e for e in on_tree if e.get("policyDigest") != digest]
+    on_tree = [e for e in on_tree if e.get("policyDigest") == digest]  # run under another policy: not attributable
+    results: dict = {}
+    last_green, last_unexplained = 0.0, None
+    for e in on_tree:
+        at = float(e.get("at") or 0)
+        slots = [s for s in e["slots"] if isinstance(s, dict) and s.get("outcome") not in (None, "skipped")]
+        if e["exit"] == 0:
+            last_green = at
+        elif all(s.get("outcome") == "ok" for s in slots):
+            last_unexplained = e  # red for a reason no check says: its own green results are not trusted
+            continue
+        for s in slots:
+            key = (s.get("slot"), _gate_run.normalized(s.get("executedCommand") or s.get("command")))
+            results.setdefault(key, []).append(dict(s, at=at))
+    checks, by_id, keys = [], {}, set()
+    for c in reqs:
+        key = (c["id"], _gate_run.normalized(c["command"]))
+        keys.add(key)
+        item = {"id": c["id"], "command": c["command"], "kind": c["kind"]}
+        if c.get("covered") or c["kind"] == "owed":
+            item["state"] = "covered" if c.get("covered") else "owed"
+        elif c.get("sameAs"):
+            item.update(by_id.get(c["sameAs"], {"state": "missing"}), id=c["id"], command=c["command"],
+                        kind=c["kind"], sameAs=c["sameAs"])
+        elif key in results:
+            item.update(_check_state(results[key]))
         else:
-            out.append({"command": command, "state": "owed",
-                        "reason": "no gate attested this exact command on this tree, and no certifier is declared"})
-    states = {item["state"] for item in out}
-    return {"state": "owed" if "owed" in states else "deferred" if "deferred" in states else "covered",
-            "commands": out}
+            item["state"] = "missing"
+        by_id[c["id"]] = item
+        checks.append(item)
+    for key, found in sorted(results.items(), key=lambda kv: str(kv[0])):
+        if key not in keys and found[-1]["outcome"] != "ok":  # red on this tree, whether or not it is required here
+            checks.append({"id": key[0], "command": key[1], "kind": "other",
+                           **_check_state(found), "reason": "ran on this tree and is not green"})
+    states = {c["state"] for c in checks}
+    reasons = {"failed": "failed (%s)", "setup": "could not run (%s)", "no_tests": "ran no test",
+               "missing": "no result on this tree", "owed": "not a runnable command: owed, nothing can stand for it"}
+    problems = ["%s: %s" % (c["id"], reasons[c["state"]] % c.get("outcome") if "%s" in reasons[c["state"]]
+                            else reasons[c["state"]]) for c in checks if c["state"] in reasons]
+    if last_unexplained is not None and float(last_unexplained.get("at") or 0) >= last_green:
+        problems.append("the last gate on this tree exited %s with no failing check: %s"
+                        % (last_unexplained["exit"], str(last_unexplained.get("reason") or "no reason recorded")[:200]))
+        states.add("failed")
+    if not on_tree:
+        problems.insert(0, ("%d gate(s) on this tree ran under another policy (review, risky paths, certifier, "
+                            "alwaysRun or areas changed since): not attributable" % len(other_policy)) if other_policy
+                        else "no gate evidence is recorded for this tree")
+    state = ("undeterminable" if "setup" in states else "failed" if states & {"failed", "no_tests"}
+             else "missing" if states & {"missing", "owed", "not_observed"} else "passed")
+    return {"state": state, "checks": checks, "reason": "; ".join(problems[:8])}
 
 
-def _declared_risk(root: str, change: str, cfg: dict) -> tuple:
-    """`(tasks that declare Risk, whether a plan was read)`: any task of the plan, whatever its repo."""
-    doc = _plan.read_plan(root, source=cfg["plan"]["source"], change=change,
-                          configured=cfg["plan"].get("path", ""))
-    if not doc.get("exists"):
-        return [], False
-    return [t.get("id") or "?" for t in doc.get("tasks") or [] if t.get("risk")], True
+def _certify(root: str, change: str, base_sha: str, verification: dict) -> dict:
+    """The checks the declared certifier covers are not required to run here: it is asked, with its own
+    `status` verb, and only `integrated`/`published` counts. Anything else (pending, queued, unknown, not
+    reachable) is `certifier: <state>`, not observed, and the change is not yet certified."""
+    covered = [c for c in verification["checks"] if c["state"] == "covered"]
+    if not covered:
+        return verification
+    payload, _branch, why = _ready.status(root, base_sha, change) if base_sha else (None, "", "no base is known")
+    said = (payload or {}).get("state") or ""
+    ok = said in ("integrated", "published")
+    for c in covered:
+        c.update(state="certified" if ok else "not_observed",
+                 reason="certifier: %s" % (said if said else "unreachable (%s)" % (why or "no state")))
+    if not ok and verification["state"] == "passed":
+        verification = dict(verification, state="missing", reason="; ".join(
+            "%s: %s" % (c["id"], c["reason"]) for c in covered[:8]) + " -- not observed, so not yet certified")
+    return verification
 
 
-def _requirement(root: str, change: str, cfg: dict) -> dict:
-    """Whether this change must have a review, per `review.required` (default `risk`) and the plan."""
-    policy = _review_required.read(cfg)
-    mode = policy["mode"]
-    if mode == "always":
-        return {"required": True, "requirement": mode, "why": "review.required: always"}
-    if mode == "never":
-        return {"required": False, "requirement": mode, "why": "review.required: never"}
-    risky, read = _declared_risk(root, change, cfg)
+def _review_required(root: str, cfg: dict, base_sha: str, base_cfg, changed, doc: dict, primary: bool,
+                     repo: str) -> dict:
+    """Whether this change must have a review, per `review.required` and `review.riskyPaths` as the BASE has
+    them (default `risk`), the plan and the files that changed."""
+    if base_cfg is None and base_sha:
+        return {"undeterminable": "flow.config.json at the base %s does not parse" % base_sha[:12]}
+    policy_cfg = base_cfg if isinstance(base_cfg, dict) and base_sha else cfg
+    policy = _risk.read(policy_cfg)
+    problems = policy["errors"] + [e for e in _risk.errors(cfg) if e not in policy["errors"]]
+    if problems:
+        return {"undeterminable": "invalid configuration: " + "; ".join(problems)}
+    out = {"requirement": policy["mode"], "policyFrom": "base" if base_sha else "working tree (no base)"}
+    changes = _risk.policy_changes(base_cfg, _risk.work_config(root)) if base_sha and isinstance(base_cfg, dict) else []
+    if changes:
+        return dict(out, required=True, why="the change modifies %s: a change does not waive its own review"
+                    % ", ".join(changes))
+    if policy["mode"] == "always":
+        return dict(out, required=True, why="review.required: always")
+    if policy["mode"] == "never":
+        return dict(out, required=bool(not base_sha), why="review.required: never" if base_sha else
+                    "no base: review.required: never is read from the change itself")
+    plan_text = ""
+    if doc.get("exists"):
+        try:
+            with open(doc["path"], encoding="utf-8", errors="replace") as fh:
+                plan_text = fh.read()
+        except OSError:
+            pass
+        problems = _risk.lint(plan_text)
+        if problems:
+            return {"undeterminable": "the plan has a Risk line that is not read: "
+                    + "; ".join("%s %s" % p for p in problems[:5])}
+    tasks = [t for t in doc.get("tasks") or [] if primary or not t.get("repo") or t.get("repo") == repo]
+    found = _risk.plan_risk({"tasks": tasks})
+    risky = _risk.risky_files(changed, policy["extra"]) if changed is not None else []
+    out["waived"] = found["waived"]
+    if found["declared"]:
+        return dict(out, required=True, why="the plan declares Risk on %s" % ", ".join(found["declared"][:5]))
     if risky:
-        return {"required": True, "requirement": mode, "why": "the plan declares Risk on %s" % ", ".join(risky[:5])}
-    if not read:
-        # Risk is declared only in a plan: with none read it is unknown, not absent.
-        return {"required": True, "requirement": mode, "planRead": False,
-                "why": "no plan read: pass --change, or set review.required"}
-    return {"required": False, "requirement": mode, "why": "no declared risk", "planRead": True}
+        return dict(out, required=True, why="changed files fall in risk classes: " + ", ".join(
+            "%s (%s)" % (f, "/".join(c)) for f, c in risky[:5]))
+    if found["paths"]:
+        return dict(out, required=True, why="plan Paths fall in risk classes with no Risk declared: " + ", ".join(
+            "%s %s" % p for p in found["paths"][:5]))
+    if changed is None:
+        return dict(out, required=True, planRead=bool(doc.get("exists")),
+                    why="no base is known, so which files changed is not: pass --base, or set review.required")
+    return dict(out, required=False, planRead=bool(doc.get("exists")),
+                why="no declared risk and no risky path" + (
+                    "; Risk: none waiver on %s" % ", ".join(found["waived"]) if found["waived"] else ""))
 
 
-def _review(root: str, change: str, base: str) -> dict:
-    result = _gate.check_review(root, change, base)
+def _review(root: str, change: str, base_arg: str, **ctx) -> dict:
+    result = _gate.check_review(root, change, base_arg)
     episode = _gate.latest_episode(root, change) or {}
-    state = result["state"]
     out = {
-        "state": state,
-        "coverage": result.get("coverage"),
-        "provenance": ("local" if episode.get("rein_version") else "unknown") if episode else None,
-        "reviewer": result.get("reviewer") or None,
-        "base": episode.get("base"),
-        "uncovered": result.get("uncovered") or [],
-        "changed": result.get("changed") or [],
-        "base_moved": bool(result.get("base_moved")),
-        "note": result.get("note") or "",
+        "state": result["state"], "coverage": result.get("coverage"),
+        "reviewer": result.get("reviewer") or None, "base": episode.get("base"),
+        "uncovered": result.get("uncovered") or [], "changed": result.get("changed") or [],
+        "base_moved": bool(result.get("base_moved")), "note": result.get("note") or "",
         "reason": result.get("reason") or "",
     }
-    if state == "unverified":
-        out["reason"] = ("approved and its files unchanged, but the episode records no base: which files "
-                         "changed was not compared (re-record with --base, or pass --base)")
-    return out
+    need = _review_required(root, **ctx)
+    if "undeterminable" in need:
+        return dict(out, state="undeterminable", reason=need["undeterminable"], required=True, why="")
+    return dict(out, **need)
 
 
 @contextlib.contextmanager
 def read_only_git(root: str):
-    """Git, for the length of the block, can neither take optional locks nor refresh the real index.
+    """Git, for the length of the block, can neither take optional locks nor refresh `root`'s real index.
 
     `git status` and `git diff` rewrite `.git/index` when a file's stat info changed but not its content.
-    That is harmless to the tree and still a write, so they get a private copy of the index instead."""
-    names = ("GIT_OPTIONAL_LOCKS", "GIT_INDEX_FILE")
-    saved = {n: os.environ.get(n) for n in names}
-    scratch = ""
+    That is harmless to the tree and still a write, so `root` gets a private copy of the index instead."""
+    saved = os.environ.get("GIT_OPTIONAL_LOCKS")
+    scratch, key = "", os.path.realpath(root)
     try:
         os.environ["GIT_OPTIONAL_LOCKS"] = "0"
-        try:
-            index = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-path", "index"],
-                                   capture_output=True, text=True, timeout=30).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            index = ""
+        code, index = _gitcmd.run(root, "rev-parse", "--path-format=absolute", "--git-path", "index", timeout=30)
+        index = index.strip() if code == 0 else ""
         if index and os.path.isfile(index):
             scratch = tempfile.mkdtemp(prefix="rein-status-")
             shutil.copyfile(index, os.path.join(scratch, "index"))
-            os.environ["GIT_INDEX_FILE"] = os.path.join(scratch, "index")
+            _gitcmd.PRIVATE_INDEX[key] = os.path.join(scratch, "index")
         yield
     finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
+        if saved is None:
+            os.environ.pop("GIT_OPTIONAL_LOCKS", None)
+        else:
+            os.environ["GIT_OPTIONAL_LOCKS"] = saved
+        _gitcmd.PRIVATE_INDEX.pop(key, None)
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)
 
 
-def collect(root: str, change: str = "", base: str = "") -> dict:
-    root = os.path.abspath(root)
-    with read_only_git(root):
-        return _collect(root, change, base)
+def collect(roots, change: str = "", base: str = "") -> dict:
+    """Every root judged, the first one the plan's. A plan that names a repo no root was given for is not
+    judged for it: the result is not standing and names the repos."""
+    roots = [os.path.abspath(r) for r in ([roots] if isinstance(roots, str) else roots)]
+    with read_only_git(roots[0]):
+        plan_doc = {}
+        results = []
+        for i, root in enumerate(roots):
+            results.append(_collect(root, change, base, primary=i == 0, plan_doc=plan_doc))
+    top = results[0]
+    names = {_gate_env.repo_name_of(r) for r in roots}
+    asked = sorted({t["repo"] for t in plan_doc.get("tasks") or [] if t.get("repo")} - names)
+    code = max((r["exit"] for r in results), key=lambda c: {EXIT_STANDS: 0, EXIT_MISSING: 1, EXIT_UNDETERMINABLE: 2}[c])
+    if asked and code == EXIT_STANDS:
+        code = EXIT_MISSING
+    top = dict(top, exit=code, stands=code == EXIT_STANDS)
+    if len(results) > 1:
+        top["repos"] = results[1:]
+    if asked:
+        top["notJudged"] = asked
+    return top
 
 
-def _collect(root: str, change: str, base: str) -> dict:
-    tree = _gate_cache.tree_state(root)
-    head = _gate_cache._git(root, "rev-parse", "HEAD")
+def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dict) -> dict:
+    snap = _gate_cache.snapshot(root)
+    tree = snap["state"] if snap else ""
     cfg = _detect.resolve(root, facts=False)
-    verification = _verification(root, change, tree)
-    if not (cfg.get("commands") or {}).get("test", "").strip() and verification["state"] != "undeterminable":
-        verification = dict(verification, state="undeterminable", provenance=None,
-                            reason="no test command resolves for this project (stack unknown): "
-                            "set commands.test in flow.config.json")
-    review = _review(root, change, base)
-    policy_errors = _review_required.errors(cfg)
-    if policy_errors:
-        review = dict(review, state="undeterminable", reason="invalid configuration: " + "; ".join(policy_errors),
-                      required=True, requirement="", why="")
-    else:
-        review.update(_requirement(root, change, cfg))
-    owed = _full_verification(root, change, tree, cfg)
+    repo = _gate_env.repo_name_of(root)
+    base_why = ""
+    try:
+        base_sha = _gate.review_base(root, base_arg)
+    except _gate.Undeterminable as exc:
+        base_sha, base_why = "", str(exc)
+    base_cfg = _risk.base_config(root, base_sha) if base_sha else None
+    changed = _gate_run.changed_since(root, base_sha)[0] if base_sha else None
+    doc = plan_doc if plan_doc else _gate_run.read_plan(root, cfg, change, base_cfg)
+    if not plan_doc:
+        plan_doc.update(doc)
+    try:
+        certifier = _ready.certifier(base_cfg if isinstance(base_cfg, dict) else cfg)
+        if certifier["errors"]:
+            raise _declared.ConfigError("invalid gate configuration: " + "; ".join(certifier["errors"]))
+        reqs = _gate_run.requirements(root, cfg, base_sha, changed, doc, repo, certifier["covers"])
+        verification = _verification(root, tree, reqs, cfg, _gate_run.policy_digest(cfg, base_cfg))
+        verification = _certify(root, change, base_sha, verification)
+    except _declared.ConfigError as exc:  # a malformed gate.* key is a setup problem, not a verdict
+        verification = {"state": "undeterminable", "checks": [], "reason": str(exc)}
+    review = _review(root, change, base_arg, cfg=cfg, base_sha=base_sha, base_cfg=base_cfg, changed=changed,
+                     doc=doc, primary=primary, repo=repo)
+    if base_why:
+        review["baseNote"] = base_why
     review_ok = review["state"] == "approved" or (review["state"] == "missing" and not review["required"])
     if "undeterminable" in (verification["state"], review["state"]):
         code = EXIT_UNDETERMINABLE
-    elif verification["state"] == "passed" and review_ok and (owed is None or owed["state"] == "covered"):
+    elif verification["state"] == "passed" and review_ok:
         code = EXIT_STANDS
     else:
         code = EXIT_MISSING
-    return dict({
-        "root": root, "change": change,
-        "tree": {"state": tree, "head": head.decode("utf-8", "replace").strip() if head else ""},
+    return {
+        "root": root, "change": change, "repo": repo,
+        "tree": {"state": tree, "head": snap["head"] if snap and snap["head"] != "unborn" else ""},
         "verification": verification, "review": review,
-        "pipeline": {"observed": False, "note": "not observed: status runs nothing; ask the project's boundary"},
         "guarantee": "attested locally",
         "limits": list(LIMITS),
         "stands": code == EXIT_STANDS, "exit": code,
-    }, **({"fullVerification": owed} if owed is not None else {}))
+    }
 
 
 def render(result: dict) -> str:
-    v, r = result["verification"], result["review"]
-    lines = ["status: %s%s" % (result["root"], " (change %s)" % result["change"] if result["change"] else ""),
-             "  tree     : %s  head %s" % ((result["tree"]["state"] or "unknown")[:12],
-                                           (result["tree"]["head"] or "none")[:12])]
-    ver = "  verification: %s" % {"partial": "task-tier only", "no_tests": "no tests ran",
-                                          "not_attributable": "not attributable (written before zero-test recording)"}.get(v["state"], v["state"])
-    if v.get("provenance"):
-        ver += " [%s] tier=%s exit=%s" % (v["provenance"], v.get("tier"), v.get("exit"))
-    lines.append(ver)
-    if v.get("slots"):
-        lines.append("    slots: " + ", ".join("%s=%s%s" % (s["slot"], s["outcome"], " (cached)" if s["cached"] else "")
-                                               for s in v["slots"]))
-    if v.get("reason"):
-        lines.append("    " + v["reason"])
-    f = result.get("fullVerification")
-    if f:
-        lines.append("  [full] verification: %s" % f["state"])
-        for item in f["commands"]:
-            lines.append("    %s: %s%s" % (item["state"], item["command"],
-                                         " [%s]" % item["provenance"] if item.get("provenance") else
-                                         " (%s)" % item["reason"] if item.get("reason") else ""))
-    rev = "  review      : %s" % r["state"].replace("_", " ")
-    if r["state"] == "missing" and r.get("required") is False:
-        rev = "  review      : not required (%s)" % r.get("why")
-    if r.get("provenance"):
-        rev += " [%s]" % r["provenance"]
-    if r.get("coverage"):
-        rev += " coverage=%s" % r["coverage"]
-    lines.append(rev)
-    for key, label in (("uncovered", "changed but not reviewed"), ("changed", "changed since approval")):
-        if r.get(key):
-            lines.append("    %s: %s" % (label, ", ".join(r[key][:10])))
-    for key in ("reason", "note"):
-        if r.get(key):
-            lines.append("    " + r[key])
-    if r["state"] == "missing" and r.get("required") and r.get("planRead") is False:
-        lines.append("    " + r["why"])
-    lines.append("  pipeline    : %s" % result["pipeline"]["note"])
-    lines.append("  guarantee   : %s" % result["guarantee"])
+    lines = _render_root(result)
+    for other in result.get("repos") or []:
+        lines.append("")
+        lines += _render_root(other, head="status")
+    if result.get("notJudged"):
+        lines.append("  not judged: %s -- the plan names repos no root was given for (rein status <root> <root>...)"
+                     % ", ".join(result["notJudged"]))
     verdict = {EXIT_STANDS: "evidence stands for this tree", EXIT_MISSING: "evidence is missing or stale",
                EXIT_UNDETERMINABLE: "cannot determine"}[result["exit"]]
     lines.append("=> %s" % verdict)
     lines += ["  note: " + text for text in result["limits"]]
     return "\n".join(lines)
+
+
+def _render_root(result: dict, head: str = "status") -> list:
+    v, r = result["verification"], result["review"]
+    lines = ["%s: %s%s" % (head, result["root"], " (change %s)" % result["change"] if result["change"] else ""),
+             "  tree     : %s  head %s" % ((result["tree"]["state"] or "unknown")[:12],
+                                           (result["tree"]["head"] or "none")[:12]),
+             "  verification: %s" % v["state"]]
+    for c in v.get("checks") or []:
+        line = "    %-18s %s" % (c["id"], {"passed": "passed", "failed": "FAILED", "setup": "could not run",
+                                           "no_tests": "ran no test", "missing": "no result on this tree",
+                                           "owed": "OWED (not a runnable command)", "certified": "certified",
+                                           "covered": "covered by the certifier", "not_observed": "not observed"}.get(c["state"], c["state"]))
+        if c.get("rerunAfterRed"):
+            line += " (passed on a rerun after a red)"
+        if c.get("testsObserved"):
+            line += " (tests observed: %s)" % c["testsObserved"]
+        if c["state"] in ("owed", "not_observed", "certified") or c["kind"] in ("full", "other"):
+            line += "  %s" % (c.get("reason") or c["command"])[:90]
+        lines.append(line)
+    if v.get("reason") and v["state"] != "passed":
+        lines.append("    " + v["reason"])
+    rev = "  review      : %s" % r["state"].replace("_", " ")
+    if r["state"] == "missing" and r.get("required") is False:
+        rev = "  review      : not required (%s)" % r.get("why")
+    if r.get("coverage") and r["state"] != "missing":
+        rev += " coverage=%s" % r["coverage"]
+    lines.append(rev)
+    for key, label in (("uncovered", "changed but not reviewed"), ("changed", "changed since approval")):
+        if r.get(key):
+            lines.append("    %s: %s" % (label, ", ".join(r[key][:10])))
+    for key in ("reason", "note", "baseNote"):
+        if r.get(key) and not (key == "reason" and r["state"] == "missing" and r.get("required") is False):
+            lines.append("    " + r[key])
+    if r["state"] == "missing" and r.get("required"):
+        lines.append("    required: " + (r.get("why") or ""))
+    return lines
