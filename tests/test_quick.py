@@ -177,6 +177,18 @@ class VerdictTests(unittest.TestCase):
             self.assertEqual(quick.verdict(mixed), "setup", outcome)
 
 
+    def test_a_zero_test_run_is_unproven_not_a_setup_problem(self):
+        zero = FakeResult("test", "proves_nothing", 0, error="the test command ran no tests")
+        zero.zero_tests = True
+        self.assertEqual(quick.verdict([FakeResult("lint"), zero]), "unproven")
+        text = quick.summary([FakeResult("lint"), zero], {}, [])
+        self.assertEqual(text.splitlines()[0], "verdict: unproven")
+        self.assertIn("the test command ran no tests", text)
+        # everything else keeps its label
+        self.assertEqual(quick.verdict([zero, FakeResult("lint", "timeout", None)]), "setup")
+        self.assertEqual(quick.verdict([zero, FakeResult("lint", "failed", 1)]), "red")
+        self.assertEqual(quick.verdict([FakeResult("test", "proves_nothing", 0)]), "setup")
+
     def test_a_skipped_slot_is_no_verdict(self):
         """Skipped by design: after a failing slot (fail fast), or no test affected by the change."""
         self.assertEqual(quick.verdict([FakeResult("lint"), FakeResult("test", "skipped", None)]), "green")
