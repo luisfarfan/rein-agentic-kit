@@ -346,8 +346,29 @@ class TaskTest(Project):
         self.assertEqual((code, self.runs()), (0, ["lint", "typecheck"]))
         test = payload["report"]["results"]["test"]
         self.assertEqual(test["outcome"], "skipped")
-        self.assertNotIn("deferred", test)  # the Verification is the evidence, not a deferral
+        # The Verification stands for the task, never for the project suite: that is owed to the full gate
+        # (or the declared certifier), recorded like `deferred` so the log and `rein status` show it.
+        self.assertEqual(test["deferred"], {"command": self.cmd("FULL"), "to": "the full gate",
+                                            "key": "verificationDeferred"})
         self.assertEqual(payload["report"]["declared"]["taskTest"]["replacedBy"], "the task's Verification")
+        [entry] = self.log_entries()
+        self.assertEqual(entry["verificationDeferred"], [self.cmd("FULL")])
+
+    def test_affected_with_a_verification_is_not_a_standing_pass_in_status(self):
+        self.init(self.plain(), {"taskTest": "affected"})
+        self.write("src/cash/model.py", "x = 2\n")
+        self.gate("--tier", "task", "--base", self.base, "--no-cache", "--task-verification")
+        res = self.rein("status", self.root, "--json")
+        result = json.loads(res.stdout)
+        self.assertEqual(result["verification"]["state"], "deferred", result["verification"])
+        self.assertEqual((res.returncode, result["stands"]), (1, False))
+
+    def test_a_declared_certifier_owns_what_the_verification_does_not_cover(self):
+        self.init(self.plain(), {"taskTest": "affected", "integrationReady": ["scripts/ready"]})
+        self.write("src/cash/model.py", "x = 2\n")
+        _code, payload = self.gate("--tier", "task", "--base", self.base, "--no-cache", "--task-verification")
+        test = payload["report"]["results"]["test"]
+        self.assertEqual((test["deferred"]["to"], test["deferred"]["key"]), ("gate.integrationReady", "certificationOwns"))
 
     def test_affected_without_a_selectable_verification_falls_back_to_full_and_says_so(self):
         self.init(self.plain(), {"taskTest": "affected"})

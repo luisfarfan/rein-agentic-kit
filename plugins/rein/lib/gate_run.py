@@ -199,9 +199,13 @@ def _slot_plan(root, resolved, tier, only, unit_only, base, changed, defer_full_
             skipped["test"] = {"why": why, "deferred": {"command": commands["test"], "to": who, "key": key}}
             note.update(applied=True, deferred={"command": commands["test"], "to": who})
         elif info["mode"] == "full" and has_test and task_test == "affected" and task_verification:
-            skipped["test"] = ("the task's own Verification stands in for the project-wide test command "
-                               "(gate.taskTest: affected): the affected selection is the full suite")
-            note.update(applied=True, replacedBy="the task's Verification")
+            # The Verification stands for the task, not for the project suite: that is still owed, to the
+            # declared certifier or the full gate, and recorded so the log and `rein status` say so.
+            who, key = _declared.certifier(resolved)
+            why = ("the task's own Verification stands in for the project-wide test command "
+                   "(gate.taskTest: affected): the affected selection is the full suite, owed to %s" % who)
+            skipped["test"] = {"why": why, "deferred": {"command": commands["test"], "to": who, "key": key}}
+            note.update(applied=True, replacedBy="the task's Verification", deferred={"command": commands["test"], "to": who})
         elif info["mode"] == "full" and has_test:
             steps.append(("test", commands["test"], commands["test"]))
             if task_test == "affected":
