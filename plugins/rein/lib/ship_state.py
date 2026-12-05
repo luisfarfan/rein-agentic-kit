@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Optional
 
 import gate_log as _gate_log
+import verify as _verify
 from version import VERSION
 
 
@@ -148,6 +149,10 @@ class TaskState:
     # did not run: the repo gate runs them once, or the integration's certification owns them.
     # Set by each green gate verdict; never a pass of this task.
     deferred: list = field(default_factory=list)
+    # The plan's Verification lines (plan.parse_tasks_md `verifications`) of a task that declares more than
+    # one, a bare-path test target or a `[full]` line (verify.uses_verification_list); [] otherwise, and the
+    # task is then judged by `verification` alone, as it always was.
+    verifications: list = field(default_factory=list)
 
 
 @dataclass
@@ -364,7 +369,17 @@ def _task_state(task: dict, default_repo: str) -> TaskState:
         gate=str(task.get("gate") or ""),
         paths=parse_paths(task.get("paths")),
         gate_config=bool(task.get("gateConfig")),
+        verifications=_verification_lines(task),
     )
+
+
+def _verification_lines(task: dict) -> list:
+    """The task's Verification lines when execution must read them all (verify.uses_verification_list), else []."""
+    entries = task.get("verifications")
+    if not isinstance(entries, list) or not _verify.uses_verification_list(entries):
+        return []
+    return [{k: e.get(k) for k in ("raw", "kind", "command", "targets", "tier")} for e in entries
+            if isinstance(e, dict)]
 
 
 def from_plan(plan: dict, default_repo: str, change: str = "") -> ShipState:
@@ -398,6 +413,7 @@ def reconcile(state: ShipState, plan: dict, default_repo: str) -> ShipState:
             existing.deps = fresh.deps
             existing.human_review = fresh.human_review
             existing.verification = fresh.verification
+            existing.verifications = fresh.verifications
             existing.type = fresh.type
             existing.gate = fresh.gate
             existing.paths = fresh.paths
