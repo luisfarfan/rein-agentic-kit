@@ -102,8 +102,8 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
         plugin_root = os.path.join(REPO_ROOT, "plugins", "rein")
         rein_on_path = shutil.which("rein") or "(not on PATH -- call it via $CLAUDE_PLUGIN_ROOT/bin/rein)"
         ledger_path = os.path.join(self.home, ".claude", "rein", "runs.jsonl")
-        with open(REIN_BIN, encoding="utf-8") as fh:
-            rein_version = re.search(r'^VERSION\s*=\s*"([^"]+)"', fh.read(), re.M).group(1)
+        import version as _version  # noqa: E402 -- the single source `bin/rein` imports
+        rein_version = _version.VERSION
         # The capabilities section reports what is actually on THIS machine's
         # PATH (and in this throwaway root) -- hardcoding a literal tool list
         # would pin this host's tooling into a portable test. Deriving it the
