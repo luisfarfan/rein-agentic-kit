@@ -47,7 +47,7 @@ Usage: `/rein:rein-audit [change-name]`
    you can, the criterion is not met, whatever the suite says.
 6. **Declare what you reviewed.** Take the changed files from git, never from memory:
    `git diff --name-status --no-renames $(git merge-base <base> HEAD)` plus
-   `git ls-files --others --exclude-standard`. Declare every one, a deleted file too, by name (it is
+   `git ls-files --others --exclude-standard` (skip `.rein/`). Declare every one, a deleted file too, by name (it is
    recorded as deleted), and the **context files** you actually read: the contract the change
    consumes, the model it extends, the permission it invokes (the plan's `Paths` and dependencies are
    candidates, not a list to copy). A context file that later changes makes the review stale. Rein
