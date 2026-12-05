@@ -144,6 +144,40 @@ class TestRuleFiles(Project):
         self.assertIn("AGENTS.md", "\n".join(pb.render(pb.gather(self.root))))
 
 
+BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins", "rein", "bin", "rein")
+
+
+class TestDoctorFlagsLocalOnlyRules(Project):
+    def doctor(self, *args):
+        env = dict(os.environ, HOME=self.tmp.name)
+        return subprocess.run([sys.executable, BIN, "doctor", self.root, *args], capture_output=True, text=True,
+                              env=env, timeout=60)
+
+    def committed_and_local(self):
+        self.repo()
+        self.write("AGENTS.md")
+        self.write("CLAUDE.local.md")
+        git(self.root, "add", "AGENTS.md")
+        git(self.root, "commit", "-q", "-m", "init")
+
+    def test_doctor_names_a_rule_file_that_will_not_reach_workers(self):
+        self.committed_and_local()
+        out = self.doctor().stdout
+        self.assertIn("rule files  : AGENTS.md, CLAUDE.local.md (LOCAL ONLY)", out)
+        self.assertIn("WARNING: CLAUDE.local.md are only in this checkout", out)
+
+    def test_doctor_json_carries_the_rule_files_additively(self):
+        self.committed_and_local()
+        report = json.loads(self.doctor("--json").stdout)
+        self.assertEqual(report["ruleFiles"], [{"path": "AGENTS.md", "reaches": True},
+                                               {"path": "CLAUDE.local.md", "reaches": False}])
+        self.assertIn("project", report)
+
+    def test_doctor_says_nothing_new_without_rule_files(self):
+        self.repo()
+        self.assertNotIn("rule files", self.doctor().stdout)
+
+
 class TestClassify(unittest.TestCase):
     def test_the_class_is_read_leniently(self):
         for text in ("operational: how do I run the tests?", "Operational - how do I run the tests?",
