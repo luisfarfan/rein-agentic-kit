@@ -20,7 +20,9 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
+sys.path.insert(0, HERE)
 import gate  # noqa: E402
+from review_fixture import record_legacy  # noqa: E402
 import quick  # noqa: E402
 import quick_driver  # noqa: E402
 import ship  # noqa: E402
@@ -811,8 +813,9 @@ class DoneCase(unittest.TestCase):
 
     def reviewer(self, verdict, findings=(), files=("src/auth/login.ts",)):
         def play():
-            gate.record_review(self.ws, "quick-quick-fix", verdict, list(files), list(findings),
-                               "opus-reviewer")
+            # A 2.5.2-style episode: one written by this REIN without --base never approves.
+            record_legacy(gate.record_review, self.ws, "quick-quick-fix", verdict, list(files), list(findings),
+                          "opus-reviewer")
         return play
 
     def done(self, *, run=None, orca=None, cwd=None, env=None, clock=None, **kw):

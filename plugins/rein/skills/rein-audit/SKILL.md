@@ -56,7 +56,7 @@ Usage: `/rein:rein-audit [change-name]`
 7. **Record the verdict:**
 
    ```bash
-   rein review record --change <name> --base <ref the change started from> \
+   rein review record --change <name> --base <ref the change started from, required to approve> \
      --verdict APPROVED|CHANGES_REQUESTED --files <comma-separated> --reviewer <who-you-are> \
      --findings "BLOCKING: ...|IMPORTANT: ...|SUGGESTION: ..."
    ```
@@ -83,7 +83,8 @@ Usage: `/rein:rein-audit [change-name]`
 changed: an `APPROVED` verdict is valid **only for the exact code reviewed**. With a base recorded it also
 fails for any file that changed since the base and was never reviewed, or when a moved base touched a
 reviewed file or the plan's `Paths`; it exits 126 when the required files cannot be determined, and a
-review recorded without `--base` reports `coverage: unverified`. If anything is edited afterwards the
+review recorded without `--base` by this REIN never approves ("recorded without --base: re-record with
+--base <ref>"; only an older episode with no `rein_version` stays `unverified`). If anything is edited afterwards the
 review is stale and must be re-run. Run it before merging or archiving.
 
 This is also why you must not modify product code during a review — you would make your own

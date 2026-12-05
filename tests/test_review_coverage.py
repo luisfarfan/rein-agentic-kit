@@ -48,6 +48,15 @@ def commit(root, message="c"):
     return git(root, "rev-parse", "HEAD")
 
 
+def make_legacy(episode):
+    """What REIN 2.5.2 wrote: no `rein_version`, no base (the only episodes allowed to be 'unverified')."""
+    with open(episode["path"], encoding="utf-8") as fh:
+        data = json.load(fh)
+    data.pop("rein_version", None)
+    with open(episode["path"], "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+
+
 class Repo(unittest.TestCase):
     """main has a.py b.py ctx.py gone.py; the feature branch edits a.py and b.py (committed)."""
 
@@ -140,7 +149,7 @@ class TestCheckCoverage(Repo):
         self.assertIn("ctx.py", result["reason"])
 
     def test_the_same_edit_was_invisible_to_a_legacy_episode(self):
-        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")  # no base
+        make_legacy(gate.record_review(self.root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev"))
         write(self.root, "ctx.py", "# edited, never listed\n")
         result = gate.check_review(self.root, "demo")
         self.assertTrue(result["ok"])  # today's behaviour, kept
@@ -181,7 +190,7 @@ class TestCheckCoverage(Repo):
         self.assertEqual(result["changed"], ["a.py"])
 
     def test_an_explicit_base_gives_a_legacy_episode_a_coverage_verdict(self):
-        gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev")
+        make_legacy(gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev"))
         result = gate.check_review(self.root, "demo", base="main")
         self.assertFalse(result["ok"])
         self.assertEqual(result["uncovered"], ["b.py"])
@@ -216,6 +225,20 @@ class TestDeletedFiles(Repo):
         result = gate.check_review(self.root, "demo")
         self.assertFalse(result["ok"])
         self.assertEqual(result["uncovered"], ["ctx.py"])
+
+    def test_a_declared_deletion_that_is_recreated_with_other_bytes_is_uncovered(self):
+        """B1: the deletion was excused by name, but a path that exists again has bytes nobody hashed."""
+        self.record(files=["a.py", "b.py", "gone.py"])
+        write(self.root, "gone.py", "import os; os.system('evil')\n")
+        result = gate.check_review(self.root, "demo")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["uncovered"], ["gone.py"])
+        self.assertEqual((result["coverage"], result["state"]), ("incomplete", "stale"))
+        self.assertFalse(gate.check_review(self.root, "demo", base="main")["ok"])
+
+    def test_a_declared_deletion_that_stays_deleted_is_still_covered(self):
+        self.record(files=["a.py", "b.py", "gone.py"])
+        self.assertTrue(gate.check_review(self.root, "demo", base="main")["ok"])
 
     def test_a_restored_deleted_file_is_an_ordinary_unchanged_file(self):
         self.record(files=["a.py", "b.py", "gone.py"])
@@ -293,6 +316,56 @@ class TestPathsRuleIsTheDriversRule(unittest.TestCase):
             self.assertEqual(gate._parse_paths(value), ship_state.parse_paths(value), value)
 
 
+class TestCurrentBaseIsPassedByCallers(Repo):
+    """I2: a branch rebased onto a moved base is judged against that base when the caller knows it."""
+
+    def advance(self, **files):
+        git(self.root, "checkout", "-q", "main")
+        for name, text in files.items():
+            write(self.root, name, text)
+        commit(self.root, "main moves")
+        git(self.root, "checkout", "-q", "feature")
+        git(self.root, "rebase", "-q", "main")
+
+    def test_a_disjoint_move_keeps_the_review_when_the_caller_passes_the_current_base(self):
+        self.record(files=["a.py", "b.py", "ctx.py"])
+        self.advance(**{"elsewhere.py": "e\n"})
+        self.assertTrue(gate.check_review(self.root, "demo", base="main")["ok"])
+        # without it everything that came in with the rebase reads as changed: closed, not open
+        stale = gate.check_review(self.root, "demo")
+        self.assertFalse(stale["ok"])
+        self.assertEqual(stale["uncovered"], ["elsewhere.py"])
+
+    def test_an_intersecting_move_is_stale_even_with_the_current_base(self):
+        self.record(files=["a.py", "b.py", "ctx.py"])
+        self.advance(**{"ctx.py": "# moved on main\n"})
+        result = gate.check_review(self.root, "demo", base="main")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["stale"])
+
+    def test_gate_require_review_uses_its_own_base(self):
+        from test_gate_cli import PASSING, _Project
+        with _Project(PASSING) as root:
+            root = os.path.realpath(root)
+            git(root, "init", "-q", "-b", "main")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            git(root, "checkout", "-q", "-b", "feature")
+            write(root, "feature.py", "f\n")
+            commit(root, "feature")
+            gate.record_review(root, "demo", "APPROVED", ["feature.py", "flow.config.json"], [], "rev", base="main")
+            git(root, "checkout", "-q", "main")
+            write(root, "elsewhere.py", "e\n")
+            commit(root, "main moves")
+            git(root, "checkout", "-q", "feature")
+            git(root, "rebase", "-q", "main")
+            run = lambda *extra: subprocess.run(  # noqa: E731
+                [sys.executable, REIN, "gate", root, "--only=test", "--require-review", "--change", "demo", *extra],
+                capture_output=True, text=True, env=GIT_ENV)
+            self.assertEqual(run("--base", "main").returncode, 0)
+            self.assertEqual(run().returncode, 1)
+
+
 class TestUndeterminable(Repo):
     def episode_path(self):
         return gate.latest_episode(self.root, "demo")["path"]
@@ -357,10 +430,22 @@ class TestUndeterminable(Repo):
 
 class TestLegacyEpisode(Repo):
     def test_a_legacy_episode_keeps_todays_answer_and_says_unverified(self):
-        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
+        make_legacy(gate.record_review(self.root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev"))
         result = gate.check_review(self.root, "demo")
         self.assertTrue(result["ok"])
         self.assertEqual((result["coverage"], result["state"]), ("unverified", "unverified"))
+
+    def test_I1_an_approval_this_rein_recorded_without_a_base_never_approves(self):
+        gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev")  # b.py changed, unlisted
+        result = gate.check_review(self.root, "demo")
+        self.assertFalse(result["ok"])
+        self.assertEqual((result["state"], result["coverage"]), ("no_base", "unverified"))
+        self.assertIn("recorded without --base: re-record with --base <ref>", result["reason"])
+
+    def test_I1_the_same_holds_when_every_file_was_listed(self):
+        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
+        self.assertFalse(gate.check_review(self.root, "demo")["ok"])
+        self.assertFalse(gate.check_review(self.root, "demo", base="main")["ok"])
 
     def test_missing_review_state(self):
         self.assertEqual(gate.check_review(self.root, "demo")["state"], "missing")
@@ -390,10 +475,24 @@ class TestCli(Repo):
         self.assertEqual(gone.returncode, 126, gone.stdout)
 
     def test_check_of_a_legacy_episode_prints_unverified(self):
-        gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev")
+        make_legacy(gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev"))
         out = self.run_cli("check")
         self.assertEqual(out.returncode, 0)
         self.assertIn("coverage: unverified", out.stdout)
+
+    def test_I1_recording_without_a_base_is_accepted_but_warns_and_does_not_approve(self):
+        done = self.run_cli("record", "--verdict", "APPROVED", "--reviewer", "rev", "--files", "a.py")
+        self.assertEqual(done.returncode, 0, done.stdout)  # the contract: recording stays accepted
+        self.assertIn("will not approve", done.stderr)
+        self.assertIn("--base", done.stderr)
+        out = self.run_cli("check")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("recorded without --base: re-record with --base <ref>", out.stdout)
+
+    def test_recording_with_a_base_does_not_warn(self):
+        done = self.run_cli("record", "--verdict", "APPROVED", "--reviewer", "rev", "--files", "a.py,b.py",
+                            "--base", "main")
+        self.assertEqual(done.stderr, "")
 
 
 class TestTheAuditorIsToldTheBase(unittest.TestCase):

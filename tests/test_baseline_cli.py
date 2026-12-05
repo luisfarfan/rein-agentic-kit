@@ -129,8 +129,12 @@ class TestReviewSeverityRoundTrip(ReviewCliFixture):
     def test_approved_check_also_prints_its_findings(self):
         # An APPROVED episode can still carry IMPORTANT/SUGGESTION findings
         # (D1) -- the ok path must report them too, not just the failing path.
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@e")
+        for args in (("init", "-q"), ("add", "a.py"), ("commit", "-qm", "x")):  # a base to bind the approval to
+            subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True, env=env)
         record = self._run(
-            "record", "--root", self.root, "--change", "demo2",
+            "record", "--root", self.root, "--change", "demo2", "--base", "HEAD",
             "--verdict", "APPROVED", "--files", "a.py",
             "--findings", "SUGGESTION: consider a docstring",
             "--reviewer", "reviewer-agent",

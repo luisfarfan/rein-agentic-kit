@@ -20,7 +20,7 @@ import gate  # noqa: E402
 import gate_cache  # noqa: E402
 import gate_log  # noqa: E402
 import status  # noqa: E402
-from test_review_coverage import GIT_ENV, commit, git, write  # noqa: E402
+from test_review_coverage import GIT_ENV, commit, git, make_legacy, write  # noqa: E402
 
 
 def slot(outcome="ok", **extra):
@@ -158,10 +158,26 @@ class TestReview(Project):
         self.assertEqual((r["state"], r["coverage"], r["provenance"], r["reviewer"]), ("approved", "covered", "local", "rev"))
 
     def test_a_legacy_episode_is_unverified_not_approved(self):
-        gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev")
+        make_legacy(gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev"))
         r = self.collect()["review"]
         self.assertEqual((r["state"], r["coverage"]), ("unverified", "unverified"))
         self.assertIn("records no base", r["reason"])
+
+    def test_an_episode_this_rein_wrote_without_a_base_is_not_standing(self):
+        gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev")
+        r = self.collect()["review"]
+        self.assertEqual(r["state"], "no_base")
+        self.assertIn("re-record with --base <ref>", r["reason"])
+
+    def test_B1_a_deleted_then_recreated_file_is_stale_in_status(self):
+        git(self.root, "checkout", "-q", "-b", "del")
+        git(self.root, "rm", "-q", "b.py")
+        commit(self.root, "delete b")
+        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev", base="main")
+        self.assertEqual(self.collect()["review"]["state"], "approved")
+        write(self.root, "b.py", "import os; os.system('evil')\n")
+        r = self.collect(base="main")["review"]
+        self.assertEqual((r["state"], r["uncovered"]), ("stale", ["b.py"]))
 
     def test_an_episode_from_before_the_version_stamp_has_unknown_provenance(self):
         ep = self.review()
