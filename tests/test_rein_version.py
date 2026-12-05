@@ -30,7 +30,7 @@ def _state():
 
 class TestTheVersionHasOneSource(unittest.TestCase):
     def test_it_is_a_dotted_release_number(self):
-        self.assertRegex(version.VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(version.VERSION, r"^\d+\.\d+\.\d+(\.dev\d+)?$")
 
     def test_the_cli_reports_the_same_string(self):
         import subprocess
