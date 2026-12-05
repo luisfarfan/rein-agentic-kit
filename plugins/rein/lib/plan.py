@@ -61,7 +61,8 @@ CHANGE_HEADER_RE = re.compile(r"^#\s+Change:\s*(.*)$", re.I)
 ABSORBS_RE = re.compile(r"^\s*(?:absorbs|closes\s+backlog)\s*:\s*(.*)$", re.I | re.M)
 
 TASK_RE = re.compile(r"^(\s*)[-*]\s+\[([ xX])\]\s+(.*)$")
-FIELD_RE = re.compile(r"^(\s*)[-*]\s+([A-Za-z][A-Za-z ]*?)\s*:\s*(.*)$")
+# The one bracketed label accepted is `Verification [full]:` (group 3); `_field` drops it from any other name.
+FIELD_RE = re.compile(r"^(\s*)[-*]\s+([A-Za-z][A-Za-z ]*?)(?:\s*\[(full)\])?\s*:\s*(.*)$", re.I)
 BULLET_RE = re.compile(r"^(\s*)[-*]\s+(.*)$")
 ID_RE = re.compile(r"^(T\d{1,4})\b[.:) ]*\s*(.*)$", re.IGNORECASE)
 
@@ -81,6 +82,10 @@ FIELDS = {
     # `Paths: src/catalog/**, tests/catalog/**`: where the task writes. With ship.lanesPerRepo > 1,
     # tasks of one repo with disjoint declarations may run at once in separate worktrees.
     "paths": ("paths",),
+    # `Unit: U1`: the execution unit the planner proposes; without it a repo's tasks are one sequential unit.
+    "unit": ("unit",),
+    # `Risk: money, persistence`: tokens of RISK_VOCABULARY (plan_check validates them).
+    "risk": ("risk",),
 }
 _LOOKUP = {spelling: canon for canon, spellings in FIELDS.items() for spelling in spellings}
 
@@ -103,11 +108,169 @@ def _split_ids(value: str) -> list[str]:
     return [p.strip().upper() for p in re.split(r"[,;/]| and ", value) if p.strip() and p.strip().lower() not in NONE_WORDS]
 
 
+# ------------------------------------------------------- verification forms --
+
+# Source/test extensions that make a bare token (no `/`) read as a test target.
+_TARGET_EXTENSIONS = (
+    "py", "js", "jsx", "ts", "tsx", "mjs", "cjs", "java", "kt", "kts", "go", "rs", "rb", "php", "cs",
+    "swift", "scala", "c", "cc", "cpp", "h", "hpp", "sh", "dart", "ex", "exs", "vue", "svelte",
+)
+_TARGET_BASE_RE = re.compile(r"^[A-Za-z0-9_.~@][^\s`\"'=]*$")  # no leading `-`, no `--opt=value`
+_LINE_SUFFIX_RE = re.compile(r":\d+(?::\d+)?$")
+
+
+def target_path(token: str) -> str:
+    """The file path of a test-target token (`tests/a.py::test_b`, `src/x.spec.ts:12` -> the path), or
+    "" when the token does not read as a path: it must contain `/` or end in a known source extension."""
+    base = token.split("::", 1)[0]
+    base = _LINE_SUFFIX_RE.sub("", base).rstrip(".;")
+    if not base or "://" in base or not _TARGET_BASE_RE.match(base):
+        return ""
+    if "/" in base:
+        return base
+    ext = base.rsplit(".", 1)[-1].lower() if "." in base.strip(".") else ""
+    return base if ext in _TARGET_EXTENSIONS else ""
+
+
+def classify_verification(raw: str) -> dict:
+    """`{"kind", "command", "targets"}` of one Verification value as written.
+
+    `command`: the value begins with one backticked command (what `ship.task_verification_command`
+    runs; prose after it is ignored). `target`: no backticks and every token (comma- or
+    space-separated) reads as a test target. `none`: prose, or empty."""
+    text = (raw or "").strip()
+    if text.startswith("`") and not text.startswith("``"):
+        end = text.find("`", 1)
+        command = text[1:end].strip() if end > 0 else ""
+        if command:
+            return {"kind": "command", "command": command, "targets": []}
+    elif text and "`" not in text:
+        tokens = [t for t in re.split(r"[,\s]+", text) if t]
+        if tokens and all(target_path(t) for t in tokens):
+            return {"kind": "target", "command": "", "targets": tokens}
+    return {"kind": "none", "command": "", "targets": []}
+
+
+# ---------------------------------------------------------- Paths: globs ----
+# Pure glob helpers shared by plan-check. `ship_decide.paths_overlap` carries the same rules for lanes;
+# tests/test_plan_units.py pins the two together.
+
+_WILD = re.compile(r"[*?\[\]{}!]")
+
+
+def split_paths(value) -> list:
+    """The globs of a `Paths:` field: separated by commas or spaces, backticks dropped."""
+    if isinstance(value, list):
+        items = value
+    else:
+        # Commas inside braces (`src/{a,b}/**`) belong to the glob.
+        items = re.split(r"(?:[,\s]+)(?![^{]*\})", str(value or ""))
+    out = []
+    for item in items:
+        glob = str(item).strip().strip("`").strip()
+        if glob and glob.lower() not in ("none", "n/a", "-") and glob not in out:
+            out.append(glob)
+    return out
+
+
+def _scope_prefix(glob: str) -> tuple:
+    """The literal leading segments of a `Paths:` glob: everything it can match lies below them.
+    Compared without case; anything but a plain name (a wildcard, braces, `..`) ends the literal part."""
+    parts = []
+    for seg in glob.strip().strip("/").split("/"):
+        if seg == ".":
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+                continue
+            break
+        if not seg or _WILD.search(seg):
+            break
+        parts.append(seg.lower())
+    return tuple(parts)
+
+
+def paths_overlap(a: list, b: list) -> bool:
+    """Whether two `Paths:` declarations may name a common file. Conservative: any wildcard makes
+    its glob cover the whole folder it starts in, and an empty declaration overlaps everything."""
+    if not a or not b:
+        return True
+    for x in a:
+        px = _scope_prefix(x)
+        for y in b:
+            py = _scope_prefix(y)
+            n = min(len(px), len(py))
+            if px[:n] == py[:n]:
+                return True
+    return False
+
+
+def _glob_regex(glob: str) -> str:
+    out, i, depth = [], 0, 0
+    while i < len(glob):
+        ch = glob[i]
+        if glob.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+            continue
+        if glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+            continue
+        if ch == "*":
+            out.append("[^/]*")
+        elif ch == "?":
+            out.append("[^/]")
+        elif ch == "{":
+            out.append("(?:")
+            depth += 1
+        elif ch == "}" and depth:
+            out.append(")")
+            depth -= 1
+        elif ch == "," and depth:
+            out.append("|")
+        elif ch == "[":
+            end = glob.find("]", i + 1)
+            if end > i + 1:
+                body = glob[i + 1:end]
+                out.append("[" + ("^" if body[0] == "!" else "") + re.escape(body.lstrip("!")) + "]")
+                i = end + 1
+                continue
+            out.append(re.escape(ch))
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    out.append(")" * depth)
+    return "".join(out)
+
+
+def glob_covers(glob: str, path: str) -> bool:
+    """Whether a `Paths:` glob names `path` (a file path relative to the repo). A glob with no
+    wildcard that names a folder covers everything below it. Case-insensitive, like `paths_overlap`."""
+    g = glob.strip().strip("`")
+    while g.startswith("./"):
+        g = g[2:]
+    g = g.strip("/")
+    p = path.strip()
+    while p.startswith("./"):
+        p = p[2:]
+    p = p.strip("/")
+    if not g or not p:
+        return False
+    try:
+        rx = _glob_regex(g)
+        return bool(re.fullmatch(rx, p, re.I) or re.fullmatch(rx + "/.*", p, re.I))
+    except re.error:
+        return False
+
+
 def parse_tasks_md(text: str) -> list[dict]:
     """Parse a tasks.md body into structured tasks. Never raises."""
     tasks: list[dict] = []
     current: dict | None = None
     collecting: str = ""  # field currently absorbing sub-bullets ("acceptance" or "")
+    acceptance_indent = 0
     auto = 0
 
     for raw in text.splitlines():
@@ -131,6 +294,9 @@ def parse_tasks_md(text: str) -> list[dict]:
                 "dependsOn": [],
                 "humanReview": False,
                 "verification": "",
+                "verifications": [],
+                "unit": "",
+                "risk": [],
                 "area": "",
                 "repo": "",
                 "acceptance": [],
@@ -144,12 +310,30 @@ def parse_tasks_md(text: str) -> list[dict]:
             continue
 
         field = FIELD_RE.match(raw)
+        key = _LOOKUP.get(field.group(2).strip().lower()) if field else None
+        if field and field.group(3) and key != "verification":
+            field = None  # `[full]` is a Verification label only; elsewhere the line is what it always was
+        elif field and collecting == "acceptance" and len(field.group(1)) > acceptance_indent:
+            # `Risk: ...`, `Unit: ...` or `Verification [full]: ...` nested under Acceptance was a criterion
+            # before these fields existed and stays one. A field sits level with Acceptance.
+            if field.group(3):
+                field = None
+            elif key in ("unit", "risk"):
+                key = None
         if field and len(field.group(1)) > current["_indent"]:
             name = field.group(2).strip().lower()
-            key = _LOOKUP.get(name)
-            value = field.group(3)
+            value = field.group(4)
+            if key == "verification":
+                current["verifications"].append({
+                    "raw": value.strip(), **classify_verification(value),
+                    "tier": "full" if field.group(3) else "task",
+                })
+                collecting = ""
+                if field.group(3):
+                    continue  # a `[full]` line never takes the place of the task-tier fields below
             if name in ("acceptance", "acceptance criteria", "criteria"):
                 collecting = "acceptance"
+                acceptance_indent = len(field.group(1))
                 if value.strip():
                     current["acceptance"].append(_clean(value))
                 continue
@@ -167,6 +351,9 @@ def parse_tasks_md(text: str) -> list[dict]:
                 current["humanReview"] = _clean(value).lower() in TRUE_WORDS
             elif key == "paths":
                 current["paths"] = value.strip()  # raw: `_clean` would eat a glob's trailing `**`
+            elif key == "risk":
+                current["risk"] = [t for t in (p.strip().lower() for p in _clean(value).split(","))
+                                   if t and t not in NONE_WORDS]
             elif key:
                 current[key] = _clean(value)
                 if key == "verification":
