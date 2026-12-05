@@ -48,6 +48,7 @@ import ship
 import ship_decide
 import verify
 from orca_client import OrcaClient, OrcaError
+from version import VERSION as REIN_VERSION
 
 DEFAULT_BASE = "develop"
 DEFAULT_MODELS = quota.DEFAULT_MODELS
@@ -190,7 +191,7 @@ def _write_record(workspace: str, record: dict) -> None:
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".quick.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(record, fh, indent=2)
+            json.dump({**record, "reinVersion": REIN_VERSION}, fh, indent=2)
             fh.write("\n")
         os.replace(tmp, os.path.join(workspace, quick.RECORD))
     except BaseException:

@@ -28,6 +28,7 @@ import re
 import time
 
 import plan as _plan
+from version import VERSION
 
 EPISODE_DIR = ".rein/reviews"
 VERDICTS = ("APPROVED", "CHANGES_REQUESTED")
@@ -241,6 +242,7 @@ def record_review(
         "reviewed_state_hash": state_hash(reviewed),
         "findings": parsed_findings,
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "rein_version": VERSION,
     }
 
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())

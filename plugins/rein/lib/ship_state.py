@@ -15,6 +15,8 @@ import time
 from dataclasses import asdict, dataclass, field, fields
 from typing import Optional
 
+from version import VERSION
+
 
 class ShipStateCorrupt(Exception):
     """An existing ship-state file could not be read; it was moved aside, not discarded."""
@@ -411,7 +413,9 @@ def save(state: ShipState, path: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".ship-state.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(asdict(state), fh, indent=2, sort_keys=True)
+            # Not a dataclass field: the REIN that last wrote the file. `_known` drops it on load,
+            # which is also how an older REIN reads a file that carries it.
+            json.dump({**asdict(state), "reinVersion": VERSION}, fh, indent=2, sort_keys=True)
             fh.write("\n")
         os.replace(tmp, path)
     except BaseException:

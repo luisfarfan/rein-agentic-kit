@@ -22,6 +22,7 @@ import threading
 import time
 
 import verify as _verify
+from version import VERSION
 
 _LOCK = threading.Lock()
 SLOT_FIELDS = ("outcome", "exitCode", "elapsedMs", "budgetSeconds", "command",
@@ -74,7 +75,8 @@ def summarize(report) -> dict:
 
 def append(path: str, entry: dict) -> None:
     """Add one line; a log that cannot be written never fails the gate it describes."""
-    line = json.dumps(dict(entry, at=entry.get("at") or time.time()), sort_keys=True)
+    line = json.dumps(dict(entry, at=entry.get("at") or time.time(),
+                           reinVersion=entry.get("reinVersion") or VERSION), sort_keys=True)
     try:
         with _LOCK:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)

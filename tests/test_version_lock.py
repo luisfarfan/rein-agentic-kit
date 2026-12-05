@@ -35,7 +35,7 @@ class TestEveryVersionStringAgrees(unittest.TestCase):
             "plugin.json": json.loads(_read("plugins", "rein", ".claude-plugin", "plugin.json"))["version"],
             "marketplace.json (plugin entry)": marketplace["plugins"][0]["version"],
             "marketplace.json (metadata)": marketplace["metadata"]["version"],
-            "bin/rein VERSION": re.search(r'^VERSION\s*=\s*"([^"]+)"', _read("plugins", "rein", "bin", "rein"), re.M).group(1),
+            "lib/version.py VERSION": re.search(r'^VERSION\s*=\s*"([^"]+)"', _read("plugins", "rein", "lib", "version.py"), re.M).group(1),
         }
 
     def test_all_of_them_are_the_same(self):
@@ -44,6 +44,11 @@ class TestEveryVersionStringAgrees(unittest.TestCase):
             len(set(versions.values())), 1,
             f"version strings disagree — the two distribution channels will drift: {versions}",
         )
+
+    def test_bin_rein_takes_the_version_from_the_single_source(self):
+        text = _read("plugins", "rein", "bin", "rein")
+        self.assertIsNone(re.search(r'^VERSION\s*=', text, re.M), "bin/rein must not define its own VERSION")
+        self.assertIn("from version import VERSION", text)
 
     def test_the_version_is_a_plain_dotted_number(self):
         """`claude plugin tag` builds a git tag from it, and `sort -V`
