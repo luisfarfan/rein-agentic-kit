@@ -14,7 +14,7 @@ its claim of a cost improvement **falls** ([ARBITRATION.md](ARBITRATION.md)).
 |---|---|---|---|
 | 1. Brief | Opus orchestrator | reads the requirement and the repo's rules, then writes a short brief (goal, constraints, acceptance criteria, likely files). It does not explore broadly or implement | A at t3: 13.9k Opus output tokens, complete and green, the cheapest arm (observed). The contrast with B is confounded |
 | 2. Discover and implement | **one Sonnet implementer per dependent chain**, doing its own Discover | code and tests; continued by the orchestrator, not replaced | A and D at t3 (observed, twice) |
-| 2′. Small, low-risk change | a Sonnet orchestrator may replace Opus | | E at t1: $0.42 against $0.93, one blind point lower (observed). [pending: E-t3] |
+| 2′. Orchestrator model | **a Sonnet orchestrator may replace Opus,** at both sizes measured | | E at t1: $0.42 against $0.93, one blind point lower. (Post-arbitration) E at t3: $6.33 against $9.61, certified first try, 0 new integration failures, second-rater quality in A's band (observed, n = 1, late run) |
 | 2″. Independent parts | parallel Sonnet implementers on disjoint files | | **not measured** (t2) |
 | 3. Tests in the loop | the implementer | the changed tests and coverage-selected tests, plus the repo's invariant tests on every run, **plus the integration tests of the touched areas whenever the change touches models, migrations or persistence** | B broke 33 integration tests and ran none in the loop; A and D ran 22 and 16 such commands and broke none (strong inference). Static selection missed every escape (L2-3) |
 | 4. Integrate | orchestrator, with git | one tree, or worktrees merged by git; no integrator agent | no conflict in any run (observed); conflict-heavy work not tested |
@@ -40,7 +40,9 @@ its claim of a cost improvement **falls** ([ARBITRATION.md](ARBITRATION.md)).
 | **Target** = A + in-loop integration tests + one Opus candidate audit + a full suite after its fixes | **≈ $12.8 + a fix round** (A $9.61 + ≈ $3.2 for the audit that caught both defects, estimated from its tokens). **Not distinguishable from D** | where defects get caught: in the loop rather than in CI, and with no regression-carrying fix round reaching certification. **Not measured** | not projected |
 
 What would change this design:
-- **E-t3 matching A's quality** would make Sonnet orchestration the default for complex chains too.
+- **(Post-arbitration) E at t3 did match A's quality and outcome, once.** One repeat confirming it
+  would make Sonnet orchestration the default for complex chains too. The target would then cost
+  ≈ $9.5 + a fix round, roughly 28 % below D (projected).
 - **Step 4's corpus showing Sonnet equal to Opus on complex candidates** would remove the routing
   rule. Showing that the severity rule blocks mostly spec-interpretation findings would drop that
   rule.

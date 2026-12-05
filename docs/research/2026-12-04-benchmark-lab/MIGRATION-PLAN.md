@@ -110,7 +110,7 @@ None is implemented on this branch.
 - **Change.** Certification adds `tests/integration` when the candidate touches models, migrations or
   persistence. This is a CI policy, owned by PROXIMA's CI, not by REIN.
 - **Why.** B's 33 broken integration tests passed the per-change, unit-only CI.
-  [pending: the integration-tier table, with the base's own failures as the baseline]
+  Against the base's own failures: B has 33 new; A, D and E have 0 (touched-area run).
 - **Alternative.** Step 1c may make this unnecessary, by catching the same class in the loop.
 - **Validation.** Its cost, from this lab's integration-tier timings, set against how often nightly
   integration failures appear in the engineering history.
@@ -130,7 +130,10 @@ Each was observed once, and each invalidated or distorted a measurement.
 
 1. **Repetition.** n = 3 per cell on two t3-like tasks for A, D and the target, with the arm order
    counterbalanced and runs interleaved in time, so that load is spread across arms.
-2. **t2,** independent parts, for parallel implementers (HB2).
-3. **A second blind rater.**
-4. **L2-4:** the placement of Discover and Plan.
-5. **Ship and Quick through Orca,** when the owner allows it.
+2. **E plus an Opus candidate audit, against D,** on t3-like tasks. The cheapest supported shape
+   (Sonnet orchestrator and implementer, $6.33 at t3) has not been measured with the audit that
+   would close its refund gap.
+3. **t2,** independent parts, for parallel implementers (HB2).
+4. **A second blind rater for t1,** and a third for t3.
+5. **L2-4:** the placement of Discover and Plan.
+6. **Ship and Quick through Orca,** when the owner allows it.

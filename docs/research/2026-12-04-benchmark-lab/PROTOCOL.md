@@ -434,3 +434,11 @@ Entries 1 to 3 precede the first measured run; entries 4 onward record events du
       - The shared-clone runs are kept in the table, marked as contaminated.
     - **Lesson for the harness.** A stop must target the session's process group. A script must
       never be edited while a run of it is in progress.
+11. **Added after the arbitration.**
+    - **E at t3 finished** after the arbiter ruled, so its results are not arbitrated.
+    - **A second blind rater for t3:** a fresh Opus session over new clones of A, B, D and E, with a
+      new random mapping. t1 has one rater.
+    - **A touched-area integration run** (`tests/integration/{commerce,invoicing,pos}`) on the base
+      and on all four t3 candidates. It is faster than the full tier, which kept running for A and D.
+    - Each candidate's integration failures are reported as **new against the base,** because the
+      base itself fails some integration tests in this environment.

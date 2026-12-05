@@ -44,8 +44,15 @@ arbiter checked the results against the raw data.
   - REIN's static test selection missed every escape.
 - **Time.** A was faster than D on both tasks, by the protocol's own rule. At t3, A also ran in the
   quietest window.
+- **(Post-arbitration) The Sonnet-only flow (E) matched A at t3 for about two thirds of A's cost.**
+  - It cost $6.33 against A's $9.61 and D's $13.32.
+  - It passed its first certification and broke no integration test.
+  - The second rater scored its quality in A's band, and flagged the same refund gap that D's audit
+    had fixed.
+  - It is one late run under shorter caps.
 - **Directions to validate.**
-  - Native first, one Sonnet implementer per dependent chain.
+  - Native first, one Sonnet implementer per dependent chain, under an Opus or (per E) a Sonnet
+    orchestrator.
   - Integration tests of the touched areas in the loop.
   - A full suite after any audit fix round.
   - An independent audit routed by risk: Sonnet for local changes, Opus for multi-module money,
@@ -57,7 +64,7 @@ arbiter checked the results against the raw data.
 - REIN Ship and Quick, or anything else that needs Orca: excluded by the owner.
 - Codex and Gemini: excluded by the owner.
 - The medium task with independent parts, multi-repo work, and the placement of Discover and Plan.
-- A second quality rater.
+- A second quality rater for t1. t3 has two.
 
 ## Data handling
 

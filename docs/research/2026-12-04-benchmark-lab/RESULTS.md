@@ -1,7 +1,12 @@
 # Results
 
 This version incorporates every ruling of the independent arbiter ([ARBITRATION.md](ARBITRATION.md)) on
-the adversarial critic's findings ([DEBATE.md](DEBATE.md)).
+the adversarial critic's findings ([DEBATE.md](DEBATE.md)). Four results arrived after the arbiter
+ruled, so **they are not arbitrated**, and each is marked "(post-arbitration)":
+- E at t3;
+- a second blind rater for t3;
+- the touched-area integration run;
+- the full integration tier.
 
 **How to read this.**
 - Every claim is labelled:
@@ -22,7 +27,9 @@ the adversarial critic's findings ([DEBATE.md](DEBATE.md)).
 ## The headline
 
 **At n = 1, A (Opus orchestrator + one Sonnet implementer) and D (REIN Lean) are indistinguishable on
-blind quality, and the proposed target is not cheaper than D.** The differences that matter:
+blind quality. The proposed target built on A's shape is not cheaper than D.** Built on E's
+Sonnet-only shape (post-arbitration), it projects about 28 % cheaper, but that projection is not
+measured. The differences that matter:
 1. **B ran no integration tests in the loop and broke 33.** The per-change, unit-only CI did not
    catch it.
 2. **D's independent audit removed one unambiguous defect (D2) and one contested one (D1).** Its fix
@@ -32,6 +39,12 @@ blind quality, and the proposed target is not cheaper than D.** The differences 
    specify.
 4. **A was faster than D on both tasks,** by the protocol's own rule (29 % at t1, 25 % at t3). At t3
    A ran in the quietest window, and D's time includes the fix-round regressions.
+5. **(Post-arbitration) The Sonnet-only flow E matched A at t3 for about two thirds of A's cost.**
+   - It cost $6.33 against A's $9.61 and D's $13.32.
+   - It passed its first certification and broke no integration test.
+   - The second rater scored it 8, 8, 7, the same band as A. The rater also flagged in E the same
+     post-close refund gap as in A, which D's audit had fixed.
+   - E ran last, under shorter caps and alongside level 2 work.
 
 ## What was measured
 
@@ -40,7 +53,7 @@ blind quality, and the proposed target is not cheaper than D.** The differences 
 | A: Opus orchestrator + exactly 1 Sonnet implementer | ✔ | ✔ |
 | B: native multi-agent | ✔ | ✔ |
 | D: REIN Lean (REIN 2.5.2 policy, native execution) | ✔ | ✔ |
-| E: Sonnet orchestrator + 1 Sonnet implementer | ✔ | [pending: E-t3, run late, under shorter caps and heavy concurrent load (PROTOCOL 9)] |
+| E: Sonnet orchestrator + 1 Sonnet implementer | ✔ | ✔ (post-arbitration; run last, under shorter caps, alongside level 2 work: PROTOCOL 9) |
 | C: REIN Ship, REIN Quick | not measured: they need Orca, which the owner excluded | |
 | t2 (medium, independent parts), multi-repo | not measured: not enough time | |
 
@@ -48,18 +61,17 @@ Level 2:
 - **L2-1:** 16 audits on t1, seeded defects plus a clean control.
 - **L2-1b:** 8 fresh audits of D's complex candidate before its audit.
 - **L2-3:** the test-selection replay and the integration tier.
-- **Blind quality review:** one rater.
+- **Blind quality review:** one rater for t1; two for t3, the second post-arbitration.
 - **L2-4:** not run.
 
 **Total spend.**
-- About $77 API-equivalent over 48 headless sessions, and 7 points of the benchmark account's weekly
-  quota (27 % → 34 %).
-  - Level 1: $43 (t1 $4, t3 $39, including one invalid run).
+- About $90 API-equivalent over 50 headless sessions, and 8 points of the benchmark account's weekly
+  quota (27 % → 35 %).
+  - Level 1: $49 (t1 $4, t3 $45, including E and one invalid run).
   - Level 2 audits: $19.
-  - Blind review: $4.
+  - Blind reviews: $11.
   - Critic and arbiter: $7.
   - Probes: $4.
-- E at t3 is not yet included.
 
 ## Answers to the 12 questions
 
@@ -82,8 +94,10 @@ Level 2:
     reproducing auditors call a spec ambiguity. **Its fix round introduced two regressions,** which
     a single 3.8 s task-gate run did not select and the first full suite caught.
   - **B** carries the only major defect: 33 failing integration tests.
-- **Answer (inference from two tasks).** Native A beats REIN Lean on cost on both task sizes, and on
-  time by the protocol's rule. REIN's measurable value was its independent audit on a risky change.
+- **(Post-arbitration) The native Sonnet-only flow E was the cheapest at both sizes:** $0.42 at t1
+  and $6.33 at t3. At t3 it passed its first certification, with second-rater quality in A's band.
+- **Answer (inference from two tasks).** Native flows (A, E) beat REIN Lean on cost on both task
+  sizes, and A beats it on time by the protocol's rule. REIN's measurable value was its independent audit on a risky change.
   A native flow with that audit would cost roughly what D costs (question 12).
 
 ### 2. When do Quick or Ship add value?
@@ -108,8 +122,8 @@ first try at both tasks.
 
 ### 5. How should implementation be distributed?
 
-- **One Sonnet implementer completed each dependent chain** (observed in A and D at t3). Both passed
-  3/3 discriminating tests.
+- **One Sonnet implementer completed each dependent chain** (observed in A, D and E at t3). All three
+  passed 3/3 discriminating tests. In E, a Sonnet orchestrator dispatched that implementer once.
 - **B's "multi-agent" became "Opus implements, Sonnets write tests"** (observed). Three Sonnet
   subagents each wrote one test area in parallel, in the shared tree, while Opus wrote the production
   code.
@@ -129,18 +143,25 @@ subagents wrote separate files. A conflict-heavy case was not tested.
 
   | arm | integration-test commands in the loop | integration (s) | unit, affected and gate commands (s) | integration tier broken? |
   |---|---|---|---|---|
-  | A | 22 | 1,363 | 1,019 | no |
-  | D | 16 | 745 | 840 | no |
-  | B | 0 | 0 | 1,201 | **yes, 33 tests** |
+  | A | 22 | 1,363 | 1,019 | no: 0 new failures |
+  | D | 16 | 745 | 840 | no: 0 new failures |
+  | B | 0 | 0 | 1,201 | **yes: 33 new failures against the base** (31 commerce, 2 invoicing; full tier and touched-area run agree) |
+| E (post-arbitration) | 3 | 36 | 907 | **no: 0 new failures** (touched-area run) |
 
 - **The in-loop unit selections cost two to three unit suites and missed every escape** (observed).
   - Escapes: one in A, a repo-wide invariant test; two in D, introduced by the audit fix round.
   - All of them were caught by the first full unit suite.
-- **The in-loop integration runs are, by strong inference, why A and D did not break the
-  integration tier.** A and D ran, and adapted, the same integration files that fail in B.
-- **The certification reproduced the base's per-change CI, which runs only `tests/integration`
-  nightly.** So it passed B. [pending: the integration-tier table. The base itself fails some
-  integration tests in this environment, so B's 33 must be reported as a difference from the base.]
+- **Running the touched integration files at all is, by strong inference, what kept A, D and E
+  clean.** A and D ran, and adapted, the same integration files that fail in B.
+  - (Post-arbitration) E ran the main one, `commerce/test_cash_closing_certificate`, once for 17 s,
+    adapted it, and broke nothing.
+  - So the time spent did not matter. Running the files did.
+- **The certification reproduced the base's per-change CI, which runs `tests/integration` only
+  nightly.** So it passed B.
+  - The full integration tier, against the base: the base itself fails 200 tests in this
+    environment, and B fails 233, so **33 are new.** [pending: D and A]
+  - The touched-area run (commerce, invoicing, pos): the base fails 29, B 62 (33 new), and A, D and E
+    29 each (**0 new**).
 - **REIN 2.5.2's static selection missed all the escapes** (replicated: two independent events, on
   two candidates). The escaped tests reach the change through other modules.
 - **D's two regressions execute changed lines inside a modified function,** so a function-level
@@ -232,7 +253,7 @@ Delegated execution belongs to Orca; policy (when to audit, what to test) does n
 | feature type | recommended | evidence |
 |---|---|---|
 | Small, local | **A, or E** when the lower convention score is acceptable. E (Sonnet only) cost $0.42 against A's $0.93, scored one blind point lower, and idled on a self-scheduled wait | t1, observed |
-| Complex dependent chain (money, persistence) | **A's shape plus an Opus audit of the candidate,** with in-loop integration tests and a full suite after the audit's fixes. Whether Sonnet can orchestrate it: [pending: E-t3] | t3, observed |
+| Complex dependent chain (money, persistence) | **A's or E's shape, plus an Opus audit of the candidate,** with in-loop integration tests of the touched areas and a full suite after the audit's fixes. (Post-arbitration) E, Sonnet only, matched A's quality and outcome at about ⅔ of A's cost. Neither A nor E had an audit, and both carry the refund gap that D's audit fixed | t3, observed, n = 1 |
 | Independent parts, multi-repo | not measured | |
 
 ### 12. Target architecture and its real improvement
@@ -241,6 +262,9 @@ See [TARGET-ARCHITECTURE.md](TARGET-ARCHITECTURE.md). **The target has no cost c
 - **Cost.** A's measured $9.61, plus about $3.2 for the audit that caught both defects (estimated
   from its tokens), gives ≈ $12.8 plus a fix round. That is not distinguishable from D's $13.32. A
   fresh Opus audit costs $2.0–2.7, but it caught at most one of the two defects as blocking.
+- **(Post-arbitration, not ruled on) With E's shape instead of A's,** the projection is $6.33 + about
+  $3.2 ≈ $9.5 plus a fix round: roughly 28 % below D. This is still a projection from measured
+  parts, and E's single run carries the late-run caveats.
 - **Its case, if any, is in defect handling,** and none of it was measured as a whole:
   - integration tests of the touched areas in the loop;
   - a full suite after audit fixes;
@@ -255,7 +279,7 @@ own criteria at n = 1.
 
 | hypothesis | verdict | basis |
 |---|---|---|
-| HA1, Sonnet-only reaches A's certified quality | **supported at t1**; t3 [pending: E-t3] | E certified with 0 confirmed defects, one blind point lower |
+| HA1, Sonnet-only reaches A's certified quality | **supported at t1 and (post-arbitration) at t3,** by its registered criterion | t1: certified, 0 confirmed defects, one blind point lower. t3: certified first try, 0 new integration failures, second-rater scores 8, 8, 7 against A's 8, 7, 7; the same confirmed major refund finding as A; one more confirmed minor (an optional contract field) |
 | HA2, HA3 | **not tested** | L2-4 not run |
 | HA4, a short brief is enough | **consistent, not tested** | A: 1.9M Opus cache read, against 34.4M for B and 17.3M for D; no controlled contrast |
 | HB1, HB2 | **not tested** | no per-task fan-out; t2 not run |
@@ -281,4 +305,6 @@ own criteria at n = 1.
 - That the severity rule, a second audit or the risk brief improve audits beyond this one
   candidate.
 - That the target architecture beats D on anything measurable.
+- (Post-arbitration) That E's t3 result holds beyond one late run under shorter caps. It was not
+  arbitrated.
 - Codex and Gemini: excluded by the owner.

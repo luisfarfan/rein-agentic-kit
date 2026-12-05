@@ -151,9 +151,25 @@ Observed (n = 3 Sonnet, 5 Opus, one candidate):
 
 ## L2-2. Orchestrator model (A versus E)
 
-A and E differ only in the orchestrator's model. The comparison comes from level 1 on t1, plus t3 if
-the budget allows. E's measured wall time includes a self-scheduled wait. Both the measured and the
-active time are reported; see RAW-METRICS, `idle_s`.
+A and E differ only in the orchestrator's model: Opus against Sonnet, each with one Sonnet
+implementer. The comparison comes from level 1.
+
+| | t1: A | t1: E | t3: A | t3: E (post-arbitration) |
+|---|---|---|---|---|
+| time to certified (s) | 1,032 | 1,709 (660 active; 1,049 s idle on a self-scheduled wait) | 5,147 | 3,175 |
+| first certification | passed | passed | failed (invariant test) | **passed** |
+| new integration failures against the base | – | – | **0** (touched-area run) | **0** (touched-area run) |
+| API-equivalent cost | $0.93 | **$0.42** | $9.61 | **$6.33** |
+| blind quality, rater 1 | 10, 9, 7 | 9, 8, 6 | 8, 8, 7 | – |
+| blind quality, rater 2 | – | – | 8, 7, 7 | 8, 8, 7 |
+| confirmed major (rater 2) | – | – | 1, the post-close refund gap (rater 1: minor, spec-literal) | 1, the same gap |
+
+Observed, n = 1 per cell:
+- **At both sizes, the Sonnet orchestrator reached a certified candidate of comparable quality, at 45 %
+  (t1) and 66 % (t3) of A's cost.**
+- **E at t1 idled 17 minutes** on a wake-up it scheduled itself. At t3 it did not.
+- **E's t3 time is not comparable with A's.** E ran last, under 2 h and 45 min caps, alongside level 2
+  work. Its arm-window load median (5.3) was still the lowest of the t3 runs.
 
 ## L2-3. CI strategy replay (no tokens)
 
@@ -231,7 +247,20 @@ The integration tier was run on the base and on all three candidates. Each run w
 with two candidates per lane and two lanes in parallel. The base itself fails some tests in this
 environment, so each candidate is reported as a difference from the base.
 
-(integration-tier table: filled when the run ends)
+| candidate | touched-area run (commerce, invoicing, pos): failing / new against the base | full integration tier: failing / new against the base |
+|---|---|---|
+| base | 29 / – | 200 / – |
+| B | 62 / **33** (31 commerce, 2 invoicing) | 233 / **33** |
+| E (post-arbitration) | 29 / **0** | not run |
+| A | 29 / **0** | [pending] |
+| D | 29 / **0** | [pending] |
+
+- **B's 33 new failures** are in four files:
+  - `commerce/test_cash_closing_certificate_pdf` (16);
+  - `commerce/test_cash_closing_certificate` (9);
+  - `commerce/test_postsale_cancel_and_attempts` (6);
+  - `invoicing/test_credit_note_closes_order` (2).
+- **E ran the second of these once in its loop (17 s), adapted it, and broke nothing.**
 
 ## L2-4. Discover and Plan placement (t3)
 

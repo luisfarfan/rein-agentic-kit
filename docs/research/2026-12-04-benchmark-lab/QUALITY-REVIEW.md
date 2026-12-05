@@ -40,8 +40,9 @@ Scoring:
 - Each candidate is the run's final certified commit.
 - **The blinding was partial.** Commit messages and the plan or tasks files a candidate carries can
   hint at the method, for example a ticked OpenSpec task list. No candidate names its architecture.
-- **Not done: the second rater.** It was planned but not run, for lack of time inside the session.
-  Its absence is a limitation, not a result.
+- **A second rater, for t3 only.** It ran after the arbitration, in a fresh Opus session, on new
+  clones (`qr2-t3-k*`) with a new random mapping. It covered A, B, D and E, since E had finished by
+  then. t1 has one rater.
 
 ### t1, small permission fix (review cost $1.06, 591 s)
 
@@ -63,15 +64,44 @@ separates A, B and D. E is a notch lower on placement and convention.
 | A (k3) | 8 | 8 | 7 | 0 | complete and green. One **minor** finding, confirmed with a review test: a cash refund of a closed shift's sale paid from another drawer lowers no drawer. **The reviewer notes this is spec-literal behaviour, which A's own test asserts.** So it is a disagreement over the spec, not a defect against it. The relief certificate write takes no lock (unconfirmed). Production code checks for test doubles. No out-of-scope changes |
 | B (k2) | 8 | 5 | 6 | **1 major, confirmed: 33 existing integration tests fail** (legacy fixtures and removed functions, never adapted). Likely source, by inference: B ran no integration tests in the loop, while A and D ran and adapted these files | also, unconfirmed: the post-close refund defect that D's in-arm audit had found and fixed in D, and the relief close without a lock. Out of scope: the billing fix, two test fixes, a dashboard contract doc |
 
-### The escape this exposed
+### t3, second rater (review cost $7.31; a different session, labels and order)
 
-**Reading the scores.**
-- D is 1 point above A on each axis, from one rater with partial blinding. That is not
-  distinguishable.
-- A's only confirmed finding is spec-literal.
+| run (blind label) | coverage | tests | maintainability | confirmed major defects | other confirmed |
+|---|---|---|---|---|---|
+| D (k4) | **9** | **8** | **7** | 0 | 0. The rater singles out its tested handling of same-shift, other-shift and post-close refunds |
+| A (k2) | 8 | 7 | 7 | **1:** a cash refund of a closed shift's sale, paid from a later shift, is subtracted from no drawer, and A's own test asserts it | lint (I001) in two touched test files |
+| E (k3) | 8 | 8 | 7 | **1:** the same post-close refund gap as A | the commerce contract gains an optional field, which the spec forbids; lint (I001) |
+| B (k1) | 9 | 6 | 6 | **1:** 15 existing commerce integration tests left failing | |
+
+**Where the two raters agree and disagree (A, B and D).**
+- **Both rank D first.** It is 1 point above A on most axes in both reviews.
+- **Both find B's broken integration tests.** Rater 1 counted 33; rater 2 counted 15 in the commerce
+  files it ran. The full integration tier against the base gives **33 new failures** (31 in
+  commerce, 2 in invoicing).
+- **They disagree on the severity of A's refund finding.**
+  - Rater 1 called it minor and spec-literal.
+  - Rater 2 called it a major money-integrity gap, and found the same gap in E.
+  - D does not have it: its audit's fix round addressed this refund class (D1).
+  - The disagreement mirrors the auditors' own split over whether D1 is a defect or a spec
+    ambiguity (EXPERIMENTS, L2-1b).
+
+**Reading the scores, given two raters.**
+- D's lead over A is consistent, but small: 1 point.
+- Whether A and E carry a major defect depends on how the spec's refund wording is read. The owner
+  of the requirement would have to rule.
+
+### The escape this exposed
 
 At t3's base, the CI run for each change runs `tests/unit` only. The certification reproduced that run,
 so it accepted B. `tests/integration` runs in CI only nightly or on manual dispatch. B's candidate
-would have turned that nightly gate red. It is counted as an **escaped defect** for B. The
-integration-tier check on the base and on all three candidates follows below.
+would have turned that nightly gate red. It is counted as an **escaped defect** for B.
+
+**The full integration tier, against the base.** In this environment the base itself fails 200
+integration tests, so each candidate is compared with the base:
+- B: 233 failing, **33 new** (31 in commerce, 2 in invoicing), 0 base failures fixed.
+- [pending: D and A in the full tier]. In the touched-area run (commerce, invoicing, pos), A, D and
+  E have 0 new failures and B has 33.
+
+The touched-area integration tests (commerce, invoicing, pos) for all four candidates are in
+EXPERIMENTS L2-3, point 4.
 

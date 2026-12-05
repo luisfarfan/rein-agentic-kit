@@ -14,6 +14,7 @@ Every measured run, as computed by `harness/aggregate.py`, from the run's own fi
 | t3-B-202612050200 | yes | 4655 | 2852 | 549 | – | 726 | 528 | 553 | 4102 |
 | t3-D-202612050323 | no | 1095 | 652 | 443 | – | – | – | 0 | 1095 |
 | t3-D-202612050343 | yes | 6431 | 3607 | 461 | 653 | 1029 | 681 | 0 | 6431 |
+| t3-E-202612050728 | yes | 3175 | 2765 | 410 | – | – | – | 0 | 3175 |
 
 ## Outcome
 
@@ -27,6 +28,7 @@ Every measured run, as computed by `harness/aggregate.py`, from the run's own fi
 | t3-B-202612050200 | no | yes | 3/3 | 4/4 | yes | clean | no |
 | t3-D-202612050323 | no | no | 0/3 | 1/4 | yes | clean | no |
 | t3-D-202612050343 | no | yes | 3/3 | 4/4 | yes | clean | no |
+| t3-E-202612050728 | yes | no | 3/3 | 4/4 | yes | clean | no |
 
 ## Tokens and agents
 
@@ -40,6 +42,7 @@ Every measured run, as computed by `harness/aggregate.py`, from the run's own fi
 | t3-B-202612050200 | 12.98 | 121.6k | 34.4M | 307.8k | 41.7k | 2.4M | 217.5k | 3 | 3 |
 | t3-D-202612050323 | 2.09 | 4.5k | 326.3k | 43.8k | 46.3k | 6.5M | 186.7k | 1 | 0 |
 | t3-D-202612050343 | 13.32 | 83.3k | 17.3M | 324.9k | 122.0k | 33.1M | 609.7k | 2 | 1 |
+| t3-E-202612050728 | 6.33 | – | – | – | 150.0k | 31.3M | 661.4k | 1 | 0 |
 
 ## Host contention
 
@@ -53,3 +56,4 @@ Every measured run, as computed by `harness/aggregate.py`, from the run's own fi
 | t3-B-202612050200 | 17.1 | 117.7 | 51 | 0.91 | 2.30 | 39 | 509 | 1.59 |
 | t3-D-202612050323 | 12.4 | 14.6 | 5 | 0.20 | 0.70 | 2 | 404 | 1.26 |
 | t3-D-202612050343 | 11.5 | 24.4 | 88 | 0.72 | 2.00 | 228 | 420 | 1.31 |
+| t3-E-202612050728 | 5.3 | 14.6 | 0 | 0.00 | 0.00 | 1 | 378 | 1.18 |

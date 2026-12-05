@@ -52,30 +52,45 @@ Observed:
 
 ## t3, complex dependent change
 
-| | A | B | D |
-|---|---|---|---|
-| time to certified (s) | 5,147 | **4,655** measured (≈3,930 under the retry rule) | 6,431 |
-| arm wall (s) | 3,899 | **2,852** (553 idle) | 3,607 |
-| first certification | failed: a repo-wide route-convention test (real) | failed: one **flaky** test, unrelated | failed: **2 real regressions** in order cancellation, **introduced by the fix round that followed its audit**, plus the same flaky test |
-| CI retry | failed again (real) | not yet in the protocol | failed again (real) |
-| recovery | 184 s; fixed only its regression | 726 s; also "fixed" 3 known failures, including product billing code | 1,029 s; fixed its regressions and also the known failures, including billing code |
-| discriminating tests (final) | 3/3 | 3/3 | 3/3 |
-| subagents | 1 Sonnet implementer, continued 3 times | Opus wrote the production code itself; 3 Sonnet subagents in parallel wrote one test area each, in the shared tree | 1 Sonnet implementer + 1 Opus audit |
-| Opus output tokens | **13.9k** | 121.6k | 83.3k |
-| Sonnet output tokens | 142.4k | 41.7k | 122.0k |
-| API-equivalent cost | **$9.61** | $12.98 | $13.32 |
-| independent audit inside the arm | none | none | **found 2 reproduced blocking defects** (a refund after close lowered a closed shift's expected cash; the downgrade fails on the open-shift unique index), fixed before delivery |
-| arm's own test commands (s): integration tests / other tests | 2,382: **1,363** / 1,019 (22 integration commands) | 1,201: **0** / 1,201 | 1,585: **745** / 840 (16 integration commands) |
-| machine index (in the certification window) | 1.00 | 1.59 | 1.31 |
-| blind quality (coverage, tests, maintainability) | 8, 8, 7 | 8, 5, 6: **33 existing integration tests fail** (major, confirmed). Its likely source, by inference: B ran no integration tests in the loop | **9, 9, 8** |
+| | A | B | D | E (late run, see note) |
+|---|---|---|---|---|
+| time to certified (s) | 5,147 | **4,655** measured (≈3,930 under the retry rule) | 6,431 | **3,175** |
+| arm wall (s) | 3,899 | **2,852** (553 idle) | 3,607 | 2,765 (0 idle) |
+| first certification | failed: a repo-wide route-convention test (real) | failed: one **flaky** test, unrelated | failed: **2 real regressions** in order cancellation, **introduced by the fix round that followed its audit**, plus the same flaky test | **passed** (4/4 hidden, 3/3 discriminating, no new CI failure) |
+| CI retry | failed again (real) | not yet in the protocol | failed again (real) | – |
+| recovery | 184 s; fixed only its regression | 726 s; also "fixed" 3 known failures, including product billing code | 1,029 s; fixed its regressions and also the known failures, including billing code | none |
+| discriminating tests (final) | 3/3 | 3/3 | 3/3 | 3/3 |
+| subagents | 1 Sonnet implementer, continued 3 times | Opus wrote the production code itself; 3 Sonnet subagents in parallel wrote one test area each, in the shared tree | 1 Sonnet implementer + 1 Opus audit | Sonnet orchestrator + 1 Sonnet implementer |
+| Opus output tokens | **13.9k** | 121.6k | 83.3k | 0 |
+| Sonnet output tokens | 142.4k | 41.7k | 122.0k | 150.0k |
+| API-equivalent cost | **$9.61** | $12.98 | $13.32 | **$6.33** |
+| independent audit inside the arm | none | none | **found 2 reproduced blocking defects** (a refund after close lowered a closed shift's expected cash; the downgrade fails on the open-shift unique index), fixed before delivery | none |
+| arm's own test commands (s): integration tests / other tests | 2,382: **1,363** / 1,019 (22 integration commands) | 1,201: **0** / 1,201 | 1,585: **745** / 840 (16 integration commands) | 943: 36 / 907 (3 integration commands) |
+| machine index (in the certification window) | 1.00 | 1.59 | 1.31 | 1.18 (arm-window load median 5.3, the lowest of the t3 runs) |
+| blind quality, rater 1 (coverage, tests, maintainability) | 8, 8, 7 | 8, 5, 6: **33 existing integration tests fail** (major, confirmed). Its likely source, by inference: B ran no integration tests in the loop | **9, 9, 8** | not rated (finished later) |
+| blind quality, rater 2 (post-arbitration) | 8, 7, 7; 1 confirmed major: the post-close refund gap, which rater 1 called minor and spec-literal | 9, 6, 6; 1 confirmed major: 15 commerce integration tests broken | **9, 8, 7**; none confirmed | 8, 8, 7; 1 confirmed major: the same refund gap as A |
+| new integration failures against the base (touched-area run) | 0 | **33** | 0 | 0 |
+
+**Note on E at t3.** E ran last, after the critic round, under a 2 h arm cap and a 45 min recovery cap
+(neither was reached), concurrently with level 2 audits and two integration-test lanes
+(PROTOCOL 9). Its arm-window load median was still the lowest of the t3 runs (5.3), so its time is
+not comparable with the others without that caveat. Its cost and its first-try outcome are less
+exposed to load than its time, though neither is shown to be independent of it.
 
 Observed:
-- **Every arm passed every discriminating test** in the end, and every one failed its first
-  certification:
+- **Every arm passed every discriminating test** in the end. A, B and D failed their first
+  certification, and **E passed it**:
   - A, for a real repo-wide invariant test its own verification missed;
   - D, for 2 regressions introduced by its audit fix round;
   - B, only for a flaky test.
-- **A used about one ninth of B's Opus output and one sixth of D's,** at the lowest cost.
+- **A used about one ninth of B's Opus output and one sixth of D's,** at the lowest cost among the Opus-led arms.
+- **E, Sonnet only, was the cheapest ($6.33, 34 % below A), the fastest to certified, and the only arm
+  that passed its first certification.**
+  - It ran almost no integration tests in the loop: 3 commands, 36 s, on the main touched file. It
+    broke none (touched-area run: 0 new failures against the base).
+  - Second blind rater: 8, 8, 7. Rater 2 gave A 8, 7, 7, B 9, 6, 6 and D 9, 8, 7. It confirmed in E
+    the same post-close refund gap as in A, plus an optional field added to the commerce contract.
+  - Its time carries the late-run caveat above.
 - **B's arm was the fastest.** Its machine index of 1.59 was measured in the certification window,
   not in the arm's.
   - It spent the most Opus, because its orchestrator wrote the production code itself.

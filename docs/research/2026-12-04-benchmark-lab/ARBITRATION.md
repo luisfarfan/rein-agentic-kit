@@ -62,5 +62,5 @@ The arbiter's list, now reflected in RESULTS:
    the broken one, and certification as drafted is unit-only.
 4. **What changed after exclusions and contamination.** L2-1b went from "5 of 5 approved" to "Opus
    blocked 2 of 5".
-5. **Total spend** (about $77 API-equivalent; 7 points of weekly quota) and the uncounterbalanced
+5. **Total spend** (about $77 API-equivalent at arbitration time and $90 at the end; 8 points of weekly quota) and the uncounterbalanced
    order (A ran last at t3).
