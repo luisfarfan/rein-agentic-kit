@@ -75,11 +75,7 @@ class TestTheWheelInstallsAndRuns(unittest.TestCase):
         import zipfile
         names = zipfile.ZipFile(self.wheel).namelist()
         for needed in ("rein_kit/__init__.py", "rein_kit/bin/rein", "rein_kit/lib/detect.py",
-                       # `rein role` reads this file to hand an operating profile to an
-                       # agent that cannot invoke a skill. A wheel without it installs
-                       # cleanly and then has no roles at all -- the whole point of the
-                       # command is that it works where Claude Code is not.
-                       "rein_kit/skills/rein-role/SKILL.md",
+                       "rein_kit/skills/rein-ship/SKILL.md",
                        "rein_kit/PROVIDERS.md", "rein_kit/ENTRY.md",
                        "rein_kit/skills/rein-discover/PROVIDERS.md",
                        "rein_kit/SHIP-WATCH.md",
@@ -111,16 +107,16 @@ for skill in sorted((root / 'skills').glob('*/SKILL.md')):
     provider = skill.parent / link
     assert provider.read_text() == (root / 'PROVIDERS.md').read_text()
     plugin = next(p for p in skill.resolve().parents if (p / 'bin/rein').is_file())
-    run = subprocess.run([sys.executable, str(plugin / 'bin/rein'), 'role', 'reviewer'], capture_output=True, text=True)
-    assert run.returncode == 0 and 'never review your own implementation' in run.stdout
+    run = subprocess.run([sys.executable, str(plugin / 'bin/rein'), '--version'], capture_output=True, text=True)
+    assert run.returncode == 0 and run.stdout.startswith('rein ')
     checked.append(skill.parent.name)
-assert len(checked) == 7
+assert len(checked) == 5
 print(json.dumps(checked))
 '''
         proc = subprocess.run([os.path.join(self.bin, 'python'), '-I', '-c', script],
                               cwd=self.tmp, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(len(json.loads(proc.stdout)), 7)
+        self.assertEqual(len(json.loads(proc.stdout)), 5)
 
     def test_it_declares_no_runtime_dependencies(self):
         """A tool that runs inside other people's projects must not fight

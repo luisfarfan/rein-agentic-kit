@@ -161,7 +161,6 @@ rein detect      # resolved stack + commands as JSON (config > task runner > aut
                  # `capabilityScope` separates tools on this machine from what this repo has. No `graphify`,
                  # `serena` or `codegraph` probes.
 rein tasks       # the plan, parsed (--change <name> for openspec, --source, --path)
-rein context     # detect + plan in ONE round-trip
 rein verify      # actually RUN each resolved command and report the truth — an inference is not a fact
                  # exit 0 when every command could be INVOKED, even if a suite ran and failed
                  # rein verify [root] [--plan] [--change <name>] [--repo <name>] [--only slot,slot]
@@ -200,11 +199,6 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # A malformed gate.alwaysRun / gate.areas / gate.taskTest is exit 126 naming the key; nothing runs
                  # --run-evidence <dir> (ship passes it): a repo whose global cache is off reuses a pass
                  # kept in <dir> for at most 6 h; --no-cache disables it too (see "Run evidence")
-rein gate-log <change> [--root <plan repo>] | --path <checkout>  [--json]
-                 # every gate a ship run (task and repo gates) ran: tier, slots, time, cached, budget,
-                 # gate.env names; kept next to its state, archived by `rein done`.
-                 # `--path <checkout>`: the gates `rein gate` / `rein quick done` ran there
-                 # (~/.claude/rein/verify/log, or $REIN_GATE_LOG_DIR). Exit 1 when there is no log
 rein env [root]  # `export` lines of the worktree's gate.env with its placeholders filled:
                  # `eval "$(rein env)"` gives a shell the env Rein's gates use there
                  # [--repo <name>] [--env-root <plan repo>]
@@ -216,9 +210,6 @@ rein plan-check <plan-file> [--root <plan repo>] [--gate] [--tasks T001,T002]
                  # task id is plan-level and always counts. A task's Verification is looked up in its
                  # Repo: the plan root (--root, else the plan file's checkout), plan.repos, the plan
                  # root's sibling directory of that name, or else the repo registered in Orca
-rein role <name> # ✅ one role's operating profile (planner|implementer|reviewer) as markdown
-rein next        # ✅ the gate: is there a task to claim, and may it be
-rein close T001  # tick a checkbox deterministically — no agent hand-edits the plan
 rein review      # record / check a verdict bound to a code state (record|check); record refuses
                  # a BLOCKING that is not confirmed (file:line, expected, observed,
                  # evidence, breaks): a suspicion is IMPORTANT; a red gate is no finding.
@@ -672,7 +663,7 @@ arrived by a merge) is a visible `guard warning`.
   path's identity is its checkout plus its git entry, without resolving a final symlink: accepting link
   `A` does not accept link `B` to the same target. Every other change still counts.
 - **Logged** — each acceptance goes to the gate log as `guardAccepted`, with the path's fingerprint or
-  the commit and its subject; `rein gate-log` shows it.
+  the commit and its subject; the gate log is under `~/.claude/rein/verify/log` (`$REIN_GATE_LOG_DIR`) or next to a ship run's state.
 
 `rein quick done` runs this check even when the worktree itself has no diff (restoring only the local
 work settles nothing). In ship, the snapshot a task is judged against is kept through its retries while
@@ -771,7 +762,7 @@ A suite that prints connection errors while it passes will ask more often.
 ### Questions and decision gates
 
 A ship run opens an Orca **decision gate** whenever it needs you; answer with `rein answer` (or
-`/rein-answer`), and `rein watch` shows them. The kinds and their options:
+`/rein-ship`), and `rein watch` shows them. The kinds and their options:
 
 | Gate | Opens when | Options |
 |---|---|---|

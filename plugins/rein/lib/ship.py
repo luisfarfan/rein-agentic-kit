@@ -44,7 +44,6 @@ import plan as _plan
 import plan_check as _plan_check
 import project_brief as _brief
 import quota
-import roles as _roles
 import ship_decide as sd
 import ship_state as ss
 import ship_watch as _watch
@@ -68,12 +67,27 @@ _FAILURE_CAP = sd.GATE_FAILURE_CAP
 
 # --- specs ---------------------------------------------------------------------
 
-# What a ship worker needs to know about its role. Deliberately not the rein-role
-# profile: that one describes a manual session (`rein next`, `rein close`, attempt
-# caps), and here the driver claims, gates, retries and closes.
+# The auditor's role, the head of its brief (a quick audit uses it too).
+REVIEWER_PROFILE = (
+    "You review completed changes; you do **not** implement.\n\n"
+    "- **Do**: run the mechanical gate first with `rein gate`, then the five-axis judgement, then emit a "
+    "verdict with findings and record it with `rein review record --base <ref>`. Every finding passed to "
+    "`--findings` must be prefixed `BLOCKING:`, `IMPORTANT:`, or `SUGGESTION:` -- `CHANGES_REQUESTED` "
+    "requires at least one `BLOCKING` finding, `APPROVED` tolerates none; an untagged or "
+    "vocabulary-violating verdict is refused, not recorded.\n"
+    "- **Don't**: implement tasks, tick checkboxes, or fix your own findings.\n"
+    "- **Key rules**: never review your own implementation -- you must be a different session than the "
+    "implementer, and `rein review record` refuses `implementer` as the actor. An `APPROVED` verdict "
+    "requires the mechanical part green and is valid **only for the exact state reviewed** and, recorded "
+    "with `--base`, the files changed since it: if the code changes afterwards the review is stale and "
+    "must be re-run (`rein review check` enforces this). One recorded without `--base` never approves. "
+    "Re-review loops are bounded at 2 rounds."
+)
+
+# What a ship worker needs to know about its role: the driver claims, gates, retries and closes.
 WORKER_PREAMBLE = (
     "You are a Rein ship worker with exactly one task. The driver runs the gate, retries and "
-    "closes the task: do not run `rein gate`, `rein close` or tick the plan. While you iterate, run "
+    "closes the task: do not run `rein gate` or tick the plan. While you iterate, run "
     "the cheap targeted checks you need: the tests affected by what you touched (the tests of the "
     "modules you changed and of the code that imports them) and, when it is one of those targeted "
     "checks, the task's Verification command exactly as given. Fix what they report, then commit as "
@@ -1142,10 +1156,7 @@ def preflight(root: str, change: str, client: OrcaClient, env: dict,
             if name not in ctx["repos"]:
                 errors.append("task %s: repo %r is not registered in Orca (registered: %s)"
                               % (t["id"], name, ", ".join(sorted(n for n in ctx["repos"] if n)) or "none"))
-    prof = _roles.profile("reviewer", PLUGIN)  # the auditor's brief; workers get WORKER_PREAMBLE
-    ctx["reviewer_profile"] = prof["text"]
-    if not prof["ok"]:
-        errors.append(prof["error"])
+    ctx["reviewer_profile"] = REVIEWER_PROFILE  # the auditor's brief; workers get WORKER_PREAMBLE
     ctx["cfg"] = launch_config(root)
     errors += ctx["cfg"].models_errors
     return ctx, errors

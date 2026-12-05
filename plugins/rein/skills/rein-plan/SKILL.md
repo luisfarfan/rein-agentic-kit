@@ -14,7 +14,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
 
 ## Steps
 
-1. Resolve the project: `rein context .` (`plan.source`, `plan.path`, `config.commands`).
+1. Resolve: `rein detect .` (project), `rein tasks .` (plan).
 2. Understand the request with bounded searches; if scope, an interface or a trade-off is
    ambiguous, **ask now**.
 3. **`Repo:` is the registered Orca name, never a path.** One repo: write to

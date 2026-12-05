@@ -576,7 +576,7 @@ def read_plan(root: str = ".", source: str = "", change: str = "", configured: s
             "path": path,
             "exists": False,
             # Present on EVERY branch, empty when it does not apply: `rein
-            # doctor --json` and `rein context` splat this dict verbatim, so a
+            # doctor --json` splats this dict verbatim, so a
             # key that appears and disappears is a shape a machine consumer
             # cannot rely on.
             "availableChanges": [],

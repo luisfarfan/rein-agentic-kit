@@ -10,7 +10,7 @@ appends one JSON line:
 - `rein gate` and `rein quick done`, per checkout: `~/.claude/rein/verify/log/<name>-<hash>.jsonl`
   (`$REIN_GATE_LOG_DIR` moves it).
 
-`rein gate-log` prints either. Values of the environment are never written, only names.
+Values of the environment are never written, only names.
 """
 
 from __future__ import annotations
@@ -135,43 +135,3 @@ def read(path: str) -> list:
     except OSError:
         return []
     return out
-
-
-def render(entries: list) -> str:
-    """One block per gate: when, what (task or repo), exit, tier, env names, then a line per slot."""
-    lines = []
-    for e in entries:
-        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(e.get("at") or 0)))
-        what = " ".join(str(x) for x in (e.get("kind"), e.get("task") or "", e.get("repo") or "") if x)
-        head = "%s  %s  exit=%s  tier=%s" % (when, what or "gate", e.get("exit"), e.get("tier") or "default")
-        if e.get("env"):
-            head += "  env=%s" % ",".join(map(str, e["env"]))
-        lines.append(head)
-        affected = e.get("affected") if isinstance(e.get("affected"), dict) else None
-        if affected:
-            lines.append("    affected tests: %s (%s file(s))" % (affected.get("mode"), affected.get("count")))
-        for s in e.get("slots") or []:
-            lines.append("    %-15s %-13s exit=%s %6sms%s%s" % (
-                s.get("slot"), s.get("outcome"), "-" if s.get("exitCode") is None else s.get("exitCode"),
-                s.get("elapsedMs", "-"), " cached" if s.get("cached") else "",
-                "  budget %gs" % s["budgetSeconds"] if isinstance(s.get("budgetSeconds"), (int, float)) else ""))
-            if "queueMs" in s:
-                lines[-1] += "  queue=%sms run=%sms" % (s["queueMs"], s["runMs"])
-            if s.get("reusedEvidence"):
-                lines[-1] += "  evidence reused"
-        if e.get("verificationExecution"):
-            report = e["verificationExecution"]
-            lines.append("    verification admission: %s queue=%sms run=%sms%s" % (
-                report.get("executionState"), report.get("queueMs"), report.get("runMs"),
-                " evidence reused" if report.get("reusedEvidence") else ""))
-        for extra in ("verification", "guard", "error"):
-            if e.get(extra):
-                lines.append("    %s: %s" % (extra, e[extra]))
-        # Deferred is not passed: each line says who runs it (or ran it).
-        for key, label in (("verificationDeferred", "verification deferred to the candidate (not run, not passed)"),
-                           ("certificationOwns", "left to the integration's certification (not run, not passed)"),
-                           ("deferredRun", "deferred verification run once"),
-                           ("deferredReused", "deferred verification not run again")):
-            if isinstance(e.get(key), list) and e[key]:
-                lines.append("    %s: %s" % (label, "; ".join(str(x) for x in e[key])))
-    return "\n".join(lines)

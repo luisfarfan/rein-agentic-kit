@@ -11,7 +11,7 @@ configuration and delegated execution.
 plugins/rein/
 ├── .claude-plugin/plugin.json    name: "rein" -> the /rein:* namespace
 ├── skills/                       /rein:rein-ship · /rein:rein-discover · /rein:rein-plan
-│                                 /rein:rein-audit · /rein:rein-role
+│                                 /rein:rein-audit · /rein:rein-quick
 ├── lib/detect.py                 stack + command resolution (flow.config > task runner > autodetect)
 ├── lib/verify.py                 runs resolved commands: ok / failed / not invocable / timeout
 ├── lib/gate.py                   0 / 1 / 126 gate decision; review episodes bound to file hashes and coverage
@@ -20,7 +20,6 @@ plugins/rein/
 ├── lib/integration_ready.py      integration branch resolution and the integration handoff
 ├── lib/plan.py                   openspec and flat tasks.md plans; the `Repo:` field
 ├── lib/plan_check.py             blocks plans with unbacked criteria or bad dependencies
-├── lib/roles.py                  implementer / reviewer profiles sent to workers
 ├── lib/ship.py                   the `rein ship` driver (thin loop around the decision core)
 ├── lib/ship_decide.py            pure decision core: (state, event) -> action
 ├── lib/ship_state.py             .rein/ship/<change>.json: plan tasks -> Orca task / dispatch ids

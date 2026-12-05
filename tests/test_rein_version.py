@@ -82,7 +82,7 @@ class TestGateLog(unittest.TestCase):
             entries = gate_log.read(path)
             self.assertEqual(entries[0]["reinVersion"], version.VERSION)
             self.assertNotIn("reinVersion", entries[1])
-            self.assertIn("old", gate_log.render(entries))
+            self.assertEqual(entries[1]["tier"], "old")
 
 
 class TestQuickRecord(unittest.TestCase):

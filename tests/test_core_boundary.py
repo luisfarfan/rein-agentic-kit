@@ -24,8 +24,7 @@ CORE = ("detect plan plan_check gate gate_run gate_cache gate_env gate_execution
         "angular_impact failure_triage integration_ready delivery verification_scope tmproot "
         "migrate_config version status gate_declared project_brief").split()
 DRIVER = ("ship ship_decide ship_done ship_state ship_answer ship_watch quick quick_driver quick_inbox "
-          "orca_client quota lanes worker_leases startup_dialog launch_profile guard "
-          "roles").split()
+          "orca_client quota lanes worker_leases startup_dialog launch_profile guard").split()
 
 
 def imported_modules(path: str) -> set:
@@ -96,17 +95,17 @@ class TestCoreCommandsLoadNoDriver(unittest.TestCase):
     def test_core_commands_never_import_a_driver_module(self):
         plan = os.path.join(self.root, "tasks.md")
         for argv in (("detect", self.root), ("doctor", self.root), ("doctor", self.root, "--json"),
-                     ("env", self.root), ("gate-log", self.root), ("gate-log", self.root, "--change", "demo"),
+                     ("env", self.root),
                      ("tasks", self.root), ("plan-check", self.root), ("plan-check", plan),
-                     ("context", self.root), ("review", self.root), ("verify", self.root),
+                     ("review", self.root), ("verify", self.root),
                      ("gate", self.root), ("status", self.root), ("status", self.root, "--json")):
             with self.subTest(argv=argv[0] + " " + " ".join(a for a in argv[1:] if a != self.root)):
                 found = self.run_probe(*argv)
                 self.assertEqual(found["after"], [], "%s imported a driver module" % argv[0])
 
     def test_a_driver_command_still_loads_its_module_on_first_use(self):
-        found = self.run_probe("role", "reviewer")  # `roles` is a driver module
-        self.assertIn("roles", found["after"])
+        found = self.run_probe("accept-outside", "--path", self.root)  # `guard` is a driver module
+        self.assertIn("guard", found["after"])
 
     def test_the_lazy_modules_read_and_write_through(self):
         import importlib.machinery

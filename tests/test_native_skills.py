@@ -14,7 +14,7 @@ PLUGIN = ROOT / 'plugins/rein'
 class NativeSkillsTest(unittest.TestCase):
     def test_links_resolve_to_canonical_skills_and_cli(self):
         canonical = sorted((PLUGIN / 'skills').glob('*/SKILL.md'))
-        self.assertEqual(len(canonical), 7)
+        self.assertEqual(len(canonical), 5)
         for skill in canonical:
             link = ROOT / '.agents/skills' / skill.parent.name
             self.assertTrue(link.is_symlink())
@@ -25,10 +25,10 @@ class NativeSkillsTest(unittest.TestCase):
             literal_target = Path(os.path.normpath(str(link / relative)))
             self.assertEqual(literal_target.read_text(), (PLUGIN / 'PROVIDERS.md').read_text())
             plugin = next(parent for parent in resolved.parents if (parent / 'bin/rein').is_file())
-            proc = subprocess.run([sys.executable, str(plugin / 'bin/rein'),
-                                   'role', 'reviewer'], capture_output=True, text=True)
+            proc = subprocess.run([sys.executable, str(plugin / 'bin/rein'), '--version'],
+                                  capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn('never review your own implementation', proc.stdout)
+            self.assertTrue(proc.stdout.startswith('rein '))
 
     def test_both_manifests_use_one_skill_tree(self):
         for provider in ('claude', 'codex'):

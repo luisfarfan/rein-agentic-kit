@@ -191,10 +191,8 @@ You can invoke a capability directly:
 | Investigate | `/rein:rein-discover` | `$rein:rein-discover` |
 | Plan | `/rein:rein-plan` | `$rein:rein-plan` |
 | Delegate a small change | `/rein:rein-quick` | `$rein:rein-quick` |
-| Coordinate a plan | `/rein:rein-ship` | `$rein:rein-ship` |
+| Coordinate a plan and answer its questions | `/rein:rein-ship` | `$rein:rein-ship` |
 | Audit | `/rein:rein-audit` | `$rein:rein-audit` |
-| Answer questions | `/rein:rein-answer` | `$rein:rein-answer` |
-| Assign a session's role | `/rein:rein-role` | `$rein:rein-role` |
 
 Standalone installation may expose names without the prefix. Use the skill picker
 to resolve ambiguity.

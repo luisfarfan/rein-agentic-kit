@@ -222,15 +222,6 @@ class TestOpenspecNoChangeNamed(unittest.TestCase):
         self.assertNotIn("choose", p["error"].lower())
         self.assertIn("no changes", p["error"].lower())
 
-    def test_gate_next_task_reason_is_the_same_named_problem_not_a_path(self):
-        import gate  # noqa: E402 -- deferred so `sys.path` above applies first
-
-        with self._project({"add-widget": "- [ ] T001 x\n"}) as root:
-            r = gate.next_task(root, source="openspec")
-        self.assertFalse(r["ready"])
-        self.assertIn("add-widget", r["reason"])
-        self.assertNotIn(os.path.join("changes", "tasks.md"), r["reason"])
-
     def test_archived_change_is_not_offered_as_a_choosable_name(self):
         """openspec's own archive convention nests completed changes under
         `openspec/changes/archive/<change>/tasks.md` -- `archive` itself

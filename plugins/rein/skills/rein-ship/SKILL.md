@@ -1,6 +1,6 @@
 ---
 name: rein-ship
-description: "Codex: $rein:rein-ship. Implement a planned change: opens a detached Orca tab that runs `rein ship CHANGE` (workers, task gates, an audit). Use only when orchestration pays (parallel tasks, several repos, dependencies to recover, a long run needing saved state), not for a sequential plan one session can do; when the user says ship, lánzalo, implementa el plan, or /rein-ship."
+description: "Codex: $rein:rein-ship. Implement a planned change: opens a detached Orca tab that runs `rein ship CHANGE` (workers, task gates, an audit), and answers the questions it is waiting on. Use only when orchestration pays (parallel tasks, several repos, dependencies to recover, a long run needing saved state), not for a sequential plan one session can do; when the user says ship, lánzalo, implementa el plan, or /rein-ship; or to answer a running ship: qué me pregunta rein, responde a rein, responde al gate, answer the gate, pending questions."
 license: MIT
 ---
 
@@ -8,8 +8,9 @@ Read [provider setup](PROVIDERS.md) once when using REIN in this session.
 
 # /rein-ship
 
-Starts `rein ship` in its own Orca tab (`/rein:rein-ship` when namespaced); keeps supervision here.
-**Never edits code, pushes, merges or opens a PR.**
+Starts `rein ship` in its own Orca tab (`/rein:rein-ship` when namespaced); keeps supervision here
+and relays the owner's words to its open gates. The owner never types Orca commands.
+**Never edits code, pushes, merges or opens a PR, and never invents an answer the user did not give.**
 
 Usage: `/rein-ship <change> [--root <plan repo>]`. "con codex" → `--agent codex`;
 "con antigravity" → `--agent antigravity`; "con sonnet/claude" → `--agent claude`.
@@ -34,9 +35,13 @@ Pass `--model` only if named.
      full; inspect relevant evidence read-only. Explain the decision gate, options and recommendation.
      Wait for the owner; never invent approval. Run
      `rein answer <change> "<text>" --gate <id> --root <root>` (listed options only).
-     On exit 2, re-show options; on stale/refused answers, re-read state. After answering,
-     return to step 3; use `--skip <ids>` for questions awaiting/deferred by the owner.
-     They can return with "¿qué me pregunta rein?". Keep collecting other events.
+     Option gates (retry/skip, approve/reject): map the owner's words to exactly one listed option
+     and confirm it back before running; ambiguous, ask again. Question gates take the owner's own
+     words, verbatim. On exit 2, re-show options; on stale/refused answers, re-read state. After
+     answering, return to step 3; use `--skip <ids>` for questions awaiting/deferred by the owner.
+     They can return with "¿qué me pregunta rein?": run `rein answer <change> --root <root>`
+     (no text) and explain each pending gate plainly, in their language; none: say so. Keep
+     collecting other events.
    - **FINISHED**: summarise tasks, audit result and where the work is. An audit other than
      `approved` comes first. Offer pushing to the integration branch only with the owner's yes
      (delivery order follows the plan's dependencies, respecting hooks), then `rein done <change> --root <root>` (`--dry-run` previews).

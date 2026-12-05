@@ -66,8 +66,7 @@ behavior and explicit skills; automatic REIN entry is **not** claimed for them.
 
 Launch Codex in the REIN checkout and describe the task. Explicit commands remain
 available when wanted: `$rein:rein-discover`,
-`$rein:rein-plan`, `$rein:rein-quick`, `$rein:rein-ship`, `$rein:rein-audit`, `$rein:rein-answer`,
-or `$rein:rein-role`. Codex 0.166.0 reports the plugin-qualified names even through
+`$rein:rein-plan`, `$rein:rein-quick`, `$rein:rein-ship` or `$rein:rein-audit`. Codex 0.166.0 reports the plugin-qualified names even through
 repository symlinks. Standalone installation without plugin metadata can expose
 unqualified names; use the skill picker to resolve ambiguity.
 
@@ -78,7 +77,7 @@ The existing Claude marketplace installation remains supported.
 Both providers can execute the exact source CLI without installation:
 
 ```sh
-python3 /absolute/path/to/rein/plugins/rein/bin/rein context .
+python3 /absolute/path/to/rein/plugins/rein/bin/rein detect .
 ```
 
 For another project, install the plugin through your client's local plugin UI,

@@ -29,17 +29,9 @@ Subcommands:
                       the test step when that selection is the whole suite, left to the
                       integration's certification); --tier full: every
                       gate slot with testIntegration. Both without the render demand
-  rein gate-log <change> [--root <plan repo>] | --path <checkout>  [--json]
-                      every gate a ship run (task and repo gates, next to its state) or a
-                      checkout (`rein gate`, `rein quick done`, under
-                      ~/.claude/rein/verify/log) ran: tier, slots, time, cached, budget,
-                      gate.env names. Exit 1 when there is no log
   rein env [root]     `export` lines for the worktree's gate.env (flow.config.json):
                       the per-worktree environment Rein's gates use there.
                       [--repo <name>] [--env-root <plan repo>]
-  rein role <name>    one role's operating profile (planner|implementer|reviewer)
-                      as plain markdown -- the same section Claude Code reads via
-                      /rein:rein-role, for any agent that cannot invoke a skill
   rein tasks          parsed plan as JSON (tasks.md or openspec)
   rein plan-check     mechanical findings on a drafted plan's own text, as JSON. A task's
                       Verification is looked up in its Repo: the plan root (--root, else
@@ -53,9 +45,6 @@ Subcommands:
                       T001,T002` scopes it -- a finding pinned to a task nobody will
                       execute cannot stop the run, while one with no task id is
                       plan-level and always counts
-  rein context        detect + tasks in ONE call -- what the loop's first agent runs
-  rein close <id>     tick a task's checkbox in the plan
-  rein next           the DETERMINISTIC gate: is there a task to claim, and may it be
   rein status         what evidence stands for the current tree, and where each piece comes
                       from (local|engine|unknown); read-only, runs and writes nothing.
                       [root] [--change <name>] [--base <ref>] [--json]. Exit 0 it stands,
@@ -216,7 +205,6 @@ _guard = _Lazy("guard")
 _quick = _Lazy("quick_driver")
 _inbox = _Lazy("quick_inbox")
 _quota = _Lazy("quota")
-_roles = _Lazy("roles")
 _ship = _Lazy("ship")
 _answer = _Lazy("ship_answer")
 _done = _Lazy("ship_done")
@@ -416,7 +404,7 @@ def cmd_gate(argv: list[str]) -> int:
     126 has been told to fix its machine, not its code.
     """
     # Root is POSITIONAL here because that is this CLI's convention -- `rein
-    # verify <root>`, `rein next <root>`, `rein doctor <root>`. Accepting
+    # verify <root>`, `rein doctor <root>`. Accepting
     # `--root` instead would have failed silently: `_positional` skips
     # anything starting with `-`, so `rein gate --root=/elsewhere` would have
     # resolved `.` and reported a confident verdict about the wrong repo.
@@ -533,7 +521,7 @@ def cmd_gate(argv: list[str]) -> int:
                        if str(r.get("error") or "").startswith("gate.prepare failed")), "")
     if unprepared and decision["decision"] == _gate.GATE_SETUP:
         decision["reason"] = "%s -- %s" % (unprepared, decision["reason"])
-    # Kept per checkout, readable afterwards with `rein gate-log --path <root>`.
+    # Kept per checkout, under ~/.claude/rein/verify/log.
     _gate_log.append(_gate_log.root_log_path(resolved["root"]), dict(
         _gate_log.summarize({"decision": decision, "report": report}), kind="gate", repo=history_repo,
         base=_opt(argv, "base"), exit=decision["exit"]),
@@ -570,27 +558,6 @@ def cmd_gate(argv: list[str]) -> int:
     return decision["exit"]
 
 
-def cmd_gate_log(argv: list[str]) -> int:
-    """The gates a ship run (`<change>`) or a checkout (`--path`) ran, oldest first."""
-    usage = "usage: rein gate-log <change> [--root <plan repo>] [--json]  |  rein gate-log --path <checkout> [--json]"
-    change, path = _positional(argv), _opt(argv, "path")
-    if bool(change) == bool(path):
-        print(usage)
-        return 2
-    where = (_gate_log.root_log_path(path) if path else
-             _gate_log.ship_log_path(_gate_log.ship_state_path(os.path.abspath(_opt(argv, "root", ".")), change)))
-    entries = _gate_log.read(where)
-    if "--json" in argv:
-        print(json.dumps({"path": where, "gates": entries}, indent=2))
-        return 0 if entries else 1
-    if not entries:
-        print(f"no gate log at {where}")
-        return 1
-    print(f"gates ({where}):")
-    print(_gate_log.render(entries))
-    return 0
-
-
 def cmd_env(argv: list[str]) -> int:
     """`export` lines for a worktree's `gate.env` (flow.config.json), placeholders filled.
 
@@ -601,46 +568,6 @@ def cmd_env(argv: list[str]) -> int:
     env = _gate_env.for_worktree(root, repo=_opt(argv, "repo"), env_root=_opt(argv, "env-root"))
     for line in _gate_env.export_lines(env):
         print(line)
-    return 0
-
-
-def cmd_role(argv: list[str]) -> int:
-    """One role's operating profile, for an agent that is not Claude Code.
-
-    The profiles live in the `rein-role` SKILL, which Claude Code invokes as
-    `/rein:rein-role`. Nothing else can. This prints the SAME section of the
-    SAME file, so any agent -- codex, opencode, a shell -- can be handed the
-    rules it is expected to be bound by.
-
-    Deliberately not a second copy: this kit already proves one definition has
-    two consumers by matching both shipped files against each other, because
-    two copies of one rule drift apart with nothing failing. Reading the one
-    file makes drift impossible rather than merely detectable.
-
-    Prints and nothing else -- no event is recorded. A command whose job is to
-    emit text should be safe to pipe.
-    """
-    if "--list" in argv or not _positional(argv):
-        found = _roles.available(PLUGIN_ROOT)
-        if not found:
-            print(f"role: SETUP -- no role profiles found at {_roles.skill_path(PLUGIN_ROOT)}")
-            return _gate.EXIT_SETUP
-        print("usage: rein role <" + "|".join(found) + ">")
-        return 0 if "--list" in argv else 2
-
-    result = _roles.profile(_positional(argv), PLUGIN_ROOT)
-    if not result["ok"]:
-        print(f"role: {result['error']}")
-        # An unknown role is the caller's mistake; an unreadable skill file is
-        # this installation's. Different exit codes, because a caller that gets
-        # 126 has been told to fix its machine, not its argument.
-        return 2 if "unknown role" in result["error"] else _gate.EXIT_SETUP
-
-    if "--json" in argv:
-        print(json.dumps(result, indent=2))
-        return 0
-    print(f"# role: {result['role']}\n")
-    print(result["text"])
     return 0
 
 
@@ -759,78 +686,6 @@ def cmd_plan_check(argv: list[str]) -> int:
     if error:
         return _gate.EXIT_SETUP
     return 1 if decision["decision"] == _plan_check.DECISION_STOP else 0
-
-
-def cmd_context(argv: list[str]) -> int:
-    """Everything the loop needs to start, in one bash round-trip.
-
-    The whole thesis is that turns cost context re-reads. Two commands is two
-    round-trips; one is one.
-    """
-    root = _positional(argv) or "."
-    cfg = _detect.resolve(root)
-    plan = _plan.read_plan(
-        root,
-        source=_opt(argv, "source") or cfg["plan"]["source"],
-        change=_opt(argv, "change"),
-        configured=_opt(argv, "path") or cfg["plan"].get("path", ""),
-    )
-    ordered, stuck = _plan.order_by_dependencies(plan["pending"])
-    print(
-        json.dumps(
-            {
-                "config": cfg,
-                "plan": {**plan, "tasks": plan["tasks"], "pending": ordered, "unresolvableDeps": stuck},
-            },
-            indent=2,
-        )
-    )
-    return 0
-
-
-def cmd_close(argv: list[str]) -> int:
-    task_id = _positional(argv)
-    if not task_id:
-        print("usage: rein close <task-id> [root] [--change X]")
-        return 2
-    root = _opt(argv, "root", ".")
-    cfg = _detect.resolve(root)
-    plan = _plan.read_plan(root, source=cfg["plan"]["source"], change=_opt(argv, "change"),
-                           configured=cfg["plan"].get("path", ""))
-    if not plan["exists"]:
-        print(plan.get("error") or f"no plan at {plan['path']}")
-        return 1
-    if _plan.close_task(plan["path"], task_id):
-        print(f"closed {task_id} in {plan['path']}")
-        return 0
-    print(f"{task_id}: not found or already closed in {plan['path']}")
-    return 1
-
-
-def cmd_next(argv: list[str]) -> int:
-    """The signal a bounded loop stops on. JSON by default: it is read by scripts."""
-    root = _positional(argv) or "."
-    cfg = _detect.resolve(root)
-    result = _gate.next_task(
-        root,
-        source=_opt(argv, "source") or cfg["plan"]["source"],
-        change=_opt(argv, "change"),
-        configured=_opt(argv, "path") or cfg["plan"].get("path", ""),
-    )
-    # The plan says what may be worked on; it cannot say whether the gate that
-    # work will be judged against can even run. That check existed only inside
-    # loop.js's Prepare phase, so every other caller of `rein next` was blind
-    # to it. Reads the last persisted `rein verify` report -- runs nothing.
-    result = _gate.decide_claimable(
-        result,
-        _verify.read_state(cfg["root"]),
-        cfg.get("commands") or {},
-        monorepo_unconfigured=_gate.monorepo_unconfigured(cfg),
-    )
-    print(json.dumps(result, indent=2))
-    # Exit code carries the same signal, so `rein next && ...` works in a shell
-    # without parsing anything.
-    return 0 if result["ready"] else 1
 
 
 def cmd_review(argv: list[str]) -> int:
@@ -1497,14 +1352,9 @@ COMMANDS = {
     "detect": cmd_detect,
     "verify": cmd_verify,
     "gate": cmd_gate,
-    "gate-log": cmd_gate_log,
     "env": cmd_env,
-    "role": cmd_role,
     "tasks": cmd_tasks,
     "plan-check": cmd_plan_check,
-    "context": cmd_context,
-    "close": cmd_close,
-    "next": cmd_next,
     "review": cmd_review,
     "status": cmd_status,
     "ship": cmd_ship,

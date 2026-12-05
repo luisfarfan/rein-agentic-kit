@@ -3,8 +3,7 @@
 After a real run, nothing showed which tier a gate ran, how long each slot took or which
 was reused from the cache: the per-task reports lived only in the driver's tab. The ship
 driver now appends one line per gate next to the change's state, `rein gate` and
-`rein quick done` one per checkout under ~/.claude/rein/verify/log, and `rein gate-log`
-prints them."""
+`rein quick done` one per checkout under ~/.claude/rein/verify/log."""
 
 from __future__ import annotations
 
@@ -78,7 +77,7 @@ class Cli(unittest.TestCase):
     def rein(self, *args):
         return subprocess.run([sys.executable, REIN, *args], capture_output=True, text=True, env=self.env)
 
-    def test_rein_gate_appends_its_report_per_checkout_and_gate_log_prints_it(self):
+    def test_rein_gate_appends_its_report_per_checkout(self):
         repo = os.path.join(self.tmp, "repo")
         os.makedirs(repo)
         with open(os.path.join(repo, "flow.config.json"), "w") as fh:
@@ -90,29 +89,6 @@ class Cli(unittest.TestCase):
         self.assertEqual(entries[0]["tier"], "full")
         self.assertEqual(entries[0]["env"], ["X_DB"])
         self.assertEqual(entries[0]["kind"], "gate")
-        out = self.rein("gate-log", "--path", repo)
-        self.assertEqual(out.returncode, 0, out.stdout)
-        self.assertIn("tier=full", out.stdout)
-        self.assertIn("lint", out.stdout)
-
-    def test_gate_log_of_a_change(self):
-        root = os.path.join(self.tmp, "plan")
-        state = os.path.join(root, ".rein", "ship", "demo.json")
-        os.makedirs(os.path.dirname(state))
-        gate_log.append(gate_log.ship_log_path(state), dict(gate_log.summarize(report("task")), kind="task",
-                                                              task="T001", repo="api", exit=0))
-        out = self.rein("gate-log", "demo", "--root", root)
-        self.assertEqual(out.returncode, 0, out.stdout)
-        self.assertIn("task T001 api", out.stdout)
-        self.assertIn("3010ms", out.stdout)
-        self.assertIn("tier=task", out.stdout)
-        res = self.rein("gate-log", "demo", "--root", root, "--json")
-        self.assertEqual(json.loads(res.stdout)["gates"][0]["task"], "T001")
-
-    def test_gate_log_without_a_log_says_so(self):
-        out = self.rein("gate-log", "nothing", "--root", self.tmp)
-        self.assertEqual(out.returncode, 1)
-        self.assertIn("no gate log", out.stdout)
 
 
 class QuickLog(DoneCase):

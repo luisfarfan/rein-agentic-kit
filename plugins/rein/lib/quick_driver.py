@@ -45,7 +45,6 @@ import orca_client as oc
 import project_brief as _brief
 import quick
 import quota
-import roles as _roles
 import ship
 import ship_decide
 import verify
@@ -699,13 +698,9 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
         say("reviewer quota is unknown or limited: the audit cannot run; try again later "
             "or ask the owner to review the diff")
         return 126
-    profile = _roles.profile("reviewer", ship.PLUGIN)
-    if not profile["ok"]:
-        say(profile["error"])
-        return 126
     repo = str(record.get("repo") or "")
     spec = ship.build_audit_spec(
-        {"why": record.get("sentence") or ""}, {workspace: changed}, profile["text"], workspace, change,
+        {"why": record.get("sentence") or ""}, {workspace: changed}, ship.REVIEWER_PROFILE, workspace, change,
         env_lines={workspace: _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=repo))},
         gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base)},
         owner_decisions=quick.owner_decisions(record), audit_base=str(record.get("base_sha") or ""))
