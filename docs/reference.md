@@ -271,7 +271,6 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.areas` | unset | Object `{path glob: command or list of commands}`. At the task tier (`--tier task`), the commands of every area a changed file (`--base`..HEAD, as the affected tests) matches run as `areas:<glob>#<n>`; no match, nothing extra. With the changed files unknown (no `--base`), every area runs and the report says so. The glob is a plan's `Paths:` glob |
 | `gate.taskTest` | unset | `affected`, `full` or `deferred`; acts only at the task tier, on the step that would run the whole project suite. Absent or `full`: as before. See "Declared verification" |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
-| `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate that is not answered from the cache (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
 | `gate.regenerable` | `[]` | Gitignored files a worktree's setup regenerates (repo-relative globs, trailing `/` for a folder): `rein done` / `rein quick close` do not count them as lost and need no `--yes` for them |
 | `gate.protected` | `[]` | Globs a task may not change unless its own text names them. `flow.config.json` and the config of every task runner a gate command uses are always protected (see "Guardrails"). A plan root's globs apply to every repo of the change |
@@ -282,7 +281,7 @@ block, a repo being judged also takes from the plan root: `gate.env` (the repo's
 `gate.regenerable`, `gate.outsideIgnore`
 and `gate.protected` (the root's globs are *added* to the repo's own, since
 protection is policy). Declare `commands.*`, `gate.prepare`, `gate.affected`,
-`gate.affectedMax`, `gate.angularIterationMax` and `gate.execution` in the
+`gate.affectedMax` and `gate.execution` in the
 repository's own `flow.config.json`.
 
 ### Plan roots in a temporary directory
@@ -394,9 +393,8 @@ REIN records separate `queueMs` and `runMs` values, includes only execution time
 in passing duration history, and treats missing reports and admission failures
 as setup failures. A generated affected-test command uses the `affected` slot.
 A mapped test using `commands.testOne` uses that slot unless `affected` is declared.
-When `commands.testAffected` is configured, `testOne` and `affected` have separate
-admission contracts. Declare a broad-work profile such as `heavy` for `affected`, or
-`report` when the broad command launches its own managed job.
+`testOne` and `affected` have separate admission contracts: declare a broad-work profile such as
+`heavy` for `affected`, or `report` when the command launches its own managed job.
 
 In a repo with an admission runner the gate cache is **off** unless the repo opts in with
 `gate.execution.cache: true`. Then its key also binds what the working tree cannot attest: the
@@ -472,20 +470,8 @@ the integration branch waits for that change's `integrated`, by the owner.
   `jest --findRelatedTests <files>`.
 - a command with `{tests}` (mapped test files, e.g. sibling `*.spec.ts`) or `{files}` (the changed
   files), e.g. `"npx ng test --watch=false --include {tests}"`.
-- `angular` opts a single-project Angular workspace into analyzed source impact. REIN uses the
-  installed TypeScript compiler to resolve imports, re-exports, configured aliases and test mocks.
-  It traces local component templates and styles to the specs that exercise their owners.
-  It also includes specs that read arbitrary files or launch processes. Run the result through
-  `commands.testOne` with the Angular builder's `--include={target}`.
-  Literal relative imports of regular, non-symlink JSON files in `public/i18n/` are
-  data edges. Editing a translation under that directory requires the full suite.
-  A missing comparison base, shared setup, provider change, unsupported Angular build options,
-  dynamic application dependencies, unresolved inputs or an unmapped source trigger the full suite.
-  File isolation must be explicit. Set `test.options.isolate: true` in Angular 22.
-  With Angular 21, set `test.options.runnerConfig` to a local `.mjs` containing only
-  `export default { test: { isolate: true } };`. REIN requests the full suite when it cannot
-  establish isolation. `gate.affectedMax` limits the selected specs. The existing task diff limit
-  applies before analysis.
+- `angular` was removed. A project that needs framework-aware selection sets `gate.affected` to its
+  own command template (above); a config that still says `"angular"` is refused, with this message.
 - `testOne` (mapped test files through `commands.testOne`) or `full` (the `test` slot).
 
 **Fallback when it is not configured:** detected from the `test` command (pytest, vitest, jest; a
@@ -506,36 +492,6 @@ files that are plainly not code (prose, images, fonts, `LICENSE`-like names). Ou
 config, runs the whole `test` slot, and the report says which files (`affected.reason`): a Rust test committed
 red can no longer pass the task gate. `rein detect` announces this in its `gate.affected strategy` entry, generated
 by the same function that decides it. Python and Node answer exactly as before; see the limit under "Operational limits".
-
-An Angular repo can send larger affected selections to a different scheduler profile.
-For example, with the following configuration, REIN uses `testOne` up to 16 specs and
-`testAffected` from 17 through 320. Both commands receive the complete selection.
-
-```json
-{
-  "commands": {
-    "test": "mise run test",
-    "testOne": "mise run test:one -- --include={target}",
-    "testAffected": "mise run test:affected:heavy -- --include={target}"
-  },
-  "gate": {
-    "affected": "angular",
-    "affectedMax": 320,
-    "angularIterationMax": 16,
-    "execution": {
-      "slots": {"test": "report", "testOne": "report", "affected": "report"}
-    }
-  }
-}
-```
-
-The example's mise tasks each launch one managed job and propagate its admission report.
-The broader command is a single invocation ending in the target placeholder. The heavy task
-must forward every `--include` argument to Angular. Above `affectedMax`,
-or when the broader command is required but missing, REIN uses `commands.test`.
-Integration and release gates use `commands.test` for the full unit suite.
-`rein verify` skips `testAffected` because its synthetic test target cannot exercise
-the broader command. Verify it with a task gate that selects a real batch.
 
 ### Guardrails on every worker
 
@@ -1054,7 +1010,7 @@ Plans with no `[full]` line get the output they always got.
   (gate config, test setup, watched checkouts) it detects when the task ends; it does not prevent
   the write.
 - **INCONCLUSIVE asks more in JavaScript repos.** Failing tests are read from pytest's summary; a red
-  vitest, jest or Angular suite cannot be rechecked test by test, so it goes to the owner instead of
+  vitest or jest suite cannot be rechecked test by test, so it goes to the owner instead of
   a worker.
 - **The outside-writes guard is git-based.** It sees what git sees in the watched checkouts: ignored
   paths, files outside any repo and writes that were reverted before the end of the task are

@@ -63,7 +63,7 @@ RUNNER_CONFIG = {
     "task": ("Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml", "Taskfile.dist.yml",
              "Taskfile.dist.yaml"),
 }
-GATE_COMMANDS = ("lint", "typecheck", "build", "test", "testOne", "testAffected", "testIntegration")
+GATE_COMMANDS = ("lint", "typecheck", "build", "test", "testOne", "testIntegration")
 _RUNNER_CALL = re.compile(r"(?:^|[\s;&|()])(%s)(?=\s|$)" % "|".join(RUNNER_CONFIG))
 HOOK_TIMEOUT = 120
 CLONE_TIMEOUT = 120  # one dependency folder's copy-on-write clone

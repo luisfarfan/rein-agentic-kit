@@ -21,7 +21,7 @@ BIN = os.path.join(REPO, "plugins", "rein", "bin", "rein")
 sys.path.insert(0, LIB)
 
 CORE = ("detect plan plan_check gate gate_run gate_cache gate_env gate_execution gate_log verify affected "
-        "angular_impact failure_triage integration_ready delivery verification_scope tmproot "
+        "failure_triage integration_ready delivery verification_scope tmproot "
         "version status gate_declared project_brief").split()
 DRIVER = ("ship ship_decide ship_done ship_state ship_answer ship_watch quick quick_driver quick_inbox "
           "orca_client quota lanes worker_leases startup_dialog launch_profile guard").split()

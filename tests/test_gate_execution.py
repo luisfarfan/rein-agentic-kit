@@ -350,48 +350,6 @@ class GateExecutionTest(unittest.TestCase):
         command = "mise run test:one -- --include=src/a.spec.ts --include=src/b.spec.ts"
         self.assertEqual(gate_execution.verification_slot(config, commands, command), "testOne")
 
-    def test_angular_affected_batches_use_their_declared_admission_contract(self):
-        one = "printf 'small %s\\n' --include={target}"
-        broad = "printf 'broad %s\\n' --include={target}"
-        commands = {"test": "true", "testOne": one, "testAffected": broad}
-        self.config["slots"].update(testOne="iteration", affected="heavy")
-        resolved = {"root": str(self.root), "commands": commands,
-                    "gate": {"affected": "angular", "angularIterationMax": 1, "execution": self.config}}
-        targets = ["src/a.spec.ts", "src/b.spec.ts"]
-        calls = []
-
-        def capture(*args, execution, execution_slot, **kwargs):
-            calls.append((execution_slot, gate_execution.admission(execution, execution_slot).profile))
-            return verify.run_one(*args, execution=execution, execution_slot=execution_slot, **kwargs)
-
-        for selected, expected in ((targets[:1], ("testOne", "iteration")), (targets, ("affected", "heavy"))):
-            with patch.object(gate_run._affected.angular_impact, "source_targets", return_value=(selected, "", "")):
-                plan = gate_run.plan(str(self.root), resolved, "task", changed=["src/changed.ts"])
-            result = gate_run.run_steps(str(self.root), plan["steps"], lambda *_: 20,
-                                        resolved=resolved, run=capture)["results"]["test"]
-            self.assertEqual(calls.pop(), expected)
-            self.assertEqual(result["executionState"], "passed", result)
-
-        full = gate_run.plan(str(self.root), resolved, "integration")
-        self.assertEqual(full["steps"], [("test", commands["test"], commands["test"])])
-        self.assertEqual(verify.verify_commands(resolved, only={"testAffected"})["results"]["testAffected"]["outcome"],
-                         verify.OUTCOME_SKIPPED)
-
-    def test_broad_target_verification_preserves_report_only_contract(self):
-        commands = {"testOne": "mise run test:one -- --include={target}",
-                    "testAffected": "mise run test:affected:heavy -- --include={target}"}
-        self.config["slots"].update(testOne="iteration", affected="report")
-        command = "mise run test:affected:heavy -- --include=src/a.spec.ts --include=src/b.spec.ts"
-        self.assertEqual(gate_execution.verification_slot(self.config, commands, command), "affected")
-        self.assertEqual(gate_execution.verification_slot(self.config, commands, command + " && true"), "verification")
-        for profile in (None, "iteration"):
-            if profile is None:
-                self.config["slots"].pop("affected")
-            else:
-                self.config["slots"]["affected"] = profile
-            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "non-iteration"):
-                gate_execution.verification_slot(self.config, commands, command)
-
     def test_receipt_metadata_never_substitutes_for_a_pass(self):
         receipt = self.root / "report.json"
         values = {"state": "passed", "exit_code": 0, "queue_s": 0, "run_s": 0,

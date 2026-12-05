@@ -93,13 +93,6 @@ def admission(settings_: object, slot: str) -> Admission | None:
 def affected_slot(settings_: object, commands: dict, configured: str) -> str:
     if configured == commands.get("test"):
         return "test"
-    if configured == commands.get("testAffected"):
-        profile = mode_for(settings_, "affected")
-        if not profile or profile == "iteration":
-            raise ValueError("declare a non-iteration gate.execution.slots.affected for commands.testAffected")
-        return "affected"
-    if commands.get("testAffected") and configured == commands.get("testOne"):
-        return "testOne"
     if mode_for(settings_, "affected"):
         return "affected"
     if configured == commands.get("testOne"):
@@ -132,15 +125,12 @@ def verification_slot(settings_: object, commands: dict, command: str) -> str:
     """Forward an exact Verification command through its existing slot contract."""
     if settings_ is None:
         return "verification"
-    targets = ("testOne", "testAffected")
-    names = [name for name in ("lint", "typecheck", "build", "test", "testIntegration", *targets)
+    names = [name for name in ("lint", "typecheck", "build", "test", "testIntegration", "testOne")
              if (commands.get(name) or "").strip() == command]
-    if not names:
-        names = [name for name in targets if _matches_targets((commands.get(name) or "").strip(), command)]
+    if not names and _matches_targets((commands.get("testOne") or "").strip(), command):
+        names = ["testOne"]
     if not names:
         return "verification"
-    names = [affected_slot(settings_, commands, commands[name]) if name == "testAffected" else name
-             for name in names]
     contracts = [admission(settings_, name) for name in names]
     if any(contract != contracts[0] for contract in contracts[1:]):
         raise ValueError("Verification matches commands with different admission contracts: " + ", ".join(names))

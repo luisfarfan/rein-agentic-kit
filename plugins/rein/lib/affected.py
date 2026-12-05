@@ -18,10 +18,6 @@ from flow.config.json, per language, or is detected:
   `*.spec.ts`) or `{files}` (changed source files).
 - `testOne` (detected when only `commands.testOne` is known): mapped test files
   (sibling `*.spec.*`/`*.test.*`, and the python mapping) through `testOne`.
-- `angular` (opt in): isolated changed specs, or a bounded TypeScript and
-  Angular component resource graph, through the native Angular builder.
-  Unknown inputs, shared setup and provider scope require the full suite.
-  Repos can route larger selections through `commands.testAffected`.
 - `full` (the default for anything else): the `test` slot.
 
 Nothing selected runs nothing at task level (lint and typecheck still run).
@@ -43,10 +39,9 @@ import re
 import shlex
 import subprocess
 
-import angular_impact
+import gate_declared
 
 DEFAULT_MAX = 40
-ANGULAR_ITERATION_MAX = 40
 _TARGET_WORD = re.compile(r"(?:--[a-z][a-z0-9-]*=)?\{target\}")
 
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "env", "__pycache__", ".rein", "dist", "build",
@@ -72,7 +67,7 @@ _JS_GLOBAL_RE = re.compile(r"^(package\.json|package-lock\.json|pnpm-lock\.yaml|
 _ALIASES = {"node": ("node", "typescript", "javascript", "ts", "js"), "python": ("python", "py")}
 _EXEC = {"pnpm": "pnpm exec", "yarn": "yarn", "bun": "bunx", "npm": "npx"}
 
-STRATEGIES = ("pytest", "vitest", "jest", "testOne", "angular", "full")
+STRATEGIES = ("pytest", "vitest", "jest", "testOne", "full")
 
 # Files that plainly are not code: no test can depend on them through the mapper's reasoning. Nothing
 # else outside Python/JS sources qualifies (a manifest, a script or a data file can be a test's input).
@@ -169,6 +164,11 @@ def strategy(resolved: dict, base: str = "") -> str:
                 value = cfg[name]
                 break
     value = (value or "auto").strip()
+    if value == "angular":
+        raise gate_declared.ConfigError(
+            'gate.affected "angular" was removed: set gate.affected to your own command template '
+            '(with {tests} for mapped test files or {files} for changed files), e.g. '
+            '"mise run test:related -- {files}", or "full"')
     if value != "auto":
         return value
     commands = (resolved or {}).get("commands") or {}
@@ -575,36 +575,6 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
 
     if how == "full":
         return full("no affected-test strategy for this repo (gate.affected)")
-    if how == "angular":
-        one = commands.get("testOne") or ""
-        if "{target}" not in one or len(rel) != len(changed):
-            return full("Angular test target or paths outside the configured project are uncertain")
-        if len(rel) > min(DEFAULT_MAX, cap):
-            return full("Angular change exceeds the input limit (%d paths)" % min(DEFAULT_MAX, cap))
-        if not rel:
-            return run([], "", one)
-        if sub:
-            return full("Angular source impact currently requires a workspace-root project")
-        targets, why, evidence = angular_impact.source_targets(base, rel, base_ref)
-        if why:
-            return full(why)
-        out["reason"] = evidence
-        gate = resolved.get("gate")
-        gate = gate if isinstance(gate, dict) else {}
-        broad = commands.get("testAffected")
-        if broad or "angularIterationMax" in gate:
-            limit = gate.get("angularIterationMax", ANGULAR_ITERATION_MAX)
-            if type(limit) is not int or limit < 1:
-                return full("gate.angularIterationMax must be a positive integer")
-            if limit < len(targets) <= cap:
-                if (not isinstance(broad, str) or _has_shell_syntax(broad)
-                        or broad.count("{target}") != 1
-                        or not split_target_template(broad.strip())
-                        or broad.strip() in (one.strip(), (commands.get("test") or "").strip())):
-                    return full("large Angular selection needs a separate commands.testAffected ending in {target}")
-                one = broad
-                out["reason"] += "; using the larger affected-test command (over %d specs)" % limit
-        return run(targets, expand_target(one, targets), one)
     if how in _MAPPER_BASED or "{tests}" in how:
         odd = unmapped(resolved, rel)
         if odd:
