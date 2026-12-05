@@ -1,6 +1,6 @@
 """Verification a project declares in `gate.*`, beyond the slots it already has.
 
-Three optional keys, all inert when absent (a project without them behaves exactly as before):
+Three optional keys (and a validated fourth, `gate.heavy`), all inert when absent (a project without them behaves exactly as before):
 
 - `gate.alwaysRun`: commands (invariant tests) that run in every gate, whatever the change.
 - `gate.areas`: `{path glob: command(s)}`. A task-tier gate runs an area's commands when a changed
@@ -64,6 +64,10 @@ def read(resolved: dict) -> dict:
                     out["areas"][glob.strip()] = found
                 elif not any(e.startswith("gate.areas[%s]" % glob) for e in errors):
                     errors.append("gate.areas[%s] declares no command" % glob)
+    if "heavy" in gate:
+        # A key `gate_declared` validates but does not count as "declared": verification_scope reads it,
+        # and a malformed value used to be dropped silently.
+        _commands(gate["heavy"], "gate.heavy", errors)
     if "taskTest" in gate:
         mode = gate["taskTest"]
         if mode in TASK_TEST_MODES:
