@@ -35,7 +35,10 @@ scope, gates, guard checks, review independence, or authorization.
   need their own worktree.
 - Audit requires a session independent of the implementer. The fallback to
   reviewing the five axes yourself applies to that independent reviewer session.
-  No missing Claude reviewer plugin permits self-approval.
+  No missing Claude reviewer plugin permits self-approval. Record verdicts with
+  `rein review record --base <ref>`: an `APPROVED` without `--base` never counts.
+- `rein status` (read-only; exit 0 the evidence stands, 1 missing or stale, 126 undeterminable)
+  says what evidence stands for the current tree and where each piece comes from.
 
 Before implementation, reuse or inspect relevant code and impact in this session. For
 routing that benefits from a reusable record, optionally use [impact routing](IMPACT.md) and `rein route` to explain the
