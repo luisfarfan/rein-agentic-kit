@@ -601,15 +601,13 @@ class TestHelpNeverActs(Repo):
                     self.assertIn(name, res.stdout + res.stderr)
                     self.assertEqual(self.snap(), before)
 
-    def test_help_after_other_arguments_and_subcommands_is_still_help(self):
+    def test_help_as_the_first_argument_of_a_subcommand_is_help(self):
         before = self.snap()
-        for args in (("gate", self.root, "--tier", "task", "--help"), ("verify", "--plan", "-h"),
-                     ("review", "record", "--help"), ("quick", "done", "-h")):
+        for args in (("review", "--help"), ("quick", "-h"), ("gate", "--help"), ("verify", "-h")):
             with self.subTest(args=args):
                 res = self.rein(*args)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertEqual(self.snap(), before)
-        self.assertEqual(os.listdir(os.path.join(self.tmp, "logs")) if os.path.isdir(os.path.join(self.tmp, "logs")) else [], [])
 
     def test_a_command_prints_its_own_block_and_points_at_the_reference(self):
         out = self.rein("gate", "--help").stdout
@@ -617,6 +615,18 @@ class TestHelpNeverActs(Repo):
         self.assertIn("--tier task --base", out)
         self.assertNotIn("rein ship <change>", out)
         self.assertIn("docs/reference.md", out)
+
+    def test_help_is_recognised_only_as_the_first_argument_after_the_command(self):
+        before = self.snap()
+        for args in (("gate", "-h"), ("verify", "--help"), ("review", "--help")):
+            self.assertEqual(self.rein(*args).stdout.startswith("usage:"), True, args)
+        # free text that happens to contain the word is not a request for help: the command runs
+        # (the help block points at the reference; a command's own usage error does not)
+        res = self.rein("quick", "fix", "the", "-h", "flag", "--here")
+        self.assertNotIn("docs/reference.md", res.stdout)
+        res = self.rein("gate", self.root, "--only=test", "-h")
+        self.assertNotIn("docs/reference.md", res.stdout)
+        self.assertNotEqual(self.snap(), before)  # the gate ran and logged
 
     def test_the_global_help_and_a_real_run_are_unchanged(self):
         self.assertIn("Subcommands:", self.rein("--help").stdout)

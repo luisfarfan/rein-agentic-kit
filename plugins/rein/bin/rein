@@ -1844,13 +1844,9 @@ def _command_usage(name: str) -> str:
 
 
 def _wants_help(args: list[str]) -> bool:
-    """`--help` or `-h` among the arguments (before a literal `--`): no command acts on them."""
-    for arg in args:
-        if arg == "--":
-            return False
-        if arg in ("--help", "-h"):
-            return True
-    return False
+    """`--help` or `-h` as the FIRST argument after the command (`rein gate --help`). Later it may be free text
+    (`rein quick fix the -h flag`), which the command must still receive."""
+    return bool(args) and args[0] in ("--help", "-h")
 
 
 def main(argv: list[str]) -> int:
