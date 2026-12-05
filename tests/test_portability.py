@@ -129,6 +129,12 @@ class TestUnmappedStackNeverPassesSilently(unittest.TestCase):
                 self.assertEqual(self.compute([path])["mode"], "full", path)
         self.assertEqual(self.compute(["docs/guide.md", "assets/logo.svg"])["mode"], "none")
 
+    def test_the_directory_names_are_compared_without_regard_to_case(self):
+        for path in ("Tests/README.md", "src/Fixtures/a.png", "TestData/x.txt", "web/__Snapshots__/a.svg",
+                     "Golden/out.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(self.compute([path])["mode"], "full", path)
+
     def test_the_same_files_stay_unselected_in_python_and_node(self):
         for resolved in (PY, NODE):
             self.assertEqual(self.compute(["tests/fixtures/expected.txt"], resolved)["mode"], "none")
