@@ -271,6 +271,132 @@ def shape_findings(tasks: list) -> list[dict]:
     return findings
 
 
+# `Risk:` tokens a plan may use. Anything else is a typo or an invention no consumer understands.
+RISK_VOCABULARY = ("money", "persistence", "permissions", "concurrency", "contract", "irreversible")
+FIELD_CLASS = "plan field"
+UNIT_CLASS = "plan unit"
+
+
+def field_findings(tasks: list) -> list[dict]:
+    """The new plan fields, read from the plan alone: `Risk` tokens, and Verification lines that are
+    neither a command nor a test target, or that carry `[full]` where it cannot apply."""
+    findings: list[dict] = []
+    for t in tasks:
+        if t.get("checked"):
+            continue
+        tid = t["id"]
+        for token in t.get("risk") or []:
+            if token not in RISK_VOCABULARY:
+                findings.append({
+                    "taskId": tid, "severity": "BLOCKING", "classId": FIELD_CLASS,
+                    "text": (f"{tid} has `Risk: {token}`, which is not one of "
+                             f"{', '.join(RISK_VOCABULARY)}"),
+                })
+        manual = bool(t.get("humanReview")) or str(t.get("type") or "").lower() == "manual"
+        for v in t.get("verifications") or []:
+            kind, raw = v.get("kind"), (v.get("raw") or "").strip()
+            if v.get("tier") == "full" and kind != "command":
+                findings.append({
+                    "taskId": tid, "severity": "IMPORTANT", "classId": FIELD_CLASS,
+                    "text": (f"{tid}: `Verification [full]: {raw}` -- `[full]` applies to commands (a "
+                             f"backticked command); on a test target or prose it has no effect"),
+                })
+            elif kind == "none" and raw and not manual:
+                findings.append({
+                    "taskId": tid, "severity": "IMPORTANT", "classId": FIELD_CLASS,
+                    "text": (f"{tid}: Verification `{raw}` is neither a backticked command nor a test "
+                             f"target (a path, optionally `::test` or `:line`), so it never runs; "
+                             f"only the task's gate checks it"),
+                })
+    return findings
+
+
+def _unit_of(task: dict) -> str:
+    """The unit a task belongs to. A task with no `Unit` is its repo's own implicit unit when other
+    tasks declare one."""
+    declared = str(task.get("unit") or "").strip().upper()
+    return declared or "(%s)" % (task.get("repo") or "default repo")
+
+
+def unit_findings(tasks: list) -> list[dict]:
+    """Structure of the execution units (`Unit:`), all BLOCKING. Checked only when some pending task
+    declares a Unit: without any, a repo's tasks are one sequential unit and there is nothing to check.
+    Tasks that declare none, in a plan where others do, each count as their repo's implicit unit.
+
+    - a unit's tasks name different repos;
+    - the unit graph (U -> V when a task of V depends on a task of U) has a cycle;
+    - two units with no dependency path between them, in a repo, whose declared `Paths:` overlap."""
+    pending = [t for t in tasks if not t.get("checked")]
+    if not any(str(t.get("unit") or "").strip() for t in pending):
+        return []
+    findings: list[dict] = []
+    by_id = {t["id"]: t for t in pending}
+    members: dict = {}
+    for t in pending:
+        members.setdefault(_unit_of(t), []).append(t)
+
+    for unit, group in members.items():
+        repos = []
+        for t in group:
+            if (t.get("repo") or "") not in repos:
+                repos.append(t.get("repo") or "")
+        if len(repos) > 1:
+            findings.append({
+                "taskId": group[0]["id"], "severity": "BLOCKING", "classId": UNIT_CLASS,
+                "text": (f"unit {unit} has tasks of different repos ({', '.join(r or '(none)' for r in repos)}): "
+                         f"a unit runs in one repo"),
+            })
+
+    edges: dict = {unit: set() for unit in members}
+    for t in pending:
+        for d in t.get("dependsOn") or []:
+            if d in by_id and _unit_of(by_id[d]) != _unit_of(t):
+                edges[_unit_of(by_id[d])].add(_unit_of(t))
+
+    def reach(start):
+        seen, stack = set(), list(edges[start])
+        while stack:
+            u = stack.pop()
+            if u not in seen:
+                seen.add(u)
+                stack += edges[u]
+        return seen
+
+    reachable = {u: reach(u) for u in members}
+    partial = any(not str(t.get("unit") or "").strip() for t in pending)
+    reported: set = set()
+    for unit in members:
+        if unit in reachable[unit] and unit not in reported:
+            ring = sorted({unit} | {u for u in reachable[unit] if unit in reachable[u]})
+            reported.update(ring)
+            findings.append({
+                "taskId": members[unit][0]["id"], "severity": "BLOCKING", "classId": UNIT_CLASS,
+                "text": (f"units {', '.join(ring)} depend on each other through their tasks' `Depends on` "
+                         f"and can never become ready"
+                         + ("; tasks without a `Unit` count as their repo's own implicit unit" if partial else "")),
+            })
+
+    names = list(members)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if b in reachable[a] or a in reachable[b]:
+                continue
+            hit = next(((x, y) for x in members[a] for y in members[b]
+                        if (x.get("repo") or "") == (y.get("repo") or "")
+                        and _plan.split_paths(x.get("paths")) and _plan.split_paths(y.get("paths"))
+                        and _plan.paths_overlap(_plan.split_paths(x.get("paths")),
+                                                _plan.split_paths(y.get("paths")))), None)
+            if hit:
+                findings.append({
+                    "taskId": hit[1]["id"], "severity": "BLOCKING", "classId": UNIT_CLASS,
+                    "text": (f"units {a} and {b} have no dependency between them but {hit[0]['id']} and "
+                             f"{hit[1]['id']} declare overlapping Paths ({hit[0].get('paths')} / "
+                             f"{hit[1].get('paths')}): they could write the same files at once"
+                             + ("; tasks without a `Unit` count as their repo's own implicit unit" if partial else "")),
+                })
+    return findings
+
+
 def repo_root(plan_root: str, repo: str, repo_paths: dict = None) -> str:
     """Where a task's repo is checked out; "" when it cannot be found.
 
@@ -334,11 +460,13 @@ def unbacked_findings(text: str, root: str, repo_paths: dict = None) -> list[dic
 
     root = os.path.abspath(root)
     out = []
-    for task in _plan.parse_tasks_md(text):
+    plan_tasks = _plan.parse_tasks_md(text)
+    for task in plan_tasks:
         repo = task.get("repo") or ""
         where = repo_root(root, repo, repo_paths)
         if not where:
-            if _verify._TEST_MODULE_RE.search(task.get("verification") or ""):
+            if (_verify._TEST_MODULE_RE.search(task.get("verification") or "")
+                    or any(v.get("kind") == "target" for v in task.get("verifications") or [])):
                 out.append({
                     "taskId": task.get("id") or "?",
                     "severity": "IMPORTANT",
@@ -357,7 +485,7 @@ def unbacked_findings(text: str, root: str, repo_paths: dict = None) -> list[dic
                 "classId": BLOCKING_CLASSES[0],
                 "text": f"{u['taskId']}'s verification (`{u['verification']}`) names {u['reason']}{place}",
             }
-            for u in _verify.unbacked_verifications(where, [task])
+            for u in _verify.unbacked_verifications(where, [task], plan_tasks)
         ]
     return out
 
@@ -379,29 +507,36 @@ def candidate_findings(text: str, root: str, repo_paths: dict = None) -> list[di
     root = os.path.abspath(root)
     out, resolved_by_root = [], {}
     for task in _plan.parse_tasks_md(text):
-        field = (task.get("verificationRaw") or "").strip()
-        if task.get("checked") or not field.startswith("`") or field.startswith("``"):
+        if task.get("checked"):
             continue
-        end = field.find("`", 1)
-        command = field[1:end].strip() if end > 0 else ""
-        if not command:
+        # Every task-tier command line; a `[full]` line is the planner's own answer to this finding.
+        commands = [v["command"] for v in task.get("verifications") or []
+                    if v.get("kind") == "command" and v.get("tier") != "full"]
+        if not commands:
             continue
         where = repo_root(root, task.get("repo") or "", repo_paths)
         if not where:
             continue
         if where not in resolved_by_root:
             resolved_by_root[where] = _detect.resolve(where)
-        _targeted, deferred = _vscope.split(command, resolved_by_root[where])
-        if deferred:
-            out.append({
-                "taskId": task.get("id") or "?",
-                "severity": "IMPORTANT",
-                "classId": CANDIDATE_CLASS,
-                "text": (f"{task.get('id')}: Verification `{command}` is candidate-level (gate.fullVerify / "
+        resolved = resolved_by_root[where]
+        heavy = set(_vscope.heavy_commands(resolved))
+        for command in commands:
+            _targeted, deferred = _vscope.split(command, resolved)
+            if deferred:
+                text_ = (f"{task.get('id')}: Verification `{command}` is candidate-level (gate.fullVerify / "
                          f"commands.test / commands.build): Ship runs it once per repo on the integrated "
                          f"candidate, or leaves it to the certification. Give the task a targeted check "
-                         f"(testOne or the affected tests) as its own evidence."),
-            })
+                         f"(testOne or the affected tests) as its own evidence.")
+                if any(_vscope.normalize(d) in heavy for d in deferred):
+                    text_ += (" It is also listed in gate.heavy: write it as `Verification [full]:` if it "
+                              "is meant to run at the full level.")
+                out.append({
+                    "taskId": task.get("id") or "?",
+                    "severity": "IMPORTANT",
+                    "classId": CANDIDATE_CLASS,
+                    "text": text_,
+                })
     return out
 
 
@@ -460,7 +595,8 @@ def mechanical_findings(text: str) -> list[dict]:
     fails to parse simply yields no findings, the same "never raises"
     contract `plan.parse_tasks_md` already carries."""
     tasks = _plan.parse_tasks_md(text)
-    return _confirm_findings(tasks) + _dependency_findings(tasks) + shape_findings(tasks)
+    return (_confirm_findings(tasks) + _dependency_findings(tasks) + shape_findings(tasks)
+            + field_findings(tasks) + unit_findings(tasks))
 
 
 if __name__ == "__main__":
