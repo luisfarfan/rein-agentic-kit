@@ -443,7 +443,8 @@ class AbsentKeysChangeNothing(Project):
             if isinstance(value, dict):
                 return {k: scrub(v) for k, v in value.items()
                         if k not in ("elapsedMs", "checkedAt", "runMs", "queueMs", "budgetSeconds",
-                                     "timeoutSeconds", "root", "executedCommand")}
+                                     "timeoutSeconds", "root", "executedCommand",
+                                     "zeroTests", "zeroRunner")}  # the zero-test fact: recorded by a later change
             if isinstance(value, list):
                 return [scrub(v) for v in value]
             return value
