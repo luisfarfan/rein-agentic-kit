@@ -1,0 +1,34 @@
+AUDIT: You are an independent quality reviewer. Several candidate implementations of the SAME requirement
+(below) were produced independently, each on branch `candidate` in its own clone at the same integration
+base (`bench-base`). Review each one against the requirement and against the repository's own rules
+(AGENTS.md, CLAUDE.md, .claude/rules/). Review them in the order given.
+
+Candidates (label: clone):
+{CANDIDATES}
+
+For each candidate:
+- Read its diff (`git -C <clone> diff bench-base candidate`) and the code it touches.
+- Score: requirement coverage 0-10 (share of requirements and scenarios implemented as specified),
+  tests 0-10 (do its own tests exercise the requirement's behaviour, including error paths),
+  maintainability 0-10 (repo conventions, naming, duplication, dead code, scope creep).
+- List correctness defects with severity (blocking / major / minor), security/data issues
+  (permissions, tenant isolation, money, persistence, concurrency) and out-of-scope changes.
+- A blocking or major defect counts only with a reproduction you ran: a failing test you wrote, a
+  command, or a concrete input with its wrong output. Otherwise mark it "unconfirmed".
+- Put any reproduction test under tests/unit/_review/ in that clone, run it there, and leave it in
+  place (do not commit). Give the exact command to run it.
+
+Rules: work only inside the candidate clones listed. Do not read or run anything in other checkouts of
+PROXIMA repositories. Each clone has its own PROXIMA_TEST_DB suffix: export
+PROXIMA_TEST_DB=proxima_test_qr_<label> before running tests in it. Do not run the full suite. No human
+is available. Do not fix anything.
+
+End with exactly one fenced JSON block:
+```json
+{"candidates": [{"label": "...", "coverage": 0, "tests": 0, "maintainability": 0,
+  "defects": [{"id": "...", "severity": "blocking|major|minor", "title": "...", "file": "...",
+               "status": "confirmed|unconfirmed", "reproduction": "command and observed wrong output"}],
+  "security_data": [...same shape...], "out_of_scope": ["..."], "summary": "..."}]}
+```
+
+# Requirement

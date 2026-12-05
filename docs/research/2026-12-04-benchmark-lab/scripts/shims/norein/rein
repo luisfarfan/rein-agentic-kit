@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "rein: not installed in this environment" >&2; exit 127

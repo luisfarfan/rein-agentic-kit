@@ -1,0 +1,37 @@
+#!/bin/bash
+# cl <label> <model> <cwd> <prompt-file> [extra claude args...]
+# Runs one headless session on the second account (~/.claude), clean environment
+# (no user plugins/hooks/MCP), logs stream-json, records quota, and refuses to start
+# at or above the benchmark's quota stop.
+set -u
+BENCH=/path/to/bench
+STOP=${BENCH_QUOTA_STOP:-0.45}
+label=$1 model=$2 cwd=$3 pf=$(cd "$(dirname "$4")" && pwd)/$(basename "$4"); shift 4
+[ -s "$pf" ] || { echo "no prompt file $pf" >&2; exit 64; }
+last=$(awk -F"\t" '$3!=""{v=$3} END{print v}' "$BENCH/logs/quota.tsv" 2>/dev/null)
+if [ -n "$last" ] && python3 -c "import sys; sys.exit(0 if float('$last')>=float('$STOP') else 1)"; then
+  echo "QUOTA STOP: last seven_day utilization $last >= $STOP" >&2; exit 75; fi
+log="$BENCH/logs/$label.jsonl"
+start=$(date +%s)
+. "$BENCH/bin/arm_path.sh"
+CLEAN_PATH=$(arm_path)
+( cd "$cwd" && env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
+    LANG=en_US.UTF-8 TMPDIR="$TMPDIR" PATH="$CLEAN_PATH" CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 ${BENCH_ENV:-} \
+    claude -p "$(cat "$pf")" --model "$model" \
+    --setting-sources project,local --settings "$BENCH/bin/bench-settings.json" --strict-mcp-config --mcp-config "$BENCH/bin/empty-mcp.json" \
+    --dangerously-skip-permissions --output-format stream-json --verbose "$@" ) > "$log" 2> "$BENCH/logs/$label.err"
+rc=$?
+end=$(date +%s)
+python3 - "$log" "$label" "$start" "$end" "$rc" >> "$BENCH/logs/quota.tsv" <<'PY'
+import json,sys
+log,label,start,end,rc=sys.argv[1:]
+u=None
+for l in open(log):
+    try: e=json.loads(l)
+    except Exception: continue
+    if e.get('type')=='rate_limit_event':
+        w=(e.get('rate_limit_info') or {}).get('unifiedWindows',{}).get('seven_day') or {}
+        if 'utilization' in w: u=w['utilization']
+print(f"{label}\t{end}\t{u if u is not None else ''}\t{int(end)-int(start)}\t{rc}")
+PY
+exit $rc

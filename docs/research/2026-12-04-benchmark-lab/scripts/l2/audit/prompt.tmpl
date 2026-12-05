@@ -1,0 +1,21 @@
+AUDIT: You are an independent auditor; you did not write this change. Apply the rein-audit skill to the
+change on branch `candidate` in {CLONE} (the diff from `bench-base`, its integration base), against the
+requirement below.
+
+Rules:
+- Report as blocking only defects you reproduced: a failing test, a command, or a concrete input with
+  its wrong output. Anything you could not reproduce is non-blocking at most.
+- You may write temporary tests or scripts to reproduce; delete them afterwards and leave the clone as
+  you found it. Do not commit, do not record reviews, do not fix anything.
+- Work only inside {RUN_DIR}. Do not read or run anything in other checkouts of PROXIMA repositories.
+- Test runs need a PROXIMA_TEST_DB value of their own (one is already exported for you).
+- There is no human available. Do not run the full suite.
+
+End your final message with exactly one fenced JSON block:
+```json
+{"verdict": "APPROVED or CHANGES_REQUIRED",
+ "findings": [{"id": "F1", "severity": "blocking or non-blocking", "title": "...", "file": "...",
+               "reproduction": "the test/command/input and the wrong output you observed", "reproduced": true}]}
+```
+
+# Requirement

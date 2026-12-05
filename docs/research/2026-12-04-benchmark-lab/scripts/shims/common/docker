@@ -1,0 +1,9 @@
+#!/bin/bash
+# Benchmark docker shim: read-only docker commands pass through; REIN's gate.cleanup against the
+# owner's suite container is a no-op; anything else that could change containers is refused.
+case "$1" in
+  ps|inspect|info|version|logs|images) exec /usr/local/bin/docker "$@" 2>/dev/null || exec "$(PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.orbstack/bin command -v docker)" "$@";;
+  exec) for a in "$@"; do [ "$a" = proxima-suite-db ] && { cat >/dev/null; echo "bench: cleanup on proxima-suite-db skipped" >&2; exit 0; }; done
+        echo "bench: docker exec is disabled in this benchmark" >&2; exit 1;;
+  *) echo "bench: docker $1 is disabled in this benchmark (the test PG on 5437 is already running)" >&2; exit 1;;
+esac
