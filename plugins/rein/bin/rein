@@ -547,7 +547,7 @@ def cmd_gate(argv: list[str]) -> int:
     if (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
             and not ((resolved.get("commands") or {}).get("test") or "").strip()):
         decision["reason"] = ("no test command resolves for this project (stack %s) -- set commands.test in "
-                              "flow.config.json; nothing was verified" % (resolved.get("stack") or "unknown"))
+                              "flow.config.json; nothing was verified, so nothing is proven" % (resolved.get("stack") or "unknown"))
     unprepared = next((r.get("error") for r in report["results"].values()
                        if str(r.get("error") or "").startswith("gate.prepare failed")), "")
     if unprepared and decision["decision"] == _gate.GATE_SETUP:
