@@ -523,5 +523,68 @@ class TestReviewRequired(Project):
         self.assertEqual(proc.returncode, 0, proc.stdout)
 
 
+def _command_table():
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    loader = SourceFileLoader("rein_cli_for_help_test", REIN)
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return sorted(module.COMMANDS)
+
+
+class TestHelpNeverActs(Repo):
+    """F10: `--help` / `-h` on any command prints its usage, exits 0 and writes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(commands={"test": "true"})
+        self.write("a.py", "x\n")
+        self.commit("base")
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        self.env["HOME"] = self.home
+        self.env["REIN_STATE_DIR"] = os.path.join(self.tmp, "state")
+
+    def snap(self):
+        out = self.snapshot()
+        for base, _dirs, names in os.walk(self.home):
+            for name in names:
+                path = os.path.join(base, name)
+                with open(path, "rb") as fh:
+                    out[path] = fh.read()
+        return out
+
+    def test_every_command_in_the_table_only_prints_its_usage(self):
+        before = self.snap()
+        for name in _command_table():
+            for flag in ("--help", "-h"):
+                with self.subTest(command=name, flag=flag):
+                    res = self.rein(name, flag)
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertIn(name, res.stdout + res.stderr)
+                    self.assertEqual(self.snap(), before)
+
+    def test_help_after_other_arguments_and_subcommands_is_still_help(self):
+        before = self.snap()
+        for args in (("gate", self.root, "--tier", "task", "--help"), ("verify", "--plan", "-h"),
+                     ("review", "record", "--help"), ("quick", "done", "-h")):
+            with self.subTest(args=args):
+                res = self.rein(*args)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(self.snap(), before)
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "logs")) if os.path.isdir(os.path.join(self.tmp, "logs")) else [], [])
+
+    def test_a_command_prints_its_own_block_and_points_at_the_reference(self):
+        out = self.rein("gate", "--help").stdout
+        self.assertIn("rein gate", out)
+        self.assertIn("--tier task --base", out)
+        self.assertNotIn("rein ship <change>", out)
+        self.assertIn("docs/reference.md", out)
+
+    def test_the_global_help_and_a_real_run_are_unchanged(self):
+        self.assertIn("Subcommands:", self.rein("--help").stdout)
+        self.assertEqual(self.rein("detect", self.root).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

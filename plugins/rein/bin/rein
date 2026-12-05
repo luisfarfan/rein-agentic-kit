@@ -1803,6 +1803,34 @@ COMMANDS = {
 }
 
 
+# argparse prints their own help and exits before anything is read or run.
+_OWN_HELP = ("discover-check", "route", "token-report")
+
+
+def _command_usage(name: str) -> str:
+    """The USAGE paragraph(s) of `rein <name>`, or a one-line usage, and where the rest is documented."""
+    lines, keep = [], False
+    for line in USAGE.splitlines():
+        if line.startswith("  rein "):
+            keep = line.split()[1] == name
+        elif line and not line.startswith(" "):
+            keep = False
+        if keep:
+            lines.append(line)
+    text = "\n".join(lines).rstrip() or f"  rein {name} [options]"
+    return f"usage:\n{text}\n\nSee docs/reference.md for the full contract of `rein {name}`."
+
+
+def _wants_help(args: list[str]) -> bool:
+    """`--help` or `-h` among the arguments (before a literal `--`): no command acts on them."""
+    for arg in args:
+        if arg == "--":
+            return False
+        if arg in ("--help", "-h"):
+            return True
+    return False
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE)
@@ -1815,6 +1843,9 @@ def main(argv: list[str]) -> int:
         print(f"unknown subcommand: {argv[0]}\n")
         print(USAGE)
         return 2
+    if argv[0] not in _OWN_HELP and _wants_help(argv[1:]):
+        print(_command_usage(argv[0]))  # before dispatch: help must never run the command or log a gate
+        return 0
     return handler(argv[1:])
 
 
