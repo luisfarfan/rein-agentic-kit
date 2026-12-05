@@ -9,7 +9,6 @@ fetched -- blocks the WHOLE operation: nothing is removed and the reasons are pr
 
 from __future__ import annotations
 
-import datetime
 import filecmp
 import fnmatch
 import json
@@ -319,127 +318,12 @@ def _worktree_paths(state: dict) -> dict:
     return out
 
 
-def _archive_target(root: str, change: str, today: str) -> Optional[tuple]:
-    src = os.path.join(root, "openspec", "changes", change)
-    if _detect._detect_plan_source(root) != "openspec" or not os.path.isdir(src):
-        return None
-    return src, os.path.join(root, "openspec", "changes", "archive", "%s-%s" % (today, change))
-
-
-_IN_PROGRESS = (("MERGE_HEAD", "a merge"), ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase or am"),
-                ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert"))
-
-
-def _archive_blockers(root: str, src: str, dst: str, git: Callable[..., tuple]) -> list:
-    """The archive commits on whatever branch the plan repo has checked out (develop, a feature
-    worktree ...); only a dirty plan folder or an operation in progress stops it."""
-    out = []
-    if os.path.exists(dst):
-        out.append("archive folder already exists: %s" % dst)
-    if git(root, "ls-files", "--error-unmatch", "--", src)[0] != 0:
-        out.append("the plan %s is not tracked by git, so it cannot be moved with git mv" % src)
-    if git(root, "symbolic-ref", "--quiet", "--short", "HEAD")[0] != 0:
-        out.append("the plan repo is on a detached HEAD (no branch to commit the archive on)")
-    code, porcelain = git(root, "status", "--porcelain", "--untracked-files=all", "--", src)
-    if code != 0 or porcelain.strip():
-        out.append("the plan folder %s has uncommitted changes; commit or discard them first" % src)
-    for marker, what in _IN_PROGRESS:
-        code, rel = git(root, "rev-parse", "--git-path", marker)
-        if code == 0 and rel.strip() and os.path.exists(os.path.join(root, rel.strip())):
-            out.append("the plan repo is in the middle of %s; finish or abort it first" % what)
-    return out
-
-
-def _archive_plan(root: str, change: str, src: str, dst: str, git: Callable[..., tuple]) -> bool:
-    """git mv + commit; a rejected commit (hooks) puts the plan back exactly as it was."""
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if git(root, "mv", src, dst)[0] != 0:
-        return False
-    code, _ = git(root, "commit", "-q", "-m", "docs(openspec): archive %s" % change, "--only", "--", src, dst)
-    if code == 0:
-        return True
-    git(root, "reset", "-q", "HEAD", "--", src, dst)
-    if os.path.isdir(dst) and not os.path.exists(src):
-        os.rename(dst, src)
-    git(root, "reset", "-q", "HEAD", "--", src, dst)
-    try:
-        os.rmdir(os.path.dirname(dst))  # only if the archive folder we made is empty
-    except OSError:
-        pass
-    return False
-
-
-def _already_archived(root: str, change: str) -> bool:
-    folder = os.path.join(root, "openspec", "changes", "archive")
-    try:
-        return any(n.endswith("-" + change) for n in os.listdir(folder))
-    except OSError:
-        return False
-
-
-def _push_target(root: str, branch: str, git: Callable[..., tuple]) -> tuple:
-    """`(remote, ref)` the plan branch is pushed to: its upstream when it has one, else
-    origin's branch of the same name."""
-    remote = git(root, "config", "branch.%s.remote" % branch)[1].strip() or "origin"
-    merge = git(root, "config", "branch.%s.merge" % branch)[1].strip() or "refs/heads/%s" % branch
-    return remote, merge
-
-
-# Branches --push never pushes to, in any repo: publishing them is the owner's (or orchestrator's)
-# explicit act. On one of them the change still closes; the exact push is printed instead.
-PROTECTED_BRANCHES = ("main", "master", "qa")
-
-
-def _protected_push_command(root: str, branch: str, sha: str, git: Callable[..., tuple]) -> str:
-    remote = git(root, "config", "branch.%s.remote" % branch)[1].strip() or "origin"
-    return "git -C %s push %s %s:refs/heads/%s" % (shlex.quote(root), remote, sha or "HEAD", branch)
-
-
-def _push_blockers(root: str, git: Callable[..., tuple]) -> list:
-    """`_push_refusals`, each ending with what to run instead: in doubt, --push pushes nothing."""
-    found = _push_refusals(root, git)
-    if not found:
-        return []
-    branch = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")[1].strip() or "<branch>"
-    remote = git(root, "config", "branch.%s.remote" % branch)[1].strip() or "origin"
-    how = (" -- nothing is pushed: run `rein done` without --push, then push the archive commit yourself "
-           "if that is what you want: git -C %s push %s %s" % (shlex.quote(root), remote, branch))
-    return [why + how for why in found]
-
-
-def _push_refusals(root: str, git: Callable[..., tuple]) -> list:
-    """Why `--push` may not run, checked before anything is removed or committed.
-
-    `--push` publishes the plan-archive commit and nothing else: only to the plan repo's branch of
-    the same name, which must hold every local commit already (so the archive is the one commit
-    sent). A PROTECTED_BRANCHES branch is never pushed at all (run_done prints the command)."""
-    code, out = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
-    branch = out.strip()
-    if code != 0 or not branch:
-        return ["--push needs the plan repo on a branch"]
-    remote, ref = _push_target(root, branch, git)
-    if ref != "refs/heads/%s" % branch:
-        return ["--push only pushes to the branch of the same name: %s tracks %s %s" % (branch, remote, ref)]
-    tracking = "refs/remotes/%s/%s" % (remote, branch)
-    if git(root, "rev-parse", "--verify", "--quiet", tracking)[0] != 0:
-        return ["--push: %s has no %s/%s to push the archive onto" % (branch, remote, branch)]
-    code, ahead = git(root, "log", "--format=%h %s", "%s..HEAD" % tracking)
-    if code != 0:
-        return ["--push: git cannot compare %s with %s/%s" % (branch, remote, branch)]
-    if ahead.strip():
-        commits = ahead.strip().splitlines()
-        return ["--push would also send %d local commit(s) not on %s/%s (%s); --push sends only the plan "
-                "archive" % (len(commits), remote, branch, "; ".join(commits[:5]))]
-    return []
-
-
 def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = False, yes: bool = False,
-             push: bool = False, git: Callable[..., tuple] = qd.run_git, fetch: Callable[[str, str], tuple] = qd.run_fetch,
-             driver_alive: Optional[Callable[[str], bool]] = None, today: str = "",
+             git: Callable[..., tuple] = qd.run_git, fetch: Callable[[str, str], tuple] = qd.run_fetch,
+             driver_alive: Optional[Callable[[str], bool]] = None,
              say: Callable[[str], None] = print, env: Optional[dict] = None) -> int:
     root = os.path.abspath(root)
     env = os.environ if env is None else env
-    today = today or datetime.date.today().isoformat()
     state_file = ss.state_path(root, change)
     state = _load_state(state_file)
     if state is None:
@@ -479,12 +363,6 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
             blockers.append((repo, path, why))
         else:
             present.append((repo, path))
-    archive = _archive_target(root, change, today)
-    if archive:
-        blockers += [("plan", root, why) for why in _archive_blockers(root, archive[0], archive[1], git)]
-        on = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")[1].strip()
-        if push and on not in PROTECTED_BRANCHES:
-            blockers += [("plan", root, why) for why in _push_blockers(root, git)]
     if blockers:
         say("rein done: %s is NOT ready to close; nothing was removed:" % change)
         for repo, path, why in blockers:
@@ -501,17 +379,6 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         say("%sremove worktree %s (%s)" % (prefix, repo, path))
     for repo, path in gone:
         say("already gone: %s (%s)" % (repo, path))
-    if archive:
-        on = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")[1].strip()
-        say("%sarchive plan %s -> %s (commit on %s)" % (prefix, os.path.relpath(archive[0], root),
-                                                         os.path.relpath(archive[1], root), on))
-        if push and on in PROTECTED_BRANCHES:
-            say("%s: --push never pushes %s; %s" % ("would not push" if dry_run else "will not push", on,
-                                                     "the git push to run is printed after the commit"))
-        elif push:
-            say("%spush that commit to %s %s" % (prefix, *_push_target(root, on, git)))
-    elif _already_archived(root, change):
-        say("plan already archived")
     say("%sclose tab 'rein ship %s', archive the state and drop the mailbox" % (prefix, change))
     if dry_run:
         return 0
@@ -542,29 +409,6 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
     except OrcaError as exc:
         errors += 1
         say("orca could not close the tab '%s': %s" % (title, exc.message))
-
-    if archive:
-        if not _archive_plan(root, change, archive[0], archive[1], git):
-            say("could not archive the plan (git rejected it); the move was undone and the state kept; "
-                "run `rein done %s` again" % change)
-            return 126
-        branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")[1].strip() or "the plan branch"
-        if not push:
-            say("archived plan: committed on %s (no push); push it when ready: git -C %s push"
-                % (branch, shlex.quote(root)))
-        elif branch in PROTECTED_BRANCHES:
-            sha = git(root, "rev-parse", "HEAD")[1].strip()
-            say("archived plan: committed on %s, NOT pushed: --push never pushes %s. To publish it, the "
-                "owner or the orchestrator runs: %s" % (branch, branch, _protected_push_command(root, branch, sha, git)))
-        else:
-            remote, ref = _push_target(root, branch, git)
-            sha = git(root, "rev-parse", "HEAD")[1].strip()  # the archive commit, nothing after it
-            if sha and git(root, "push", "-q", remote, "%s:%s" % (sha, ref))[0] == 0:  # pre-push hooks run
-                say("archived plan: committed on %s and pushed to %s %s" % (branch, remote, ref))
-            else:
-                errors += 1
-                say("archived plan: committed on %s, but could not push it to %s %s (rejected or "
-                    "unreachable); the commit is local: push it yourself" % (branch, remote, ref))
 
     try:
         dest = os.path.join(root, ".rein", "ship", "archive", os.path.basename(state_file))

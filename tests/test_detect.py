@@ -131,14 +131,26 @@ class TestPrecedence(unittest.TestCase):
         self.assertEqual(r["stack"], "python")
 
 
-class TestPlanSource(unittest.TestCase):
-    def test_openspec_detected(self):
-        with Project({"pyproject.toml": "", "openspec/changes/x/tasks.md": "- [ ] T001"}) as root:
-            self.assertEqual(detect.resolve(root)["plan"]["source"], "openspec")
-
-    def test_defaults_to_tasks_md(self):
+class TestPlanConfig(unittest.TestCase):
+    def test_the_plan_is_the_configured_path_or_empty(self):
         with Project({"pyproject.toml": ""}) as root:
-            self.assertEqual(detect.resolve(root)["plan"]["source"], "tasks-md")
+            self.assertEqual(detect.resolve(root)["plan"], {"path": ""})
+        with Project({"pyproject.toml": "", "flow.config.json": '{"plan": {"path": "x/{change}/t.md"}}'}) as root:
+            self.assertEqual(detect.resolve(root)["plan"], {"path": "x/{change}/t.md"})
+
+    def test_a_directory_layout_no_longer_selects_a_plan(self):
+        with Project({"pyproject.toml": "", "openspec/changes/x/tasks.md": "- [ ] T001"}) as root:
+            r = detect.resolve(root)
+        self.assertEqual(r["plan"], {"path": ""})
+        self.assertNotIn("planErrors", r)
+
+    def test_plan_source_is_refused_with_the_path_to_write(self):
+        with Project({"pyproject.toml": "", "flow.config.json": '{"plan": {"source": "openspec"}}'}) as root:
+            r = detect.resolve(root)
+        self.assertEqual(len(r["planErrors"]), 1)
+        self.assertIn('"path": "openspec/changes/{change}/tasks.md"', r["planErrors"][0])
+        with Project({"pyproject.toml": "", "flow.config.json": '{"plan": {"source": "tasks-md"}}'}) as root:
+            self.assertIn("delete it", detect.resolve(root)["planErrors"][0])
 
 
 if __name__ == "__main__":

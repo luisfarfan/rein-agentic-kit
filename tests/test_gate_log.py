@@ -107,7 +107,7 @@ class QuickLog(DoneCase):
 class Archived(DoneEnv):
     def test_rein_done_archives_the_gate_log_with_the_state(self):
         path = self.worktree()
-        root = self.plan_repo(openspec=False)
+        root = self.plan_repo()
         state = self.state(root, {"api": path})
         gate_log.append(gate_log.ship_log_path(state), {"kind": "task", "task": "T001", "slots": []})
         code, _ = self.run_done(root)

@@ -83,22 +83,15 @@ rein accept-outside [--root <plan repo>] (--path <abs path> | --commit <sha> | -
                  # ship: record, in <plan repo>/.rein/outside-accept.json, that a change in a watched
                  # checkout is another session's work, so no task of that plan is held for it.
                  # Verified when each task is judged, and logged (see "Writes outside the worktree")
-rein done <change> [--root <plan repo>] [--dry-run] [--yes] [--push]
+rein done <change> [--root <plan repo>] [--dry-run] [--yes]
                  # close a finished change: remove its Orca worktrees, close the "rein ship" tab,
-                 # archive the openspec plan (local commit on the plan repo's current branch; its
-                 # folder must be committed), archive the ship state. Removes NOTHING if any
+                 # archive the ship state. Removes NOTHING if any
                  # worktree is dirty, a main checkout, or has commits (HEAD or its branch) not in
                  # origin/<base>. Gitignored files that would be lost are listed and need --yes,
                  # except gate.regenerable ones.
                  # Ship phase=done is execution completion; explicit unapproved/rejected/skipped
                  # audits block closure.
-                 # --push (opt-in) pushes ONLY the archive commit, from the plan repo, to the branch
-                 # of the same name (hooks run). It is a blocker, found before anything is removed,
-                 # when the upstream has another name, there is no remote branch, or other local
-                 # commits are ahead. It NEVER pushes main, master or qa, in any repo: there the
-                 # change still closes and the exact
-                 # `git -C <repo> push <remote> <sha>:refs/heads/<branch>` is printed.
-                 # Exit: 0 closed · 1 blockers · 2 usage · 126 Orca error or a rejected --push
+                 # Exit: 0 closed · 1 blockers · 2 usage · 126 Orca error
 rein quick "<sentence>" [--repo <name>] [--base <branch>] [--here [--dirty-ok]] [--agent <id> [--model <m>]] [--linear <id>] [--allow-config <path,...>]
                  # hand a small change to a cheap agent chosen by quota, in a tab you talk to.
                  # Default: its own worktree off the integration branch (gate.integrationBranch, else the
@@ -155,9 +148,8 @@ rein detect      # resolved stack + commands as JSON (config > task runner > aut
                  # `integrationBranch` ({name, source: config | remote-default | current | ambiguous}),
                  # what was `verified` per command slot and an `unknown` list ({what, consequence}),
                  # e.g. nested manifests the test command does not reach. Read-only: nothing is run.
-                 # `capabilityScope` separates tools on this machine from what this repo has. No `graphify`,
-                 # `serena` or `codegraph` probes.
-rein tasks       # the plan, parsed (--change <name> for openspec, --source, --path)
+                 # `capabilities` lists the optional tools on this machine's PATH.
+rein tasks       # the plan, parsed (--change <name>, --plan <file>)
 rein verify      # actually RUN each resolved command and report the truth — an inference is not a fact
                  # exit 0 when every command could be INVOKED, even if a suite ran and failed
                  # rein verify [root] [--plan] [--change <name>] [--repo <name>] [--only slot,slot]
@@ -168,7 +160,7 @@ rein verify      # actually RUN each resolved command and report the truth — a
                  # Failing is fine (the work does not exist yet); proving NOTHING is not —
                  # a missing test module or a selector matching zero tests exits non-zero.
                  # --change <name> picks the change exactly as `rein tasks --change` does; an unknown
-                 # change (or none named in an openspec tree) is an error, exit 2 — never an empty green
+                 # change (or none named when `plan.path` has `{change}`) is an error, exit 2 — never an empty green
 rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 the environment could not run them
                  # runs only lint, typecheck, build, test (never testOne or custom slots), cheap
                  # first; the first slot that does not pass stops it, the rest report `skipped`.
@@ -241,7 +233,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `commands.test` · `testOne` · `lint` · `typecheck` · `build` | detected | The gate slots. `testOne` takes `{target}` (a test file or id) |
 | `commands.testIntegration` | unset | Integration/e2e suite: runs last in a full gate; left out by `--unit-only` (unless `--tier full` is also given) and by task gates |
 | `commands.serve` | `""` | How to start the dev server for rendered verification (always wins over the `package.json` lookup) |
-| `plan.source` · `plan.path` | detected · `""` | `openspec` (`openspec/changes/<change>/`) or `tasks-md` (a plain `tasks.md`) |
+| `plan.path` | `""` | The plan file; may contain `{change}`. Default `<root>/tasks.md`. `--plan <file>` overrides it. `plan.source` was removed: setting it is a config error |
 | `verify.mode` | `auto` | `auto` picks `rendered` for frontend subtypes, `plan-only` for infra without a test command, else `unit`. Asking for *less* than detected is ignored: the detected mode applies |
 | `verify.url` | detected | Dev-server URL for rendered checks (e.g. an app under a subpath) |
 | `ship.claudeWeeklyThreshold` | `60` | Claude weekly usage % above which implementation goes to Codex |

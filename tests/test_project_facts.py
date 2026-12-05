@@ -344,8 +344,7 @@ class TestTheOutputKeepsItsShape(ProjectFactsCase):
     def test_the_existing_keys_are_still_there_and_the_new_ones_are_added(self):
         facts = self.repo({"README.md": "x\n"}).facts()
         for key in ("schema", "root", "stack", "commands", "commandSources", "missingCommands", "capabilities",
-                    "verifyPolicy", "gate", "boundary", "agentFiles", "integrationBranch", "unknown", "verified",
-                    "capabilityScope"):
+                    "verifyPolicy", "gate", "boundary", "agentFiles", "integrationBranch", "unknown", "verified"):
             self.assertIn(key, facts)
         self.assertEqual(facts["schema"], 1)  # additive keys only: nothing reads the number to branch on it
         json.dumps(facts)
@@ -363,7 +362,6 @@ class TestTheDriverLookIsCheap(ProjectFactsCase):
             self.assertEqual(result["commands"]["test"], "cargo test")
             for key in ("boundary", "agentFiles", "integrationBranch", "verified", "unknown"):
                 self.assertNotIn(key, result)
-            self.assertIn("capabilityScope", result)
 
     def test_the_default_carries_the_facts(self):
         repo = self.repo({"Cargo.toml": CARGO_PACKAGE})

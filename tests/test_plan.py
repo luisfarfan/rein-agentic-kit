@@ -163,7 +163,6 @@ class TestReadAndClose(unittest.TestCase):
         root = self._project(FULL)
         p = plan.read_plan(root)
         self.assertTrue(p["exists"])
-        self.assertEqual(p["source"], "tasks-md")
         self.assertEqual([t["id"] for t in p["pending"]], ["T002", "T003"])
 
     def test_missing_plan_reports_instead_of_raising(self):
@@ -174,15 +173,19 @@ class TestReadAndClose(unittest.TestCase):
         self.assertEqual(p["tasks"], [])
         self.assertIn("no plan", p["error"])
 
-    def test_openspec_source_finds_artifacts(self):
-        root = self._project(FULL, os.path.join("openspec", "changes", "add-widget", "tasks.md"))
-        for name in ("proposal.md", "design.md"):
-            with open(os.path.join(root, "openspec", "changes", "add-widget", name), "w") as fh:
-                fh.write("x")
-        p = plan.read_plan(root, source="openspec", change="add-widget")
+    def test_configured_path_may_name_the_change(self):
+        root = self._project(FULL, os.path.join("changes", "add-widget", "tasks.md"))
+        p = plan.read_plan(root, change="add-widget", configured="changes/{change}/tasks.md")
         self.assertTrue(p["exists"])
         self.assertEqual(len(p["tasks"]), 3)
-        self.assertIn(os.path.join("openspec", "changes", "add-widget", "proposal.md"), p["artifacts"])
+        self.assertEqual(p["change"], "add-widget")
+
+    def test_configured_path_with_a_change_placeholder_needs_a_change(self):
+        root = self._project(FULL)
+        p = plan.read_plan(root, configured="changes/{change}/tasks.md")
+        self.assertFalse(p["exists"])
+        self.assertEqual(p["path"], "")
+        self.assertIn("--change", p["error"])
 
     def test_close_ticks_the_right_box_only(self):
         root = self._project(FULL)

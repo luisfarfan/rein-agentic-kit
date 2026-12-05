@@ -481,50 +481,11 @@ def _autodetect(root: str) -> dict:
 # ------------------------------------------------------------------ resolve --
 
 
-def _detect_plan_source(root: str) -> str:
-    if os.path.isdir(os.path.join(root, "openspec", "changes")):
-        return "openspec"
-    if _exists(root, "tasks.md", "TASKS.md"):
-        return "tasks-md"
-    return "tasks-md"
-
-
-# `capabilities` mixes two facts that behave differently, and reading it as one
-# flat list is a real bug this kit already hit. Most entries are PATH probes --
-# `git`, `node`, `openspec` -- and they are the same wherever you stand on this
-# machine. `openspec-project` is about the DIRECTORY that was passed:
-#
-#   openspec-project   openspec/ exists here (the repo uses openspec's layout)
-#
-# loop.js detected capabilities in the base repo and then had its agents work in
-# a WORKTREE, so every graph command answered "graph file not found" -- the
-# capability was true, about the wrong directory. Its fix was two functions that
-# refused to trust the base list. The rule underneath is simpler and needs no
-# function: re-detect where the tools will actually run, and if you cannot, at
-# least know which entries do not travel. `capabilityScope` says it directly.
-DIRECTORY_SCOPED_CAPABILITIES = ("openspec-project",)
-
-
-def directory_scoped(capabilities: list = None) -> list[str]:
-    """The subset of `capabilities` that is only true for the directory it was
-    detected in. Everything else is a property of the machine."""
-    return [c for c in (capabilities or []) if c in DIRECTORY_SCOPED_CAPABILITIES]
-
-
-def _capabilities(root: str) -> list[str]:
+def _capabilities() -> list[str]:
+    """Which of the optional tools are on this machine's PATH."""
     import shutil
 
-    caps = [c for c in ("openspec", "bd", "just", "git", "node", "python3") if shutil.which(c)]
-    if os.path.isdir(os.path.join(root, "openspec")):
-        caps.append("openspec-project")
-    return caps
-
-
-def _capability_scope(capabilities: list) -> dict:
-    """`{"machine": [...], "repo": [...]}`: the entries of `capabilities` that are a tool on this machine,
-    and those that are something this repository has."""
-    repo = directory_scoped(capabilities)
-    return {"machine": [c for c in capabilities if c not in repo], "repo": repo}
+    return [c for c in ("bd", "just", "git", "node", "python3") if shutil.which(c)]
 
 
 # ------------------------------------------------------- project boundary --
@@ -1195,7 +1156,8 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         else:
             sources[slot] = "autodetect"
 
-    plan = {"source": _detect_plan_source(root), "path": "", **(cfg.get("plan") or {})}
+    plan_cfg = cfg.get("plan") if isinstance(cfg.get("plan"), dict) else {}
+    plan = {"path": str(plan_cfg.get("path") or "")}
     # A chosen sub-project's subtypes drive the ROOT's verify policy / serve
     # block (finding 6): the manifest-less monorepo root has none of its own,
     # so falling through to `auto.get("subtypes")` here would silently keep
@@ -1221,7 +1183,6 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
     if serve is not None and not serve["command"]:
         missing_commands.append("serve")
 
-    capabilities = _capabilities(root)
     result = {
         "schema": 1,
         "root": root,
@@ -1242,8 +1203,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         "ship": cfg.get("ship") if isinstance(cfg.get("ship"), dict) else {},
         # Gate tuning (env per worktree, affected tests, ...): read by gate_env / gate_run.
         "gate": cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {},
-        "capabilities": capabilities,
-        "capabilityScope": _capability_scope(capabilities),
+        "capabilities": _capabilities(),
         "verifyPolicy": verify_policy,
     }
     if facts:
@@ -1261,6 +1221,14 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         result["serve"] = serve
     if verify_warnings:
         result["verifyWarnings"] = verify_warnings
+    if "source" in plan_cfg:
+        # The plan is a plain tasks file now: say what to write instead of guessing a layout.
+        hint = (
+            'set plan.path instead, e.g. "plan": {"path": "openspec/changes/{change}/tasks.md"}'
+            if plan_cfg["source"] == "openspec"
+            else 'delete it (the plan is `plan.path`, default tasks.md)'
+        )
+        result["planErrors"] = [f'flow.config.json "plan.source" was removed: {hint}']
     # A malformed gate.alwaysRun / gate.areas / gate.taskTest: reported here and refused by the gate
     # (gate_declared). Present only when there is one, so a valid config resolves exactly as before.
     gate_errors = _gate_declared.errors(result)
@@ -1273,6 +1241,17 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         if review_errors:
             result["reviewErrors"] = review_errors
     return result
+
+
+def read_plan(root: str = ".", change: str = "", path: str = "", cfg: dict = None) -> dict:
+    """The plan of `root`: `path` (a `--plan` file), else the resolved `plan.path`, else `<root>/tasks.md`.
+    A config that still carries the removed `plan.source` is refused with the `plan.path` to write."""
+    import plan as _plan
+
+    cfg = cfg if cfg is not None else resolve(root, facts=False)
+    if cfg.get("planErrors"):
+        return _plan.no_plan(change, "", cfg["planErrors"][0])
+    return _plan.read_plan(root, change=change, configured=path or (cfg.get("plan") or {}).get("path", ""))
 
 
 if __name__ == "__main__":

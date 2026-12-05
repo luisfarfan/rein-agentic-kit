@@ -32,7 +32,7 @@ Subcommands:
   rein env [root]     `export` lines for the worktree's gate.env (flow.config.json):
                       the per-worktree environment Rein's gates use there.
                       [--repo <name>] [--env-root <plan repo>]
-  rein tasks          parsed plan as JSON (tasks.md or openspec)
+  rein tasks          parsed plan as JSON [--change <name>] [--plan <file>]
   rein plan-check     mechanical findings on a drafted plan's own text, as JSON. A task's
                       Verification is looked up in its Repo: the plan root (--root, else
                       the plan file's checkout), the
@@ -119,14 +119,9 @@ Subcommands:
                       ship: record that a change in a watched checkout is another session's
                       work, so no task of that plan is held for it. Only what really changed
                       there is accepted when a task is judged, and each use is logged
-  rein done <change> [--root <plan repo>] [--dry-run] [--yes] [--push]
-                      close a finished change: remove its worktrees, close its tab,
-                      archive the openspec plan (local commit on the plan repo's current
-                      branch; its folder must be committed). --push also pushes that one
-                      commit to the branch of the same name; it refuses (before removing
-                      anything) another upstream name or other local commits ahead. It
-                      never pushes main, master or qa: there it prints the exact git push
-                      for the owner or orchestrator to run. Removes
+  rein done <change> [--root <plan repo>] [--dry-run] [--yes]
+                      close a finished change: remove its worktrees, close its tab and
+                      archive its ship state. Removes
                       NOTHING if any worktree is dirty, a main checkout or not integrated
                       (HEAD and branch) into origin/<base>; gitignored files that would be
                       lost (.env ...) are listed and need --yes, except gate.regenerable ones.
@@ -167,7 +162,6 @@ import gate_env as _gate_env  # noqa: E402
 import gate_execution as _execution  # noqa: E402
 import gate_log as _gate_log  # noqa: E402
 import gate_run as _gate_run  # noqa: E402
-import plan as _plan  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
 import project_brief as _project_brief  # noqa: E402
 import status as _status  # noqa: E402
@@ -279,16 +273,9 @@ def cmd_verify(argv: list[str]) -> int:
         except ValueError:
             timeout = _verify.DEFAULT_TIMEOUT
         resolved_root = os.path.abspath(root)
-        # Select the plan exactly as `rein tasks --change` does (source and
-        # path from the resolved config). `--change` used to be passed as the
-        # SOURCE, so it selected nothing and an empty verdict read as green.
+        # Select the plan exactly as `rein tasks --change` does.
         cfg = _detect.resolve(resolved_root)
-        plan_doc = _plan.read_plan(
-            resolved_root,
-            source=_opt(argv, "source") or cfg["plan"]["source"],
-            change=_opt(argv, "change"),
-            configured=_opt(argv, "path") or cfg["plan"].get("path", ""),
-        )
+        plan_doc = _detect.read_plan(resolved_root, cfg=cfg, change=_opt(argv, "change"), path=_opt(argv, "path"))
         if not plan_doc.get("exists"):
             err = plan_doc.get("error") or f"no plan at {plan_doc.get('path')}"
             if "--json" in argv:
@@ -558,18 +545,7 @@ def cmd_env(argv: list[str]) -> int:
 
 def cmd_tasks(argv: list[str]) -> int:
     root = _positional(argv) or "."
-    cfg = _detect.resolve(root)
-    print(
-        json.dumps(
-            _plan.read_plan(
-                root,
-                source=_opt(argv, "source") or cfg["plan"]["source"],
-                change=_opt(argv, "change"),
-                configured=_opt(argv, "path") or cfg["plan"].get("path", ""),
-            ),
-            indent=2,
-        )
-    )
+    print(json.dumps(_detect.read_plan(root, change=_opt(argv, "change"), path=_opt(argv, "plan")), indent=2))
     return 0
 
 
@@ -792,22 +768,15 @@ def _annotated_verify_state(verify_state, resolved):
 def cmd_doctor(argv: list[str]) -> int:
     root = argv[0] if argv and not argv[0].startswith("-") else "."
     resolved = _detect.resolve(root)
-    ok = "ok"
     miss = "MISSING"
 
-    plan = _plan.read_plan(
-        root,
-        source=resolved["plan"]["source"],
-        change=_opt(argv, "change"),
-        configured=resolved["plan"].get("path", ""),
-    )
+    plan = _detect.read_plan(root, change=_opt(argv, "change"), cfg=resolved)
     if plan["exists"]:
         plan_state = f"{len(plan['pending'])} pending / {len(plan['tasks'])} tasks"
     elif plan["path"]:
         plan_state = f"NOT FOUND at {plan['path']}"
     else:
-        # D3: no location to report a NOT FOUND at (an openspec source with
-        # no change named) -- `error` names the changes that exist instead.
+        # No location to report a NOT FOUND at (`{change}` with no change named): `error` says why.
         plan_state = plan.get("error", "no plan")
     # Last-known verification state, read-only -- doctor never runs a command
     # itself (that is `rein verify`'s job). "known" means a prior `rein
@@ -842,7 +811,7 @@ def cmd_doctor(argv: list[str]) -> int:
     print(f"  stack : {resolved['stack']}" + (f"  subtypes: {', '.join(resolved['subtypes'])}" if resolved["subtypes"] else ""))
     print(f"  package manager : {resolved['packageManager'] or '-'}")
     print(f"  task runner : {resolved['taskRunner'] or '-'}")
-    print(f"  plan source : {resolved['plan']['source']}")
+    print(f"  plan path   : {resolved['plan']['path'] or 'tasks.md'}")
     print(f"  plan        : {plan_state}")
     rule_files = _project_brief.rule_files(resolved["root"])
     if rule_files:
@@ -896,6 +865,8 @@ def cmd_doctor(argv: list[str]) -> int:
     if resolved.get("verifyWarnings"):
         for w in resolved["verifyWarnings"]:
             print(f"    WARNING: {w}")
+    for problem in resolved.get("planErrors") or ():
+        print(f"    CONFIG ERROR: {problem}")
     for problem in resolved.get("gateErrors") or ():
         print(f"    CONFIG ERROR: {problem} -- `rein gate` refuses to run until it is fixed")
     for problem in resolved.get("reviewErrors") or ():
@@ -906,12 +877,6 @@ def cmd_doctor(argv: list[str]) -> int:
         print(f"  serve  : {serve_cmd} @ {serve['url']}")
     print()
     print(f"  capabilities : {', '.join(resolved['capabilities']) or '(none)'}")
-    for optional in ("openspec",):
-        if optional in resolved["capabilities"]:
-            state = ok
-        else:
-            state = "absent (optional -- flow degrades, never breaks)"
-        print(f"    {optional:<10} {state}")
     print()
     branch = resolved["integrationBranch"]
     print("  integration branch : " + (f"{branch['name']} ({branch['source']})" if branch["name"]
@@ -1073,8 +1038,8 @@ def cmd_watch(argv: list[str]) -> int:
 
 def cmd_done(argv: list[str]) -> int:
     """`rein done <change>`: remove what a finished change left behind, safely."""
-    usage = "usage: rein done <change> [--root <plan repo>] [--dry-run] [--yes] [--push]"
-    words, skip, dry, yes, push = [], False, False, False, False
+    usage = "usage: rein done <change> [--root <plan repo>] [--dry-run] [--yes]"
+    words, skip, dry, yes = [], False, False, False
     for a in argv:
         if skip:
             skip = False
@@ -1086,8 +1051,6 @@ def cmd_done(argv: list[str]) -> int:
             dry = True
         elif a == "--yes":
             yes = True
-        elif a == "--push":
-            push = True
         elif a.startswith("-"):
             print(usage)
             return 2
@@ -1096,8 +1059,7 @@ def cmd_done(argv: list[str]) -> int:
     if skip or len(words) != 1 or not _opt(argv, "root", "."):
         print(usage)
         return 2
-    return _done.run_done(_opt(argv, "root", "."), words[0], _ship.OrcaClient(), dry_run=dry, yes=yes,
-                          push=push)
+    return _done.run_done(_opt(argv, "root", "."), words[0], _ship.OrcaClient(), dry_run=dry, yes=yes)
 
 
 _INBOX_USAGE = ('usage: rein quick ask "<question>" [--replaces q1]  |  rein quick resolve [<path or quick-<slug>>] --id q1  |  rein quick answer [<path or quick-<slug>>] "<text>" '

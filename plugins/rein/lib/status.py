@@ -38,7 +38,6 @@ import gate as _gate
 import gate_cache as _gate_cache
 import gate_env as _gate_env
 import gate_log as _gate_log
-import plan as _plan
 import review_required as _review_required
 
 EXIT_STANDS = 0
@@ -154,8 +153,7 @@ def _full_verification(root: str, change: str, tree: str, cfg: dict = None):
     this tree (a gate slot, or a deferred command the repo gate ran, that passed); else, with a declared
     certifier (`gate.integrationReady`) it is deferred to it, which this command does not observe; else owed."""
     cfg = cfg or _detect.resolve(root, facts=False)
-    doc = _plan.read_plan(root, source=cfg["plan"]["source"], change=change,
-                          configured=cfg["plan"].get("path", ""))
+    doc = _detect.read_plan(root, change=change, cfg=cfg)
     if not doc.get("exists"):
         return None
     repo = _gate_env.repo_name_of(root)
@@ -201,8 +199,7 @@ def _full_verification(root: str, change: str, tree: str, cfg: dict = None):
 
 def _declared_risk(root: str, change: str, cfg: dict) -> tuple:
     """`(tasks that declare Risk, whether a plan was read)`: any task of the plan, whatever its repo."""
-    doc = _plan.read_plan(root, source=cfg["plan"]["source"], change=change,
-                          configured=cfg["plan"].get("path", ""))
+    doc = _detect.read_plan(root, change=change, cfg=cfg)
     if not doc.get("exists"):
         return [], False
     return [t.get("id") or "?" for t in doc.get("tasks") or [] if t.get("risk")], True

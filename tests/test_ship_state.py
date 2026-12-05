@@ -26,7 +26,7 @@ def _task(id, checked=False, repo="", deps=None, **kw):
     return t
 
 
-def _plan(*tasks, path="/r/openspec/changes/c1/tasks.md", change="c1"):
+def _plan(*tasks, path="/r/plans/c1/tasks.md", change="c1"):
     return {"change": change, "path": path, "tasks": list(tasks)}
 
 
@@ -34,7 +34,7 @@ class FromPlanTests(unittest.TestCase):
     def test_from_plan_marks_checked_done(self):
         st = ship_state.from_plan(_plan(_task("T001", True), _task("T002", deps=["T001"])), "api")
         self.assertEqual(st.change, "c1")
-        self.assertEqual(st.plan_path, "/r/openspec/changes/c1/tasks.md")
+        self.assertEqual(st.plan_path, "/r/plans/c1/tasks.md")
         self.assertEqual(st.tasks["T001"].status, "done")
         self.assertEqual(st.tasks["T002"].status, "pending")
         self.assertEqual(st.tasks["T002"].deps, ["T001"])

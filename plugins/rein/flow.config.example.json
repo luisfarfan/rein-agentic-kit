@@ -16,8 +16,7 @@
   },
 
   "plan": {
-    "$comment": "openspec = openspec/changes/<change>/{proposal,design,tasks,specs}. tasks-md = a plain tasks.md with checkboxes.",
-    "source": "tasks-md",
+    "$comment": "The plan is a plain tasks file. path may contain {change}, e.g. openspec/changes/{change}/tasks.md; default tasks.md.",
     "path": "tasks.md"
   },
 

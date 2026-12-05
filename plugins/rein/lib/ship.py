@@ -1093,9 +1093,7 @@ def launch_config(root: str) -> sd.ShipConfig:
 # --- preflight -----------------------------------------------------------------
 
 def _load_plan(root: str, change: str) -> dict:
-    plan_cfg = _detect.resolve(root, facts=False).get("plan") or {}
-    return _plan.read_plan(root, source=plan_cfg.get("source", ""), change=change,
-                           configured=plan_cfg.get("path", ""))
+    return _detect.read_plan(root, change=change)
 
 
 def preflight(root: str, change: str, client: OrcaClient, env: dict,

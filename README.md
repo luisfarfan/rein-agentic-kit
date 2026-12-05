@@ -270,8 +270,7 @@ Keep these limits in mind:
 - Worktree protections observe watched checkouts through Git. Ignored files and
   changes outside those repositories are outside that detection.
 - Ship ends in review. Publishing, opening a PR, merging, and deploying remain
-  outside its execution. `rein done --push` allows only an optional push of the
-  plan-archive commit, with its own restrictions.
+  outside its execution.
 - Quota checks depend on usable Orca observations. REIN can resume dispatch when
   valid data arrives, but cannot guarantee that the source refreshes or that
   enough capacity remains to finish a task.

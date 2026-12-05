@@ -45,7 +45,7 @@ class Layout(unittest.TestCase):
         for d in (self.plan_root, self.api):
             os.makedirs(os.path.join(d, "tests"))
         self.touch(self.plan_root, "tests/test_planner_side.py")
-        self.plan = os.path.join(self.plan_root, "openspec", "changes", "demo", "tasks.md")
+        self.plan = os.path.join(self.plan_root, "plans", "demo", "tasks.md")
         os.makedirs(os.path.dirname(self.plan))
         with open(self.plan, "w") as fh:
             fh.write(PLAN)

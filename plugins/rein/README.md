@@ -18,7 +18,7 @@ plugins/rein/
 ├── lib/gate_declared.py          the optional gate.alwaysRun / areas / taskTest keys, validated
 ├── lib/status.py                 `rein status`: what evidence stands for this tree (read-only)
 ├── lib/integration_ready.py      integration branch resolution and the integration handoff
-├── lib/plan.py                   openspec and flat tasks.md plans; the `Repo:` field
+├── lib/plan.py                   tasks.md plans; the `Repo:` field
 ├── lib/plan_check.py             blocks plans with unbacked criteria or bad dependencies
 ├── lib/ship.py                   the `rein ship` driver (thin loop around the decision core)
 ├── lib/ship_decide.py            pure decision core: (state, event) -> action

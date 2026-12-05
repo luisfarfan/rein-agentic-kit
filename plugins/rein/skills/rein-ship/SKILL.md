@@ -45,8 +45,7 @@ Pass `--model` only if named.
    - **FINISHED**: summarise tasks, audit result and where the work is. An audit other than
      `approved` comes first. Offer pushing to the integration branch only with the owner's yes
      (delivery order follows the plan's dependencies, respecting hooks), then `rein done <change> --root <root>` (`--dry-run` previews).
-     Ask separately about publishing the archive: `rein done <change> --root <root> --push`.
-     It never pushes main/master/qa; show the printed command. Show blockers and stop.
+     Show blockers and stop.
      Listed gitignored losses need explicit acceptance before `--yes`. Do not restart the watcher.
    - **STOPPED**: tell the owner and offer to resume it in the Orca tab "rein ship <change>";
      then return to step 3.

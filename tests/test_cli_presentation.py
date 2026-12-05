@@ -109,11 +109,7 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
         # same way `cmd_doctor` does keeps the assertion an exact-equality
         # check on FORMAT (spacing, ordering, colour absence) rather than on
         # which tools happen to be installed here.
-        caps = _detect._capabilities(self.root)
-        optional_lines = "".join(
-            f"    {name:<10} {'ok' if name in caps else 'absent (optional -- flow degrades, never breaks)'}\n"
-            for name in ("openspec",)
-        )
+        caps = _detect._capabilities()
 
         expected = (
             f"rein {rein_version}\n"
@@ -126,7 +122,7 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
             "  stack : unknown\n"
             "  package manager : -\n"
             "  task runner : -\n"
-            "  plan source : tasks-md\n"
+            "  plan path   : tasks.md\n"
             f"  plan        : NOT FOUND at {os.path.join(self.root, 'tasks.md')}\n"
             "\n"
             "  resolved commands:\n"
@@ -137,7 +133,6 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
             "  verify : mode=unit  tools=(none reachable)\n"
             "\n"
             f"  capabilities : {', '.join(caps) or '(none)'}\n"
-            f"{optional_lines}"
             "\n"
             "  integration branch : UNRESOLVED (unresolved; see unknown below)\n"
             "  unknown (what REIN could not determine, and what follows):\n"
@@ -243,14 +238,15 @@ class TestReadPlanHasOneShape(unittest.TestCase):
         import plan
         return plan
 
-    def test_available_changes_is_present_on_every_branch(self):
+    def test_every_branch_has_the_same_keys(self):
         plan = self._plan()
         import tempfile
         with tempfile.TemporaryDirectory() as empty:
             shapes = [
-                plan.read_plan(REPO_ROOT, ""),          # exists: this repo's tasks.md
-                plan.read_plan(empty, ""),         # nothing at all
+                plan.read_plan(REPO_ROOT),                                  # exists: this repo's tasks.md
+                plan.read_plan(empty),                                      # nothing at all
+                plan.read_plan(empty, configured="x/{change}/tasks.md"),    # a change that was not named
             ]
-        for r in shapes:
-            self.assertIn("availableChanges", r, f"missing on {r.get('source')}/{r.get('exists')}")
-            self.assertIsInstance(r["availableChanges"], list)
+        self.assertEqual(len({tuple(sorted(r)) for r in shapes}), 1, [sorted(r) for r in shapes])
+        for gone in ("source", "availableChanges", "artifacts"):
+            self.assertNotIn(gone, shapes[0])

@@ -104,10 +104,6 @@ class TestSkillBudget(unittest.TestCase):
         self.assertNotIn("close this session", text)
         self.assertIn("never run the loop", text)
 
-    def test_ship_offers_to_push_the_plan_archive(self):
-        # `rein done` never pushes by default; the owner had to push the archive commit by hand.
-        text = _read(os.path.join(SKILLS, "rein-ship", "SKILL.md"))
-        self.assertIn("rein done <change> --root <root> --push", text)
 
     def test_ship_keeps_the_owner_in_the_session_with_a_watcher(self):
         text = _read(os.path.join(SKILLS, "rein-ship", "SKILL.md"))

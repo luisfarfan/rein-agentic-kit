@@ -52,7 +52,7 @@ class Snapshot(unittest.TestCase):
         self.assertIn("proxima-qa", problems[0])
         self.assertIn("CLAUDE.md", problems[0])
 
-    PLAN = "openspec/changes/other/tasks.md"
+    PLAN = "plans/other/tasks.md"
     OPEN = "# Tasks\n\n- [ ] T001 one\n  - Repo: api\n- [ ] T002 two\n"
 
     def ticked(self, text):

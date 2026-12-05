@@ -405,9 +405,10 @@ class ShipAudit(ShipCase):
 
 # --- 4 (R3) and 5 (F5): the CLI ---------------------------------------------------------------
 
-def openspec_tree(root):
+def plans_tree(root):
+    write(root, "flow.config.json", '{"plan": {"path": "plans/{change}/tasks.md"}}')
     for change, tid in (("alpha", "T001"), ("beta", "T002")):
-        write(root, "openspec/changes/%s/tasks.md" % change,
+        write(root, "plans/%s/tasks.md" % change,
               "# Change: %s\n## Why\nx\n---\n- [ ] %s probe\n  - Type: implementation\n  - Depends on: none\n"
               "  - Verification: `python3 -c \"pass\"`\n  - Acceptance:\n    - something\n\n" % (change, tid))
 
@@ -416,7 +417,7 @@ class VerifyPlanChange(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        openspec_tree(self.tmp)
+        plans_tree(self.tmp)
 
     def cli(self, *extra):
         return subprocess.run([sys.executable, REIN, "verify", self.tmp, "--plan", "--json", *extra],
@@ -442,10 +443,10 @@ class VerifyPlanChange(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("no plan at", proc.stdout)
 
-    def test_no_change_named_lists_the_ones_that_exist(self):
+    def test_no_change_named_says_to_name_one(self):
         proc = self.cli()
         self.assertEqual(proc.returncode, 2, proc.stdout)
-        self.assertIn("alpha, beta", json.loads(proc.stdout)["error"])
+        self.assertIn("--change", json.loads(proc.stdout)["error"])
 
     def test_a_flat_plan_still_verifies_without_a_change(self):
         flat = tempfile.mkdtemp()

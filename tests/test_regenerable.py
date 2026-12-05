@@ -80,7 +80,7 @@ class Regenerable(QuickCloseBase):
         self.generated(path)
         root = self.plan_repo()
         with open(os.path.join(root, "flow.config.json"), "w") as fh:
-            json.dump({"plan": {"source": "openspec"}, "gate": {"regenerable": ["public/config.json"]}}, fh)
+            json.dump({"gate": {"regenerable": ["public/config.json"]}}, fh)
         git(root, "add", "flow.config.json")
         git(root, "commit", "-q", "-m", "cfg")
         self.state(root, {"api": path})

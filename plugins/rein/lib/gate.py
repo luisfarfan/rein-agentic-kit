@@ -25,7 +25,7 @@ import re
 import subprocess
 import time
 
-import plan as _plan
+import detect as _detect
 from version import VERSION
 
 EPISODE_DIR = ".rein/reviews"
@@ -227,7 +227,7 @@ def _parse_paths(value) -> list:
 def plan_paths(root: str, change: str = "") -> list:
     """Every `Paths:` glob of the change's plan; [] when there is no readable plan."""
     try:
-        plan = _plan.read_plan(root, change=change)
+        plan = _detect.read_plan(root, change=change)
     except Exception:  # a plan that cannot be read adds no scope; the reviewed files still count
         return []
     out = []
