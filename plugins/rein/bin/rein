@@ -59,7 +59,7 @@ Subcommands:
   rein context        detect + tasks in ONE call -- what the loop's first agent runs
   rein close <id>     tick a task's checkbox in the plan
   rein next           the DETERMINISTIC gate: is there a task to claim, and may it be
-  rein review         record / check a review episode (approval is state-bound)
+  rein review         record / check a review episode (approval is state-bound; --base <ref> binds it to the files that changed)
   rein token-report   real per-model token accounting for the last agent run;
                       --sessions [--days N] aggregates local Claude transcripts (read-only)
   rein ledger         summary of recorded runs (per project / per session);
@@ -829,28 +829,43 @@ def cmd_review(argv: list[str]) -> int:
         try:
             episode = _gate.record_review(
                 root, change, _opt(rest, "verdict"), files, findings,
-                _opt(rest, "reviewer"), _opt(rest, "agent"),
+                _opt(rest, "reviewer"), _opt(rest, "agent"), base=_opt(rest, "base"),
             )
         except (ValueError, OSError) as exc:
             print(f"refused to record: {exc}")
             return 1
         print(f"recorded {episode['verdict']} for {episode['change'] or '(change)'} -> {episode['path']}")
         print(f"  reviewed {len(episode['reviewed_files'])} file(s), state hash {episode['reviewed_state_hash'][:16]}...")
+        if "base" in episode:
+            print(f"  base {episode['base'][:12]}, head {episode['head'][:12]}"
+                  + (f", deleted: {', '.join(episode['deleted_files'])}" if episode["deleted_files"] else ""))
         return 0
 
     if sub == "check":
-        result = _gate.check_review(root, change)
+        result = _gate.check_review(root, change, _opt(rest, "base"))
+        coverage = result.get("coverage", "")
         if result["ok"]:
             print(f"APPROVED and current -- reviewed by {result['reviewer']} ({result['episode']})")
+            print("  coverage: " + ("unverified (the episode records no base, so the files that changed were not "
+                                    "compared; pass --base <ref> to check)" if coverage == "unverified" else coverage))
+            if result.get("note"):
+                print("  note: " + result["note"])
             for f in result.get("findings", [])[:10]:
                 print(f"  finding [{f['severity']}]: {f['text']}")
             return 0
         print(f"gate NOT satisfied: {result['reason']}")
+        if coverage:
+            print(f"  coverage: {coverage}")
         if result["changed"]:
             print("  changed since approval: " + ", ".join(result["changed"][:10]))
+        if result.get("uncovered"):
+            print("  changed but not reviewed: " + ", ".join(result["uncovered"][:10]))
+        if result.get("moved_files"):
+            print("  entered with the moved base: " + ", ".join(result["moved_files"][:10]))
         for f in result.get("findings", [])[:10]:
             print(f"  finding [{f['severity']}]: {f['text']}")
-        return 1
+        # 126: the required files could not be computed -- never an approval, and not a verdict on the code.
+        return _gate.EXIT_SETUP if result.get("undeterminable") else 1
 
     print(f"unknown review subcommand: {sub}\n\nusage: rein review <record|check> [...]")
     return 2
