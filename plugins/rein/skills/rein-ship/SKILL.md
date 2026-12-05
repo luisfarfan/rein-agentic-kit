@@ -38,8 +38,8 @@ Pass `--model` only if named.
      return to step 3; use `--skip <ids>` for questions awaiting/deferred by the owner.
      They can return with "¿qué me pregunta rein?". Keep collecting other events.
    - **FINISHED**: summarise tasks, audit result and where the work is. An audit other than
-     `approved` comes first. Offer pushing to develop only with the owner's yes (API before
-     admin, respecting hooks), then `rein done <change> --root <root>` (`--dry-run` previews).
+     `approved` comes first. Offer pushing to the integration branch only with the owner's yes
+     (delivery order follows the plan's dependencies, respecting hooks), then `rein done <change> --root <root>` (`--dry-run` previews).
      Ask separately about publishing the archive: `rein done <change> --root <root> --push`.
      It never pushes main/master/qa; show the printed command. Show blockers and stop.
      Listed gitignored losses need explicit acceptance before `--yes`. Do not restart the watcher.

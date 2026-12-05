@@ -58,7 +58,6 @@ from orca_client import OrcaClient, OrcaError
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(PLUGIN, "bin", "rein")
 CONTRACT = "orchestration.contract.v1"
-DEFAULT_BASE_REF = "origin/develop"
 WAIT_MS = 15000      # bounded: gate-resolve sends no inbox message, so a wait must wake to poll (and to apply queued answers)
 GATE_WAIT_MS = 5000  # the Orca wait while a gate runs in the background, so its verdict is fed soon after it lands
 GATE_POLL_SECONDS = 1.0
@@ -554,7 +553,7 @@ def fix_verification(task, plan: dict, state, path: str, resolved: dict, default
 def gate_outer_bound(path: str, unit_only: bool, timeout: float, repo: str = "", tier: str = "") -> float:
     """What one `rein gate` may take at most: the sum of the budgets of the slots it will run
     (gate_run.slot_budget), never less than one `timeout`."""
-    resolved = _detect.resolve(path)
+    resolved = _detect.resolve(path, facts=False)
     commands = resolved.get("commands") or {}
     execution = _execution.settings(resolved)
     repo = repo or _gate_env.repo_name_of(path)
@@ -723,7 +722,7 @@ def gate_scope(task, path: str, base: str) -> tuple:
         full_why = "unrecognised `Gate: %s` in the plan: the full gate runs rather than a smaller one" % value
     elif verification:
         command, why_not = task_verification_command(task.verification or "")
-        resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
+        resolved = _detect.resolve(path, facts=False) if path and os.path.isdir(path) else {}
         if not command:
             # Nothing of the criterion's own would run: the task tier alone proves too little.
             full_why = "its Verification will not run (%s): the full gate runs instead" % (why_not or "none")
@@ -940,7 +939,7 @@ def recheck_alone(tests, path: str, timeout: float, env: dict = None, cancel=Non
     """Run each failing test alone with the project's `testOne`: `(0, "")` when every one passes,
     `(1, the ones that still fail)`, `(126, why)` when there is no testOne to run them with, or one
     gave no verdict (the environment) and none failed on the code."""
-    resolved = _detect.resolve(path)
+    resolved = _detect.resolve(path, facts=False)
     template = str(((resolved or {}).get("commands") or {}).get("testOne") or "")
     execution = _execution.settings(resolved)
     if "{target}" not in template:
@@ -1015,7 +1014,7 @@ def run_deferred(commands, path: str, timeout: float, env: dict, gate_out: str, 
     reused), 1 red, 126 could not run (`waiting` when the execution queue did not admit it); `ran` is
     `["exit N $ command"]`, `reused` what stood in for a run."""
     done = {"code": 0, "reason": "", "checks": None, "waiting": False, "ran": [], "reused": []}
-    resolved = _detect.resolve(path)
+    resolved = _detect.resolve(path, facts=False)
     execution = _execution.settings(resolved)
     digest, seen = _gate_cache.env_digest(env), set()
     for command in commands:
@@ -1072,13 +1071,13 @@ def launch_config(root: str) -> sd.ShipConfig:
             return sd.ShipConfig(models_errors=["%s must be an object" % path])
         if raw.get("ship") is not None and not isinstance(raw["ship"], dict):
             return sd.ShipConfig(models_errors=["%s: ship must be an object" % path])
-    return sd.ShipConfig.from_flow_config(_detect.resolve(root))
+    return sd.ShipConfig.from_flow_config(_detect.resolve(root, facts=False))
 
 
 # --- preflight -----------------------------------------------------------------
 
 def _load_plan(root: str, change: str) -> dict:
-    plan_cfg = _detect.resolve(root).get("plan") or {}
+    plan_cfg = _detect.resolve(root, facts=False).get("plan") or {}
     return _plan.read_plan(root, source=plan_cfg.get("source", ""), change=change,
                            configured=plan_cfg.get("path", ""))
 
@@ -1641,7 +1640,7 @@ class _Driver:
         if not root or not os.path.isdir(root):
             return []
         try:
-            return _guard.declared_protected(_detect.resolve(root))
+            return _guard.declared_protected(_detect.resolve(root, facts=False))
         except Exception:  # noqa: BLE001 -- an unreadable root config protects nothing extra; the repo's own still applies
             return []
 
@@ -1658,9 +1657,11 @@ class _Driver:
         for r, path in self.state.worktree_paths.items():
             if not path or not os.path.isdir(path):
                 continue
-            base = self.base_ref(r)
+            base, why = self.base_resolution(r)
+            if not base:
+                return {"error": "guard could not run: no integration base for %s: %s" % (r, why)}
             try:
-                config[path] = _guard.config_snapshot(path, base, _detect.resolve(path), inherited)
+                config[path] = _guard.config_snapshot(path, base, _detect.resolve(path, facts=False), inherited)
             except Exception as exc:  # noqa: BLE001 -- a look it cannot take is a guard that could not run, never "clean"
                 return {"error": "guard could not run: %s: %s" % (type(exc).__name__, exc)}
             bases[path] = base
@@ -1673,7 +1674,7 @@ class _Driver:
         # Each with the ignores its task froze at launch (its repo's and the root's then), never the config
         # now in that worktree, which the worker may have edited. One never launched has only the root's.
         root = getattr(self, "root", "")
-        globs = _guard.outside_ignore_globs(_detect.resolve(root)) if root and os.path.isdir(root) else []
+        globs = _guard.outside_ignore_globs(_detect.resolve(root, facts=False)) if root and os.path.isdir(root) else []
         by_path = {os.path.realpath(p): r for r, p in self.state.worktree_paths.items() if p}
         frozen = {}
         for real, owner in by_path.items():
@@ -1749,7 +1750,7 @@ class _Driver:
         mine = os.path.realpath(self.state.worktree_paths.get(repo, "") or "/nonexistent")
         ctx = getattr(self, "ctx", None) or {}
         root = getattr(self, "root", "")
-        resolved = _detect.resolve(root) if root and os.path.isdir(root) else {}
+        resolved = _detect.resolve(root, facts=False) if root and os.path.isdir(root) else {}
         repos = ctx.get("repos") or {}
         names = {t.get("repo") or ctx.get("default_repo", "")
                  for t in ((getattr(self, "plan", None) or ctx.get("plan") or {}).get("tasks") or [])}
@@ -1770,7 +1771,7 @@ class _Driver:
         root = getattr(self, "root", "")
         checkout = str(((getattr(self, "ctx", None) or {}).get("repos") or {}).get(repo, {}).get("path") or "")
         own = _guard._repo_outside_ignore(checkout) if checkout and os.path.isdir(checkout) else []
-        top = _guard.outside_ignore_globs(_detect.resolve(root)) if root and os.path.isdir(root) else []
+        top = _guard.outside_ignore_globs(_detect.resolve(root, facts=False)) if root and os.path.isdir(root) else []
         return list(dict.fromkeys(own + top))
 
     def frozen_ignores(self) -> dict:
@@ -1841,7 +1842,7 @@ class _Driver:
     def create_task(self, task):
         if sd._is_synthetic(task) and not task.verification:
             path = self.state.worktree_paths.get(task.repo, "")
-            resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
+            resolved = _detect.resolve(path, facts=False) if path and os.path.isdir(path) else {}
             task.verification = fix_verification(task, self.plan, self.state, path, resolved,
                                                  (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         spec = build_task_spec(task, self.plan, self.env_lines(task.repo), self.task_allowed_config(task))
@@ -2447,10 +2448,17 @@ class _Driver:
             return ""
         return path
 
-    def base_ref(self, repo: str) -> str:
-        """What the repo's worktree branched from: Orca's worktreeBaseRef, else origin/develop."""
+    def base_resolution(self, repo: str) -> tuple:
+        """`(ref, why)`: what the repo's worktree branched from -- Orca's worktreeBaseRef, else the
+        project's integration branch (`integration_ready.resolve_branch`); `("", why)` when neither is known."""
         ctx = getattr(self, "ctx", None) or {}
-        return (ctx.get("repos", {}).get(repo) or {}).get("worktreeBaseRef") or DEFAULT_BASE_REF
+        entry = ctx.get("repos", {}).get(repo) or {}
+        if entry.get("worktreeBaseRef"):
+            return entry["worktreeBaseRef"], ""
+        return default_base_ref(str(entry.get("path") or ""))
+
+    def base_ref(self, repo: str) -> str:
+        return self.base_resolution(repo)[0]
 
     def change_base(self, task) -> str:
         """What the guard judges a task's change against: an audit-fix task's own round start, else
@@ -2517,9 +2525,12 @@ class _Driver:
         # an older Rein's action must still run, or hand on, what the repo's tasks deferred.
         deferred = [] if recheck else list(getattr(a, "deferred", ()) or sd.repo_deferred(self.state, a.repo))
         if not recheck:
-            base = _ready.base_commit(path, self.base_ref(repo))
+            ref, ref_why = self.base_resolution(repo)
+            base = _ready.base_commit(path, ref)
             bindings = getattr(self.state, "integration_bases", {})
             command, why = _ready.resolve(path, base)
+            if not ref:
+                why = "no integration base: %s" % ref_why
             if command:
                 # The certification runs the whole suite: this scoped run must not, even when the
                 # affected selection says "full" (rein gate --defer-full-test).
@@ -2628,6 +2639,9 @@ class _Driver:
         # The guard: what the change since the task's base must not do. Gate config only where this
         # task, or one already done in this repo, declares it (`Gate config:`).
         guard_base = self.change_base(task)
+        # A task is never judged against a branch nobody decided on: setup problem (126), with the reason.
+        no_base = "" if (guard_base and affected_base) else "no integration base for %s: %s" % (
+            repo, self.base_resolution(repo)[1])
         allowed = gate_config_allowed(getattr(self, "plan", None) or {}, self.state, task,
                                       (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         log, change = self.gate_log_path(), getattr(self, "change", "")
@@ -2648,6 +2662,8 @@ class _Driver:
             held, flagged, vchecks, vdefects, policy = [], False, [], [], []
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
+            if no_base:
+                return sd.GateVerdict(task_id, 126, no_base, dispatch_id)
             if commits_only and not getattr(self, "dry_run", False):
                 code, reason = uncommitted_work(path, untracked_before)
                 if code:
@@ -2711,7 +2727,7 @@ class _Driver:
                         % (task_id, "; ".join(deferred)))
             elif runnable and command:
                 # The candidate's own commands (the full suite, the build) run once per repo, not per task.
-                resolved = _detect.resolve(path)
+                resolved = _detect.resolve(path, facts=False)
                 command, deferred = _vscope.split(command, resolved)
                 if deferred:
                     # beside what the gate itself left to a certifier (gate.taskTest: deferred), if it did
@@ -2805,7 +2821,7 @@ class _Driver:
             if code != 126:
                 agreed = _guard.load_accepts(getattr(self, "root", "")) if getattr(self, "root", "") else {}
                 unchecked, hook_ok = [], []
-                problems, broken = _guard.run_guard(_guard.check, path, guard_base, _detect.resolve(path), allowed,
+                problems, broken = _guard.run_guard(_guard.check, path, guard_base, _detect.resolve(path, facts=False), allowed,
                                                     inherited=inherited, accept_hooks=agreed.get("hooks") or (),
                                                     unchecked=unchecked, hook_accepted=hook_ok)
                 # A pre-commit hook Rein could not re-run reliably is neither red nor green: the owner
@@ -2910,7 +2926,10 @@ class _Driver:
             bindings = getattr(self.state, "integration_bases", {})
             base = bindings.get(repo) or (self.ctx["repos"].get(repo) or {}).get("worktreeBaseRef")
             if not base:
-                base = DEFAULT_BASE_REF
+                base, why = default_base_ref(str((self.ctx["repos"].get(repo) or {}).get("path") or ""))
+                if not base:  # auditing nothing would pass an unreviewed change
+                    errors.append("%s (%s): no integration base to diff against: %s" % (repo, path, why))
+                    continue
                 self.say("warning: Orca has no worktreeBaseRef for %s; diffing %s against %s" % (repo, path, base))
             try:
                 files = changed_files(path, base)
@@ -3653,6 +3672,15 @@ def _ancestor_of(path: str, ancestor: str, descendant: str) -> bool:
     return proc.returncode == 0
 
 
+def default_base_ref(path: str) -> tuple:
+    """`(ref, why)`: the ref of the project's integration branch in the checkout `path`, for a repo Orca
+    reports no worktreeBaseRef for; `("", why)` when it cannot be decided. Never a guessed branch."""
+    if not path or not os.path.isdir(path):
+        return "", "no checkout of the repo is known"
+    decided = _ready.resolve_branch(path)
+    return decided["ref"], ("" if decided["ref"] else decided["reason"])
+
+
 def recorded_change_base(state, repo: str, path: str) -> str:
     """Where the change starts in `repo`, as the run recorded it: the oldest of `change_bases` and the
     gate bases of the repo's tasks -- the one every other is built on (a run upgraded mid-way recorded
@@ -3724,7 +3752,7 @@ def delivery_status(root: str, change: str, client=None, driver_alive=None) -> i
         # The base the run recorded, never the live base ref alone: once the change is integrated,
         # that ref contains the head and the check below could never pass.
         change_base = (recorded_change_base(state, repo, here) or state.integration_bases.get(repo, "")
-                       or _ready.base_commit(here, base_refs.get(repo) or DEFAULT_BASE_REF))
+                       or _ready.base_commit(here, base_refs.get(repo) or default_base_ref(here)[0]))
         if change_base and _ready.base_commit(here, head) == _ready.base_commit(here, change_base):
             lines.append((repo, repo_floor, "the recorded head %s is the change's base: no commit of the "
                                             "change to prove integrated" % head[:12]))

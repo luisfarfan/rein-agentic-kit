@@ -113,7 +113,7 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
         caps = _detect._capabilities(self.root)
         optional_lines = "".join(
             f"    {name:<10} {'ok' if name in caps else 'absent (optional -- flow degrades, never breaks)'}\n"
-            for name in ("graphify", "openspec", "serena", "codegraph")
+            for name in ("openspec",)
         )
 
         expected = (
@@ -142,6 +142,13 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
             "\n"
             f"  capabilities : {', '.join(caps) or '(none)'}\n"
             f"{optional_lines}"
+            "\n"
+            "  integration branch : UNRESOLVED (unresolved; see unknown below)\n"
+            "  unknown (what REIN could not determine, and what follows):\n"
+            "    - CI and integration queue: certification is local and nothing enforces it\n"
+            "    - gate.affected strategy: the task gate runs the whole suite\n"
+            "    - integration branch: the remote names no default branch and no branch is checked out here; "
+            "declare gate.integrationBranch\n"
             "\n"
             f"  ledger : {ledger_path} (0 run(s) recorded)\n"
             "  latest workflow run : (none found)\n"

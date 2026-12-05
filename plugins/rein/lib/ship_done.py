@@ -27,14 +27,13 @@ import gate as _gate
 import gate_cache as _cache
 import gate_env as _gate_env
 import gate_log as _gate_log
+import integration_ready as _ready
 import orca_client as oc
 import quick
 import quick_driver as qd
 import ship_state as ss
 import ship_watch as sw
 from orca_client import OrcaClient, OrcaError
-
-DEFAULT_BASE = "develop"
 
 
 def _repos_by_name(client: OrcaClient) -> dict:
@@ -45,15 +44,23 @@ def _repos_by_name(client: OrcaClient) -> dict:
     return {str(r.get("displayName")): r for r in listed or [] if isinstance(r, dict)}
 
 
-def _base_name(repo: Optional[dict], git: Callable[..., tuple], path: str) -> str:
+def _integration_name(path: str, git: Callable[..., tuple]) -> tuple:
+    """`(branch, why)`: the project's integration branch as `integration_ready.resolve_branch` decides it,
+    for a worktree being closed. The branch checked out in a worktree is its own, never the project's, so
+    that rule is not used here ("" with the reason)."""
+    decided = _ready.resolve_branch(path, git=git, with_ref=False)
+    if decided["name"] and decided["source"] == "current":
+        return "", ("the project declares no integration branch and the remote names none; "
+                    "declare gate.integrationBranch")
+    return decided["name"], decided["reason"]
+
+
+def _base_name(repo: Optional[dict], git: Callable[..., tuple], path: str) -> tuple:
+    """`(base branch, why not)` a worktree was branched from: Orca's worktreeBaseRef, else the integration branch."""
     ref = str((repo or {}).get("worktreeBaseRef") or "")
     if ref:
-        return ref[len("origin/"):] if ref.startswith("origin/") else ref
-    if qd._ref_exists(git, path, "refs/remotes/origin/" + DEFAULT_BASE):
-        return DEFAULT_BASE
-    if qd._ref_exists(git, path, "refs/remotes/origin/main"):
-        return "main"
-    return DEFAULT_BASE
+        return (ref[len("origin/"):] if ref.startswith("origin/") else ref), ""
+    return _integration_name(path, git)
 
 
 IGNORED_OK = ("node_modules", ".rein", "dist", "build", ".angular", "__pycache__", ".venv", "coverage",
@@ -128,7 +135,7 @@ def regenerable_patterns(*roots: str) -> list:
     for root in roots:
         if not root or not os.path.isdir(root):
             continue
-        declared = (_detect.resolve(root).get("gate") or {}).get("regenerable")
+        declared = (_detect.resolve(root, facts=False).get("gate") or {}).get("regenerable")
         if isinstance(declared, list):
             out += [p.strip() for p in declared if isinstance(p, str) and p.strip()]
     return out
@@ -164,16 +171,16 @@ def _ignored_files(path: str, git: Callable[..., tuple], regenerable: tuple = ()
 def _resolve_base(path: str, base: str, git: Callable[..., tuple], fetch: Callable[[str, str], tuple],
                   fallback: bool, notes: list) -> tuple:
     """`(base to compare against, "")` or `("", why)`. With `fallback`, a base that is not on the
-    remote (a local ship branch) is replaced by develop, then main, and the notes say so."""
+    remote (a local ship branch) is replaced by the project's integration branch, and the notes say so."""
     code, why = fetch(path, base)
     if code == 0 and qd._ref_exists(git, path, "refs/remotes/origin/" + base):
         return base, ""
     if fallback:
-        for other in (DEFAULT_BASE, "main"):
-            if other != base and fetch(path, other)[0] == 0 and \
-                    qd._ref_exists(git, path, "refs/remotes/origin/" + other):
-                notes.append("origin/%s is not on the remote; checked against origin/%s instead" % (base, other))
-                return other, ""
+        other = _integration_name(path, git)[0]
+        if other and other != base and fetch(path, other)[0] == 0 and \
+                qd._ref_exists(git, path, "refs/remotes/origin/" + other):
+            notes.append("origin/%s is not on the remote; checked against origin/%s instead" % (base, other))
+            return other, ""
     return "", "cannot fetch origin/%s to verify it: %s" % (base, why or "no such remote branch")
 
 
@@ -496,7 +503,10 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         if is_main_worktree(path, row, git):
             blockers.append((repo, path, "it is a main checkout; Rein never removes those"))
             continue
-        base = _base_name(repos.get(repo), git, path)
+        base, why = _base_name(repos.get(repo), git, path)
+        if not base:
+            blockers.append((repo, path, "no integration branch to verify it against: %s" % why))
+            continue
         why = check_worktree(path, base, git, fetch, branch=branch_of(path, row, git), warnings=warnings,
                              regenerable=regenerable)
         if why:
@@ -1051,7 +1061,11 @@ def run_quick_close(arg: str, client: OrcaClient, *, cwd: str = ".", dry_run: bo
             say("blocker: %s: %s" % (path, why))
             continue
         row = rows.get(os.path.realpath(path))
-        base = str(record.get("base") or DEFAULT_BASE)
+        base = str(record.get("base") or "")
+        if not base:
+            blocked += 1
+            say("kept: %s: its record names no base branch to verify it against" % path)
+            continue
         branch, notes = branch_of(path, row, git), []
         # only a removed worktree can lose gitignored files; a kept checkout just loses its record
         removable = not is_main_worktree(path, row, git) and "quick-" in branch

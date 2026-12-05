@@ -436,7 +436,7 @@ def cmd_gate(argv: list[str]) -> int:
     _install_command_stop_handlers()
 
     root = _positional(argv) or "."
-    resolved = _detect.resolve(root)
+    resolved = _detect.resolve(root, facts=False)
     # No --timeout: the project's own per-command budget (ship.gateTimeoutSeconds, 900 s by
     # default), never verify's 120 s -- that made every auditor's run of a 6-10 minute suite
     # "time out" into a SETUP finding.
@@ -1195,13 +1195,21 @@ def cmd_doctor(argv: list[str]) -> int:
     print(f"  limits : maxTaskSteps={resolved['limits']['maxTaskSteps']}  maxReviewRounds={resolved['limits']['maxReviewRounds']}")
     print()
     print(f"  capabilities : {', '.join(resolved['capabilities']) or '(none)'}")
-    for optional in ("graphify", "openspec", "serena", "codegraph"):
+    for optional in ("openspec",):
         if optional in resolved["capabilities"]:
             state = ok
         else:
             state = "absent (optional -- flow degrades, never breaks)"
         print(f"    {optional:<10} {state}")
     print()
+    branch = resolved["integrationBranch"]
+    print("  integration branch : " + (f"{branch['name']} ({branch['source']})" if branch["name"]
+                                       else f"UNRESOLVED ({branch['source']}; see unknown below)"))
+    if resolved["unknown"]:
+        print("  unknown (what REIN could not determine, and what follows):")
+        for item in resolved["unknown"]:
+            print(f"    - {item['what']}: {item['consequence']}")
+        print()
     print(f"  ledger : {ledger_path} ({len(runs)} run(s) recorded)")
     print(f"  latest workflow run : {latest or '(none found)'}")
     return 0

@@ -75,7 +75,7 @@ class Repo(unittest.TestCase):
         (self.root / "scripts").mkdir(parents=True)
         (self.root / "scripts" / "queue.sh").write_text(HOOK)
         (self.root / "flow.config.json").write_text(json.dumps(
-            {"gate": {"integrationReady": ["sh", "scripts/queue.sh"]}}))
+            {"gate": {"integrationReady": ["sh", "scripts/queue.sh"], "integrationBranch": "develop"}}))
         (self.root / ".gitignore").write_text(".status\n")
         self.git("init", "-q")
         self.commit("base")

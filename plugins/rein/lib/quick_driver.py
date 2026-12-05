@@ -51,7 +51,6 @@ import verify
 from orca_client import OrcaClient, OrcaError
 from version import VERSION as REIN_VERSION
 
-DEFAULT_BASE = "develop"
 DEFAULT_MODELS = quota.DEFAULT_MODELS
 
 
@@ -251,18 +250,6 @@ def _ref_exists(git: Callable[..., tuple], repo_path: str, ref: str) -> bool:
     return git(repo_path, "rev-parse", "--verify", "--quiet", ref)[0] == 0
 
 
-def _fallback_base(git: Callable[..., tuple], repo_path: str) -> str:
-    """The remote's default branch, else `main`; "" when neither can be found."""
-    code, out = git(repo_path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-    head = out.strip()
-    if code == 0 and head:
-        return head[len("origin/"):] if head.startswith("origin/") else head
-    for ref in ("refs/remotes/origin/main", "refs/heads/main"):
-        if _ref_exists(git, repo_path, ref):
-            return "main"
-    return ""
-
-
 def start_quick(
     sentence: str, *, repo: str, base: str = "", here: bool = False,
     dirty_ok: bool = False, agent: str = "", model: str = "", linear: str = "", allow_config=(),
@@ -396,7 +383,13 @@ def start_quick(
         handle = oc.launch_handle_of(launched)
     else:
         explicit = bool(base)
-        base = base or DEFAULT_BASE
+        if not explicit:
+            decided = _ready.resolve_branch(repo_path, git=git, with_ref=False)
+            if not decided["name"]:
+                say("no sé cuál es la rama de integración de %s: %s; dime la base con --base <rama>"
+                    % (repo_name, decided["reason"]))
+                return 2
+            base = decided["name"]
         _code, branches = git(repo_path, "branch", "--list", "quick-*", "*/quick-*")
         name = "quick-" + quick.slugify(sentence, _taken_names(branches))
         # Branch from the remote tip: the local base may be behind origin.
@@ -404,13 +397,9 @@ def start_quick(
         if not explicit and not (
                 _ref_exists(git, repo_path, "refs/remotes/origin/" + base)
                 or _ref_exists(git, repo_path, "refs/heads/" + base)):
-            base = _fallback_base(git, repo_path)
-            if not base:
-                say("este repo no tiene develop ni una rama por defecto que reconozca; "
-                    "dime la base con --base <rama>")
-                return 2
-            say("este repo no tiene develop; parto de %s" % base)
-            fetch_code, reason = fetch(repo_path, base)
+            say("la rama de integración %s no existe en este repo (%s); dime la base con --base <rama>"
+                % (base, decided["source"]))
+            return 2
         remote_code, _ = git(repo_path, "rev-parse", "--verify", "--quiet",
                              "refs/remotes/origin/" + base)
         start_point = "origin/" + base if remote_code == 0 else base
@@ -711,7 +700,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     baseline = ship._episode_stamp(_gate.latest_episode(workspace, change))
     # The auditor is a reviewer: it must not write outside its worktree or edit protected config.
     # Looked at now, compared when it ends (an APPROVED recorded after a breach is never green).
-    guard_before = _audit_snapshot(workspace, record, _detect.resolve(workspace))
+    guard_before = _audit_snapshot(workspace, record, _detect.resolve(workspace, facts=False))
     client.run_create("rein quick %s" % name)
     task_id = oc.task_id_of(client.task_create(
         spec, "rein quick audit %s round %d" % (name, rounds + 1), []))
@@ -932,7 +921,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     # 3. Light gate: lint, typecheck and the tests the change reaches (gate_run's task tier,
     # the same as a ship task), cheap first and stopping at the first that fails. A change
     # that goes to the audit runs the full suite instead of the affected tests.
-    resolved = _detect.resolve(workspace)
+    resolved = _detect.resolve(workspace, facts=False)
     cfg = ship_decide.ShipConfig.from_flow_config(resolved)
     # Who may audit is the launching checkout's policy: an untracked config is not in this worktree.
     saved = record.get("policy_root")

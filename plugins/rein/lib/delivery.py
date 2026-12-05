@@ -11,9 +11,6 @@ project's status reports it. An approval or a queue entry is never shown as inte
 
 from __future__ import annotations
 
-import json
-import os
-
 import integration_ready as _ready
 
 STATES = ("implemented", "reviewed", "queued", "verifying", "integrated", "published")
@@ -54,18 +51,15 @@ def from_status(payload: dict) -> tuple:
 
 
 def configured_branch(path: str) -> str:
-    """`gate.integrationBranch` of the checkout's flow.config.json, else develop."""
-    try:
-        with open(os.path.join(path or "", "flow.config.json"), encoding="utf-8") as fh:
-            return _ready.integration_branch(json.load(fh))
-    except (OSError, ValueError):
-        return _ready.DEFAULT_BRANCH
+    """The checkout's integration branch (`integration_ready.resolve_branch`); "" when it cannot be decided."""
+    return _ready.resolve_branch(path or "", with_ref=False)["name"]
 
 
 def repo_delivery(path: str, head: str, base: str, change: str, floor: str) -> tuple:
     """`(state, detail)` of one repo of a change. `base` is the exact base it was handed off on ("" when
     it was not); `floor` is what the run itself established (implemented, reviewed or queued)."""
-    branch = configured_branch(path)
+    decided = _ready.resolve_branch(path or "", with_ref=False)
+    branch = decided["name"]
     why = ""
     if base:
         payload, status_branch, why = _ready.status(path, base, change)
@@ -76,6 +70,8 @@ def repo_delivery(path: str, head: str, base: str, change: str, floor: str) -> t
                 return (state if rank(state) >= rank(floor) else floor), detail
             why = detail  # the queue does not hold it: never queued on its word, ancestry may still prove it
     found, proof = _ready.contains(path, head, branch)
+    if not branch:
+        proof = "no integration branch: %s" % decided["reason"]
     if found:
         return "integrated", "ancestry: %s" % proof
     detail = "%s%s" % ("status unavailable (%s); " % why if base else "", proof)

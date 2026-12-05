@@ -397,7 +397,7 @@ def _stall_of(workspace: str, record: dict, now: float):
     if (code == 0 and base and head.strip() != base) or (code2 == 0 and qd._is_dirty(porcelain)) \
             or questions(record):
         return None  # at work: no alert. Not written down here -- a watch never rewrites another quick's record
-    minutes = _sd.ShipConfig.from_flow_config(_detect.resolve(workspace)).stall_minutes
+    minutes = _sd.ShipConfig.from_flow_config(_detect.resolve(workspace, facts=False)).stall_minutes
     since = max(float(record.get(k) or 0) for k in ("started_at", "stall_alerted_at", "resent_at"))
     if not minutes or minutes <= 0 or now - since < minutes * 60:
         return None

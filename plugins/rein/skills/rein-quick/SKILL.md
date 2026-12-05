@@ -14,7 +14,7 @@ Starts a small change with `rein quick`; a cheap agent does it and the owner tal
 
 1. Map the owner's words to flags: a repo name → `--repo <name>`; "en main" → `--base main`;
    "aquí mismo" / "en el checkout" → `--here`; "con codex" → `--agent codex`, "con antigravity" → `--agent antigravity`, "con sonnet" / "con claude" → `--agent claude` (`--model` only if they name one); a
-   `PPR-…` id → `--linear <id>`.
+   tracker issue id (e.g. `ABC-123`) → `--linear <id>`.
 2. A sentence naming two repos: stop. Suggest `/rein:rein-plan`, then `/rein-ship`.
 3. Run once: `rein quick "<sentence>" [flags]`.
 4. Report the agent, workspace and tab. When the owner says "listo", that agent runs `rein quick done`.
@@ -26,4 +26,4 @@ Starts a small change with `rein quick`; a cheap agent does it and the owner tal
    `rein quick resend <workspace>`.
 5. Exit 2 (e.g. a dirty checkout with "aquí mismo"): ask the owner before re-running with `--dirty-ok`.
 6. Exit 1 or 126: show the output; never retry.
-7. After a passing `rein quick done`, once it is on develop ("está done"): offer `rein quick close <workspace>`, run it from outside that worktree on their yes ("ciérrala" is one); show blockers and stop. Add `--yes` for a lost-files WARNING only after the owner's yes.
+7. After a passing `rein quick done`, once it is on the integration branch ("está done"): offer `rein quick close <workspace>`, run it from outside that worktree on their yes ("ciérrala" is one); show blockers and stop. Add `--yes` for a lost-files WARNING only after the owner's yes.

@@ -507,6 +507,7 @@ class VerificationAndGateBothFail(ShipCase):
         drv.state = state_of(task("T1", repo="r", verification="`pytest -k own`"))
         drv.state.worktree_paths = {"r": "/wt"}
         drv.gate_runner = lambda path, unit_only, timeout=900.0: (1, gate_out)
+        drv.ctx = {"repos": {"r": {"worktreeBaseRef": "origin/main"}}}  # a base: without one the gate refuses
         drv.cfg = CFG
         drv.say = lambda *a, **k: None
         v = drv.run_gate(sd.RunGate("T1", True))
