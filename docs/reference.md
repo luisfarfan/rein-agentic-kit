@@ -234,11 +234,6 @@ rein status [root] [--change <name>] [--base <ref>] [--json]
                  # tree is named and exits 1), 126 it cannot be determined
 ```
 
-`rein serve-probe` (start a dev server, wait for its URL, tear it down) is
-an available helper for preparing a rendered verification (`--start --pidfile <p>` / `--stop --pidfile <p>`,
-`--command <c> --url <u> [--timeout N] [--cwd <dir>]`); no gate or skill calls it automatically today (the
-gate reads evidence from `--render`), and it is not listed in `rein --help`.
-
 > **The rule that separates them:** if it's a *parse*, a script does it. If it's a *judgement*,
 > an agent does it. Deterministic checks complement the agent's judgement.
 
@@ -1113,7 +1108,7 @@ Plans with no `[full]` line get the output they always got.
 - **A repo with a remote but no `origin/HEAD` has no integration branch.** It resolves `unresolved`: declare
   `gate.integrationBranch` or run `git remote set-head origin -a`.
 - **Help is incomplete.** `rein --help` omits flags the parsers accept (`gate --only/--timeout/--json/--render/
-  --browser-tools/--url/--change`, `verify --plan`) and the `serve-probe` command; the CLI block above has them.
+  --browser-tools/--url/--change`, `verify --plan`); the CLI block above has them.
   `rein <cmd> --help` prints that command's usage and runs nothing.
 - **The hook and auditor checks have edges.** Only `commit-msg` and `pre-commit` are re-run. The
   `pre-commit` re-run has the worker's ignored folders (cloned) but not its whole environment, and each

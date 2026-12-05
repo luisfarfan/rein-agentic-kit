@@ -210,9 +210,8 @@ def zero_test_runner(output, head=()) -> str:
 
 
 # `serve` is a long-running dev server, not a run-to-completion command --
-# running it here would just burn the whole timeout every time. `rein
-# serve-probe` already verifies it (TCP-ready polling), so `verify` reports it
-# as skipped rather than pretending a hang is a timeout.
+# running it here would just burn the whole timeout every time, so `verify`
+# reports it as skipped rather than pretending a hang is a timeout.
 _NOT_RUN_TO_COMPLETION = ("serve",)
 
 STATE_DIR = os.path.expanduser("~/.claude/rein/verify")
@@ -597,7 +596,7 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
             if slot in _NOT_RUN_TO_COMPLETION:
                 results[slot] = CommandResult(
                     slot, cmd, True, OUTCOME_SKIPPED, None, [], 0,
-                    error="a long-running server -- use `rein serve-probe` instead",
+                    error="a long-running server: it does not run to completion, so `rein verify` does not start it",
                 ).to_dict()
                 continue
             actual_cmd = cmd

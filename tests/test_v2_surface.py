@@ -29,7 +29,7 @@ class TestV2Surface(unittest.TestCase):
     def test_cli_commands_are_the_v2_surface(self):
         self.assertEqual(sorted(rein_cli.COMMANDS), sorted([
             "detect", "verify", "gate", "role", "tasks", "plan-check", "context", "close",
-            "next", "review", "serve-probe", "doctor", "ship",
+            "next", "review", "doctor", "ship",
             "answer", "watch", "done", "quick", "migrate-config", "env", "gate-log", "accept-outside",
         "status"]))
 
