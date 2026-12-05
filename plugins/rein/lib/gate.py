@@ -568,6 +568,11 @@ GATE_SLOTS = ("test", "lint", "typecheck", "build", "testIntegration")
 # gate_run names them `alwaysRun#<n>` and `areas:<glob>#<n>`.
 DECLARED_SLOT_PREFIXES = ("alwaysRun#", "areas:")
 
+
+def is_gate_slot(slot: str) -> bool:
+    """Whether a result of a gate report decides the gate: a gate slot, or a check the project declared."""
+    return slot in GATE_SLOTS or str(slot).startswith(DECLARED_SLOT_PREFIXES)
+
 # Outcomes that mean the environment failed, not the code. Kept as names rather
 # than imported from verify so this module stays free of that dependency (it is
 # imported by the CLI alongside verify, never beneath it).
@@ -597,7 +602,7 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
     for slot in sorted(results):
         res = results[slot] or {}
         outcome = res.get("outcome", "")
-        if slot not in GATE_SLOTS and not slot.startswith(DECLARED_SLOT_PREFIXES):
+        if not is_gate_slot(slot):
             ignored.append(f"{slot} [{outcome}]")
             continue
         if outcome in _SETUP_OUTCOMES or not res.get("invocable", True):

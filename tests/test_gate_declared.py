@@ -114,6 +114,29 @@ class Reading(unittest.TestCase):
         self.assertEqual(decide(other=red, test=ok)["decision"], gate.GATE_GREEN)
 
 
+class ShipReadsDeclaredSlots(unittest.TestCase):
+    """The driver tells the worker which declared check is red, in the words of the check."""
+
+    OUT = json.dumps({"decision": {"decision": "red", "reason": "failed: alwaysRun#1 [failed] exit=3",
+                                   "failed": ["alwaysRun#1 [failed] exit=3"]},
+                      "report": {"results": {
+                          "test": {"slot": "test", "outcome": "ok", "exitCode": 0},
+                          "alwaysRun#1": {"slot": "alwaysRun#1", "outcome": "failed", "exitCode": 3,
+                                          "command": "make inv", "errorLines": ["FAILED test_invariant"],
+                                          "outputHead": []}}}})
+
+    def test_failure_detail_names_the_declared_check(self):
+        import ship
+        detail = ship.failure_detail(self.OUT)
+        self.assertIn("alwaysRun#1 [failed] exit=3 $ make inv", detail)
+        self.assertIn("FAILED test_invariant", detail)
+
+    def test_the_red_check_is_read_not_unreadable(self):
+        import ship
+        self.assertNotIn("unreadable", ship.red_checks(self.OUT))
+        self.assertEqual(len(ship.red_checks(self.OUT)), 1)
+
+
 class Project(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

@@ -622,7 +622,7 @@ def _fit_blocks(blocks: list, cap: int) -> str:
 
 def _red_results(results: dict) -> list:
     """`(slot, result)` of every gate slot that explains a verdict that is not green."""
-    return [(slot, res) for slot, res in sorted(results.items()) if slot in _gate.GATE_SLOTS
+    return [(slot, res) for slot, res in sorted(results.items()) if _gate.is_gate_slot(slot)
             and res.get("outcome") not in ("ok", "skipped")
             and not (res.get("outcome") == "proves_nothing"
                      and not (res.get("errorLines") or res.get("outputHead")))]
@@ -638,7 +638,7 @@ def _judged_slots(out: str) -> tuple:
         data = json.loads(out or "")
         results, decision = data["report"]["results"], data.get("decision") or {}
         named = {str(f).split(" ", 1)[0] for f in decision.get("failed") or ()}
-        slots = {s: r for s, r in results.items() if s in _gate.GATE_SLOTS}
+        slots = {s: r for s, r in results.items() if _gate.is_gate_slot(s)}
         good = {s: r for s, r in slots.items() if isinstance(r, dict) and isinstance(r.get("outcome"), str)}
         not_ok = {s for s, r in good.items() if r["outcome"] not in (_verify.OUTCOME_OK, _verify.OUTCOME_SKIPPED)}
         whole = len(good) == len(slots) and named <= not_ok and bool(
