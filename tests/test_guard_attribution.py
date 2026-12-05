@@ -164,7 +164,7 @@ class Ship(ShipCase):
             return out
         fake._answer = answer
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 switch_head(qa)  # another orchestrator, meanwhile
             return 0, "ok"

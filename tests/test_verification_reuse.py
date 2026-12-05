@@ -113,18 +113,18 @@ class DriverRunsOnce(unittest.TestCase):
         return drv
 
     def test_the_verification_reuses_the_identical_gate_step(self):
-        verdict = self.driver(lambda path, unit_only, timeout=900.0, **kw: (0, report())).run_gate(sd.RunGate("T1", True))
+        verdict = self.driver(lambda path, timeout=900.0, **kw: (0, report())).run_gate(sd.RunGate("T1"))
         self.assertEqual(verdict.exit_code, 0)
         self.assertEqual(self.ran, [], "the same command on the same tree ran once, in the gate")
         [entry] = ship._gate_log.read(self.log)
         self.assertIn("reused gate step test", entry["verificationReuse"])
 
     def test_a_tree_changed_by_the_gate_runs_the_verification(self):
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             with open(os.path.join(path, "generated.py"), "w", encoding="utf-8") as fh:
                 fh.write("y = 2\n")
             return 0, report()
-        verdict = self.driver(runner).run_gate(sd.RunGate("T1", True))
+        verdict = self.driver(runner).run_gate(sd.RunGate("T1"))
         self.assertEqual(verdict.exit_code, 0)
         self.assertEqual(self.ran, ["pnpm test"])
         [entry] = ship._gate_log.read(self.log)
@@ -132,7 +132,7 @@ class DriverRunsOnce(unittest.TestCase):
 
     def test_a_different_env_runs_the_verification(self):
         out = report(env={"APP_DB": "someone_else"})
-        self.driver(lambda path, unit_only, timeout=900.0, **kw: (0, out)).run_gate(sd.RunGate("T1", True))
+        self.driver(lambda path, timeout=900.0, **kw: (0, out)).run_gate(sd.RunGate("T1"))
         self.assertEqual(self.ran, ["pnpm test"])
         [entry] = ship._gate_log.read(self.log)
         self.assertIn("different gate environment", entry["verificationReuse"])

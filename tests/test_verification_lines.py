@@ -210,13 +210,13 @@ class TaskGate(Base):
         state_task = ss._task_state(task, "api")
         self.gate_options = []
 
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             self.gate_options.append(kw)
             return 0, gate_report()
         drv = self.driver(runner, state_task.verification)
         drv.state.tasks["T1"].verifications = state_task.verifications
         drv.state.tasks["T1"].id = "T1"
-        return drv.run_gate(sd.RunGate("T1", True))
+        return drv.run_gate(sd.RunGate("T1"))
 
     def test_every_line_runs_in_order_and_all_must_pass(self):
         verdict = self.run_task("  - Verification: `make a`\n  - Verification: `make b`\n")
@@ -278,8 +278,8 @@ class TaskGate(Base):
 
     def test_the_old_shape_of_the_task_state_runs_the_same_way(self):
         # A task saved before the field existed has `verifications == []`: the old path, whatever the plan says now.
-        drv = self.driver(lambda path, unit_only, timeout=900.0, **kw: (0, gate_report()), "`make a`")
-        verdict = drv.run_gate(sd.RunGate("T1", True))
+        drv = self.driver(lambda path, timeout=900.0, **kw: (0, gate_report()), "`make a`")
+        verdict = drv.run_gate(sd.RunGate("T1"))
         self.assertEqual((verdict.exit_code, self.ran), (0, ["make a"]))
 
     def test_without_gate_task_test_the_gate_gets_no_new_option(self):
@@ -333,7 +333,7 @@ for verification, task_type in (("`make a`", "implementation"), ("`make red`", "
     if os.path.exists(log):
         os.remove(log)
     options = []
-    def runner(path, unit_only, timeout=900.0, **kw):
+    def runner(path, timeout=900.0, **kw):
         options.append(sorted(kw))
         return 0, report
     drv = ship._Driver.__new__(ship._Driver)
@@ -350,7 +350,7 @@ for verification, task_type in (("`make a`", "implementation"), ("`make red`", "
     drv.worktree_env = lambda repo, path: dict(ENV)
     drv.save = lambda: None
     drv.base_ref = lambda repo: "main"
-    v = drv.run_gate(sd.RunGate("T1", task_type != "verification"))
+    v = drv.run_gate(sd.RunGate("T1"))
     entries = ship._gate_log.read(log)
     for e in entries:
         for k in ("at", "reinVersion", "treeState", "head", "worktree", "base", "baseReason"):

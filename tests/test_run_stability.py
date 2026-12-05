@@ -258,7 +258,7 @@ class SetupTroubleInALongOutput(unittest.TestCase):
 class RerunOnlyTheCheck(unittest.TestCase):
     def test_infrastructure_reruns_the_check_once_then_asks(self):
         new, actions = sd.decide(gating(attempts=1), verdict(REFUSED, "infra"), sd.ShipConfig())
-        self.assertEqual(actions[-1], sd.RunGate("1", True))
+        self.assertEqual(actions[-1], sd.RunGate("1"))
         task = new.tasks["1"]
         self.assertEqual((task.status, task.attempts, task.dispatch_id, task.code_reds), ("gating", 1, "d1", 0))
         again, [gate] = sd.decide(new, verdict(REFUSED, "infra"), sd.ShipConfig())
@@ -584,7 +584,7 @@ class Records(ShipCase):
     def test_an_infrastructure_failure_costs_no_worker(self):
         answers = [(1, gate_report(1, REFUSED, "build"))]
 
-        def gates(path, unit_only, timeout=None, tier="", **kw):
+        def gates(path, timeout=None, tier="", **kw):
             return answers.pop(0) if answers and tier != "full" else (0, gate_report(0, "ok"))
         fake = self.run_it(gates)
         self.assertEqual(self.code, 0, self.out)

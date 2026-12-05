@@ -44,7 +44,7 @@ ONE_TASK = """# Change: demo
 def queued_then_green(times=1):
     calls = []
 
-    def run(path, unit_only, timeout=None, tier="", **_kw):
+    def run(path, timeout=None, tier="", **_kw):
         calls.append((path, tier))
         if tier != "full" and len([c for c in calls if c[1] != "full"]) <= times:
             return 126, QUEUED

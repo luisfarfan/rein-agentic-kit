@@ -57,7 +57,7 @@ class CheckEvidence(ShipCase):
         with mock.patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "1"}), \
                 mock.patch.object(ship, "run_task_verification", REAL_VERIFICATION), \
                 mock.patch.object(ship._guard, "run_guard", side_effect=lambda fn, *a, **kw: ([], "")):
-            verdict = drv.task_gate_job(sd.RunGate("T001", True))()
+            verdict = drv.task_gate_job(sd.RunGate("T001"))()
         new, actions = sd.decide(drv.state, verdict, drv.cfg)
         if new.tasks["T001"].status == "gating":  # infrastructure alone: the check runs again, once
             self.assertEqual([type(a).__name__ for a in actions], ["Say", "RunGate"])

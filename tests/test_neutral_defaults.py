@@ -181,7 +181,7 @@ class TestShip(AmbiguousRepo):
         drv.gate_runner = lambda *a, **k: self.fail("a gate must not run without a base")
         drv.worktree_env = lambda repo, path: {}
         drv.root_protected = lambda: []
-        verdict = drv.task_gate_job(sd.RunGate(task.id, False))()
+        verdict = drv.task_gate_job(sd.RunGate(task.id))()
         self.assertEqual(verdict.exit_code, 126)
         self.assertIn("no integration base for api", verdict.reason)
         self.assertIn(REASON, verdict.reason)

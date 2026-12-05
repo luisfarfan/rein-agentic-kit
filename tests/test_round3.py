@@ -129,7 +129,7 @@ class Ship(ShipCase):
     def gates(self):
         done = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task" and not done:
                 done.append(1)
                 sweep(self.qa)

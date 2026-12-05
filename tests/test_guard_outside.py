@@ -183,7 +183,7 @@ class Ship(ShipCase):
         fake._answer = answer
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) == 1:  # the first worker ran the sibling's update script
@@ -217,7 +217,7 @@ class Ship(ShipCase):
         fake = FakeOrca(self.root, repos=("proxima-api",))
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) <= 2:  # the retry puts the plan back as it was at the first launch
@@ -426,7 +426,7 @@ class ShipPlanRootOutsideIgnore(ShipCase):
         fake._answer = answer
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) == 1:  # the repo's hooks, not the worker; a retry would not write again

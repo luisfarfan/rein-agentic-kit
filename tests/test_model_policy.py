@@ -217,7 +217,7 @@ class BlockedChecks(unittest.TestCase):
         state = state_of(status="gated", dispatch_id="d1")
         state.gates["g"] = {"task_id": "1", "kind": "setup", "message_id": ""}
         new, actions = sd.decide(state, sd.GateResolved("g", "retry"), CFG)
-        self.assertEqual((actions, new.tasks["1"].status), ([sd.RunGate("1", True)], "gating"))
+        self.assertEqual((actions, new.tasks["1"].status), ([sd.RunGate("1")], "gating"))
 
     def test_a_rerun_waits_for_the_cancelled_check_to_exit(self):
         pool, release, started = ship.GatePool(), threading.Event(), threading.Event()
@@ -248,7 +248,7 @@ class BlockedChecks(unittest.TestCase):
 
     def test_retry_runs_only_the_check_of_the_same_attempt(self):
         new, actions = self.answer("retry")
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         task = new.tasks["1"]
         self.assertEqual((task.status, task.dispatch_id, task.attempts, task.check_blocked),
                          ("gating", "d1", 1, ""))

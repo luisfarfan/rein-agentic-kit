@@ -207,8 +207,8 @@ class ShipDriverTests(unittest.TestCase):
                 mock.patch.object(drv, "task_base", return_value="origin/develop", create=True), \
                 mock.patch.object(drv, "worktree_env", return_value={}, create=True):
             clock.time.return_value = NOW
-            drv.execute(sd.RunGate("T1", True))
-            drv.execute(sd.RunGate("T1", True))
+            drv.execute(sd.RunGate("T1"))
+            drv.execute(sd.RunGate("T1"))
             drv.execute(sd.RunRepoGate("api"))
             drv.execute(sd.RunRepoGate("admin"))
             drv.execute(sd.RunRepoGate("admin"))

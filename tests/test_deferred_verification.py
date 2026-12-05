@@ -90,11 +90,11 @@ class TaskGate(Base):
     def run_task(self, verification, task_type="implementation"):
         self.gate_options = []
 
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             self.gate_options.append(kw)
             return 0, gate_report()
         drv = self.driver(runner, verification, task_type)
-        return drv.run_gate(sd.RunGate("T1", task_type != "verification"))
+        return drv.run_gate(sd.RunGate("T1"))
 
     def test_a_candidate_level_verification_is_not_run_at_the_task_gate(self):
         verdict = self.run_task("`mise run verify`")
@@ -178,7 +178,7 @@ class RepoGate(Base):
         self.gate_calls = []
 
     def run_repo(self, deferred, out=None, code=0, recheck=(), runner=None):
-        def default(path, unit_only, timeout=900.0, **kw):
+        def default(path, timeout=900.0, **kw):
             self.gate_calls.append(kw)
             return code, out if out is not None else gate_report("something else")
         drv = self.driver(runner or default)
@@ -206,7 +206,7 @@ class RepoGate(Base):
         self.assertEqual(self.ran, ["mise run test"])
 
     def test_a_tree_changed_by_the_gate_runs_the_command(self):
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             with open(os.path.join(path, "generated.py"), "w", encoding="utf-8") as fh:
                 fh.write("y = 2\n")
             return 0, gate_report("mise run test")

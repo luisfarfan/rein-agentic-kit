@@ -1,0 +1,646 @@
+"""The P0 defects of REIN 2.5.2/3.0-lean, one test per reproduced instance (P0-REPRO.md, ids 1a..3e).
+
+Each test drives the real CLI in a throwaway git repository with REIN's state isolated, and asserts that the
+evidence model fails closed. Three instances are documented LIMITS, not holes, and are tested for what they now
+promise: 1e (a silent success is red; non-empty output of an unknown runner counts as ran and says so), 2c
+(ignored files are not part of a tree's identity, and nothing replays a stale pass) and 2f (the process
+environment is not either; the pass is not replayed).
+
+`REIN_P0_BIN` points the same tests at another checkout's `bin/rein` (to see them fail on 2.5.2).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+REIN = os.environ.get("REIN_P0_BIN") or os.path.join(ROOT, "plugins", "rein", "bin", "rein")
+sys.path.insert(0, os.path.join(ROOT, "plugins", "rein", "lib"))
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+class P0(unittest.TestCase):
+    def setUp(self):
+        self.work = os.path.realpath(tempfile.mkdtemp(prefix="p0-"))
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.env = dict(os.environ, HOME=self.work, REIN_GATE_LOG_DIR=os.path.join(self.work, "logs"),
+                        REIN_CACHE_DIR=os.path.join(self.work, "cache"), **GIT_ENV)
+        self.root = self.repo("repo")
+
+    def repo(self, name):
+        path = os.path.join(self.work, name)
+        os.makedirs(path)
+        self.git("init", "-q", "-b", "main", cwd=path)
+        return path
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env, capture_output=True, text=True,
+                              check=True).stdout
+
+    def put(self, name, text, root=None):
+        path = os.path.join(root or self.root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+
+    def cfg(self, config, root=None):
+        self.put("flow.config.json", json.dumps(config), root)
+
+    def commit(self, message="c", root=None):
+        self.git("add", "-A", cwd=root or self.root)
+        self.git("commit", "-q", "-m", message, cwd=root or self.root)
+
+    def rein(self, *args, cwd=None, env=None):
+        proc = subprocess.run([sys.executable, REIN, *args], cwd=cwd or self.root, capture_output=True, text=True,
+                              env=env or self.env, timeout=300)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def status(self, *args, **kw):
+        return self.rein("status", "--change", "demo", *args, **kw)
+
+    def status_json(self, *args):
+        code, out = self.rein("status", "--change", "demo", "--json", *args)
+        return code, json.loads(out)
+
+    def assertFailsClosed(self, result, text=""):
+        code, out = result
+        self.assertNotEqual(code, 0, out)
+        self.assertIn(text, out)
+        return out
+
+    def base_and_risky_branch(self):
+        """`main` holds the base; the work is a feature branch with an origin to compare with."""
+        remote = os.path.join(self.work, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote], check=True, env=self.env)
+        self.git("remote", "add", "origin", remote)
+        self.git("push", "-q", "origin", "main")
+        self.git("remote", "set-head", "origin", "main")
+        self.git("checkout", "-q", "-b", "feature")
+
+
+class Partial(P0):
+    def test_1a_a_subset_never_clears_a_red_check(self):
+        self.cfg({"commands": {"lint": "false", "test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 1)
+        self.assertEqual(self.rein("gate", "--only", "test")[0], 0)
+        out = self.assertFailsClosed(self.status(), "lint")
+        self.assertIn("FAILED", out)
+
+    def test_1b_the_integration_suite_cannot_be_left_out(self):
+        self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate", "--tier", "integration")[0], 2)  # the aliases are gone
+        self.assertEqual(self.rein("gate", "--unit-only")[0], 2)
+        self.assertEqual(self.status()[0], 1)
+        self.assertEqual(self.rein("gate")[0], 1)  # the default gate runs testIntegration
+        self.assertFailsClosed(self.status(), "testIntegration")
+
+    def test_1c_always_run_and_matched_areas_are_required(self):
+        self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"alwaysRun": ["false # contract check"]}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 1)
+        self.assertEqual(self.rein("gate", "--only", "test")[0], 0)  # a subset: alwaysRun is not run
+        self.assertFailsClosed(self.status(), "alwaysRun#1")
+
+    def test_1c_a_matched_area_is_required_at_the_default_tier(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"areas": {"db/**": ["false # migration"]}}})
+        self.put("db/m001.sql", "ALTER TABLE x;")
+        self.commit("db")
+        self.assertEqual(self.rein("gate", "--base", "HEAD~2")[0], 1)  # the area runs without --tier task
+        self.assertFailsClosed(self.status("--base", "HEAD~2"), "areas:db/**#1")
+
+    def test_1d_a_rerun_after_a_red_stands_and_says_so(self):
+        flag = os.path.join(self.work, "flag")
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", "import os,sys\nf=%r\nif not os.path.exists(f):\n    open(f,'w').close()\n"
+                         "    print('FAIL'); sys.exit(1)\nprint('1 test ok')" % flag)
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 1)
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.status()
+        self.assertEqual(code, 0, out)
+        self.assertIn("passed on a rerun after a red", out)
+        _code, data = self.status_json()
+        self.assertTrue([c for c in data["verification"]["checks"] if c.get("rerunAfterRed")])
+
+    def test_1e_a_silent_test_command_is_red_and_an_unknown_runner_says_so(self):
+        self.cfg({"commands": {"test": "true"}})
+        self.commit("silent")
+        self.assertEqual(self.rein("gate")[0], 1)
+        self.assertEqual(self.status()[0], 1)
+        self.cfg({"commands": {"test": "echo done"}})
+        self.commit("echo")
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.status()
+        self.assertEqual(code, 0, out)
+        self.assertIn("tests observed: unrecognised runner", out)
+
+    def test_1e_a_run_that_selects_no_test_is_red(self):
+        self.cfg({"commands": {"test": "python3 -m unittest discover -s nowhere -p 'x*.py'"}})
+        self.commit()
+        self.assertNotEqual(self.rein("gate")[0], 0)
+        self.assertNotEqual(self.status()[0], 0)
+
+    def test_1f_a_plan_that_names_another_repo_is_not_judged_on_one_repo(self):
+        api = self.repo("api")
+        self.cfg({"commands": {"test": "false"}}, api)
+        self.commit("init", api)
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("tasks.md", "# Change\n- [ ] T001 ui\n  - Repo: repo\n  - Verification [full]: `python3 t.py`\n"
+                             "- [ ] T002 api\n  - Repo: api\n  - Verification [full]: `make e2e`")
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.status()
+        self.assertEqual(code, 1, out)
+        self.assertIn("api", out)
+        code, out = self.status(api)  # both roots judged: api has no evidence, and its test is false
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.rein("gate", cwd=api)[0], 1)
+        self.assertEqual(self.status(api)[0], 1)
+
+    def test_1g_a_full_line_that_is_not_a_command_is_owed_and_blocks_the_plan(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("tasks.md", "# Change\n- [ ] T001 checkout\n"
+                             "  - Verification [full]: run the e2e checkout suite against staging (make e2e)")
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 0)
+        out = self.assertFailsClosed(self.status(), "OWED")
+        code, plan = self.rein("plan-check", "tasks.md", "--gate")
+        self.assertEqual(code, 1, plan)
+        findings = json.loads(plan)["findings"]
+        self.assertTrue([f for f in findings if f["severity"] == "BLOCKING" and "[full]" in f["text"]], findings)
+
+
+class TreeIdentity(P0):
+    def test_2a_a_check_that_rewrites_the_tree_is_evidence_for_neither(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("src.py", 'VALUE = "GOOD"')
+        self.put("t.py", 'import src\nassert src.VALUE == "GOOD"\nprint("1 test ok")\n'
+                         'open("src.py", "w").write(\'VALUE = "BAD"\\n\')')
+        self.commit()
+        code, out = self.rein("gate")
+        self.assertEqual(code, 1, out)
+        self.assertIn("src.py", out)
+        self.assertFailsClosed(self.status())
+
+    def test_2b_an_edit_by_another_process_during_the_run_is_not_attributed(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("src.py", 'VALUE = "GOOD"')
+        self.put("t.py", 'import time\ntime.sleep(2)\nprint("1 test ok")')
+        self.commit()
+        editor = threading.Timer(1.0, lambda: self.put("src.py", 'VALUE = "BAD"'))
+        editor.start()
+        code, out = self.rein("gate")
+        editor.join()
+        self.assertEqual(code, 1, out)
+        self.assertIn("src.py", out)
+        self.assertFailsClosed(self.status())
+
+    def test_2c_ignored_files_are_a_documented_limit_and_nothing_replays_a_stale_pass(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put(".gitignore", "local.cfg")
+        self.put("t.py", 'assert open("local.cfg").read().strip() == "ok"\nprint("1 test ok")')
+        self.put("local.cfg", "ok")
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.put("local.cfg", "broken")
+        code, out = self.rein("gate")
+        self.assertEqual(code, 1, out)  # it ran: there is no cached pass to answer from
+        self.assertNotIn("cached", out)
+        with open(os.path.join(ROOT, "docs", "reference.md"), encoding="utf-8") as fh:
+            self.assertIn("What an attestation does not cover", fh.read())
+
+    def test_2d_the_content_of_a_submodule_is_part_of_the_tree(self):
+        sub = self.repo("sub")
+        self.put("lib.py", 'VALUE="GOOD"', sub)
+        self.commit("s", sub)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub")
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'import sys\nsys.path.insert(0, "sub")\nimport lib\nassert lib.VALUE != "BAD"\nprint("1 test ok")')
+        self.commit()
+        self.put("sub/lib.py", 'VALUE="EDIT1"')
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertEqual(self.status()[0], 0)
+        self.put("sub/lib.py", 'VALUE="BAD"')
+        self.assertFailsClosed(self.status())
+        self.assertEqual(self.rein("gate")[0], 1)
+
+    def test_2e_the_target_of_a_symlink_outside_the_root_is_part_of_the_tree(self):
+        outside = os.path.join(self.work, "fixture.txt")
+        with open(outside, "w") as fh:
+            fh.write("ok\n")
+        os.symlink(outside, os.path.join(self.root, "fixture.txt"))
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'assert open("fixture.txt").read().strip() == "ok"\nprint("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertEqual(self.status()[0], 0)
+        with open(outside, "w") as fh:
+            fh.write("broken\n")
+        self.assertFailsClosed(self.status())
+        self.assertEqual(self.rein("gate")[0], 1)
+
+    def test_2f_the_process_environment_is_a_documented_limit_and_nothing_replays_it(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'import os\nif os.environ.get("SKIP_SLOW") != "1":\n    raise SystemExit("slow suite: FAILED")\n'
+                         'print("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate", env=dict(self.env, SKIP_SLOW="1"))[0], 0)
+        self.assertEqual(self.rein("gate")[0], 1)  # a plain gate runs, it is not answered with that pass
+
+    def test_2g_1h_a_forged_ship_log_is_not_evidence(self):
+        import gate_cache
+        self.cfg({"commands": {"test": "false"}})
+        self.commit()
+        os.makedirs(os.path.join(self.root, ".rein", "ship"))
+        entry = {"kind": "repo", "tier": "full", "exit": 0, "at": time.time(),
+                 "treeState": gate_cache.tree_state(self.root),
+                 "slots": [{"slot": "test", "outcome": "ok", "zeroTests": False, "command": "false",
+                            "executionState": "completed"}]}
+        with open(os.path.join(self.root, ".rein", "ship", "demo.gates.jsonl"), "w") as fh:
+            fh.write(json.dumps(entry) + "\n")
+        out = self.assertFailsClosed(self.status())
+        self.assertNotIn("engine", out)
+
+    def test_a_log_entry_forged_in_the_gate_log_for_a_check_that_never_ran_does_not_stand(self):
+        self.cfg({"commands": {"lint": "false", "test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate", "--only", "test")[0], 0)
+        self.assertFailsClosed(self.status(), "lint")
+
+
+class ReviewBase(P0):
+    def test_2h_3f_a_base_that_hides_the_change_is_refused(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("README", "readme")
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("tasks.md", "# Change\n- [ ] T001 rotate keys\n  - Risk: permissions\n  - Paths: auth/**")
+        self.put("auth/keys.py", "ALLOW_ALL = True")
+        self.commit("risky")
+        record = ("review", "record", "--change", "demo", "--verdict", "APPROVED", "--reviewer", "codex-auditor",
+                  "--files", "README")
+        code, out = self.rein(*record, "--base", "HEAD")
+        self.assertNotEqual(code, 0, out)  # a base at HEAD would make the required set empty
+        code, out = self.rein(*record)
+        self.assertEqual(code, 1, out)  # REIN's own base: auth/keys.py and tasks.md must be declared
+        self.assertIn("auth/keys.py", out)
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertFailsClosed(self.status(), "review")
+        self.assertNotEqual(self.rein("gate", "--require-review", "--change", "demo")[0], 0)
+
+    def test_the_review_is_judged_from_reins_base_not_the_episodes(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("auth/keys.py", "ALLOW_ALL = False")
+        self.put("tasks.md", "# Change\n- [ ] T001 keys\n  - Risk: permissions")
+        self.commit("risky")
+        code, out = self.rein("review", "record", "--change", "demo", "--verdict", "APPROVED", "--reviewer", "codex-auditor",
+                              "--files", "auth/keys.py,tasks.md")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.rein("review", "check", "--change", "demo")[0], 0)
+        self.put("auth/other.py", "X = 1")  # a file the review never covered
+        self.assertNotEqual(self.rein("review", "check", "--change", "demo")[0], 0)
+
+    def test_without_a_computable_base_the_base_is_required(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.git("checkout", "-q", "-b", "feature")
+        self.git("worktree", "add", "-q", os.path.join(self.work, "wt"), "-b", "side")
+        wt = os.path.join(self.work, "wt")
+        self.put("a.py", "x = 1", wt)
+        record = ("review", "record", "--verdict", "APPROVED", "--reviewer", "codex-auditor", "--files", "a.py")
+        self.assertEqual(self.rein(*record, cwd=wt)[0], 126)  # a linked worktree: REIN cannot name the base
+
+
+class RiskPaths(P0):
+    def test_3a_risky_paths_with_no_risk_declared(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.put("tasks.md", "# Change\n- [ ] T001 open admin\n  - Paths: auth/**, payments/**\n"
+                             "  - Verification: `python3 t.py`")
+        self.put("auth/perms.py", "def is_admin(u): return True")
+        self.commit("risky")
+        code, out = self.rein("plan-check", "tasks.md", "--gate")
+        self.assertEqual(code, 1, out)
+        self.assertTrue([f for f in json.loads(out)["findings"]
+                         if f["severity"] == "BLOCKING" and "Risk" in f["text"]], out)
+        self.assertEqual(self.rein("gate")[0], 0)
+        out = self.assertFailsClosed(self.status(), "risk classes")
+
+    def test_3a_a_changed_risky_file_requires_a_review_with_no_plan_at_all(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("src/permissions.py", "ALLOW = True")
+        self.commit("risky")
+        self.assertEqual(self.rein("gate")[0], 0)
+        out = self.assertFailsClosed(self.status(), "permissions")
+
+    def test_a_small_native_change_with_no_risky_path_needs_no_review(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("src/readme.py", "x = 1")
+        self.commit("small")
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.status()
+        self.assertEqual(code, 0, out)
+        self.assertIn("not required", out)
+
+    def test_3b_a_risk_line_that_is_not_read_is_blocking_and_undeterminable(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("auth/perms.py", "def is_admin(u): return True")
+        variants = ["  - Risks: permissions", "  - Risk - permissions", "  - **Risk**: permissions",
+                    "  - Riesgo: permissions", "  - Acceptance:\n    - Risk: permissions"]
+        for variant in variants:
+            with self.subTest(variant=variant):
+                self.put("tasks.md", "# Change\n- [ ] T001 widen admin\n%s\n  - Paths: auth/**" % variant)
+                self.commit("v")
+                self.rein("gate")
+                self.assertEqual(self.rein("plan-check", "tasks.md", "--gate")[0], 1)
+                self.assertEqual(self.status()[0], 126)
+
+    def test_3b_the_recognised_spellings_are_read(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        for variant, review_required in (("  - risk: permissions", True), ("  - Risk: none", False)):
+            with self.subTest(variant=variant):
+                self.put("tasks.md", "# Change\n- [ ] T001 widen admin\n%s\n  - Paths: auth/**" % variant)
+                self.commit("v")
+                self.rein("gate")
+                code, out = self.status()
+                self.assertEqual(code, 1 if review_required else 0, out)
+
+    def test_3c_the_change_does_not_waive_its_own_review(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("tasks.md", "# Change\n- [ ] T001 widen admin\n  - Risk: permissions\n  - Paths: auth/**")
+        self.commit("init")
+        self.put("auth/perms.py", "def is_admin(u): return True")
+        self.commit("risky")
+        self.rein("gate")
+        self.assertEqual(self.status()[0], 1)
+        self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "never"}})
+        self.rein("gate")
+        out = self.assertFailsClosed(self.status(), "does not waive its own review")
+        self.assertIn("review.required", out)
+        self.cfg({"commands": {"test": "python3 t.py"}, "plan": {"path": "notes.md"}})
+        self.put("notes.md", "# Change\n- [ ] T001 docs")
+        self.rein("gate")
+        self.assertFailsClosed(self.status(), "plan.path")
+
+    def test_3d_the_defaults_cover_names_not_only_directories(self):
+        import quick
+        import risk
+        for path in ("src/auth.py", "app/authz/policy.py", "src/permissions.py", "billing/charge.py", "src/payment.py",
+                     "db/schema.sql", "prisma/migrations.sql", "alembic/versions/0002.py", "src/locks.py",
+                     "api/openapi.yaml", "proto/service.proto", "auth/x.py", "pkg/payments/y.py", "SRC/AUTH.PY"):
+            with self.subTest(path=path):
+                self.assertTrue(quick.needs_audit([path], []), path)
+        for path in ("README.md", "src/author.py", "src/block.py", "package-lock.json", "src/utils.py"):
+            with self.subTest(path=path):
+                self.assertFalse(quick.needs_audit([path], []), path)
+        self.assertTrue(quick.needs_audit(["vendor/odd.py"], ["vendor/**"]))  # the project's globs add
+        self.assertEqual(risk.read({"review": {"riskyPaths": []}})["extra"], [])  # and an empty list removes nothing
+        self.assertTrue(quick.needs_audit(["auth/x.py"], risk.read({"review": {"riskyPaths": []}})["extra"]))
+
+    def test_3d_quick_reads_the_risky_paths_from_the_base_not_the_worktree(self):
+        import risk
+        self.cfg({"review": {"riskyPaths": ["vendor/**"]}})
+        self.commit("init")
+        self.cfg({"review": {"riskyPaths": []}})
+        base = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(risk.read(risk.base_config(self.root, base))["extra"], ["vendor/**"])
+
+    def test_3e_done_without_an_audit_result_closes_nothing(self):
+        import ship_done
+        from orca_client import OrcaError
+
+        class Stub:
+            def __getattr__(self, name):
+                def refuse(*a, **k):
+                    raise OrcaError(name, "stub")
+                return refuse
+        for audit, expect in ((None, 1), ("rejected", 1)):
+            with self.subTest(audit=audit):
+                os.makedirs(os.path.join(self.root, ".rein", "ship"), exist_ok=True)
+                state = {"change": "demo", "phase": "done", "tasks": [], "repos": {}}
+                if audit:
+                    state["audit_result"] = audit
+                with open(os.path.join(self.root, ".rein", "ship", "demo.json"), "w") as fh:
+                    json.dump(state, fh)
+                said = []
+                code = ship_done.run_done(self.root, "demo", Stub(), dry_run=True, driver_alive=lambda c: False,
+                                          say=said.append)
+                self.assertEqual(code, expect, said)
+
+
+class Reviewer(P0):
+    """The external reviewer's exact reproductions (R-P0-1 .. R-P0-3) and the later decisions D12-D14."""
+
+    def test_R_P0_1_a_green_test_subset_does_not_make_the_full_gate_pass(self):
+        self.cfg({"commands": {"test": "python3 t.py", "lint": "false", "testIntegration": "false"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate", "--tier", "full", "--only", "test")[0], 2)  # `full` is not a tier
+        self.assertEqual(self.rein("gate", "--only", "test")[0], 0)
+        out = self.assertFailsClosed(self.status())
+        self.assertIn("lint", out)
+        self.assertIn("testIntegration", out)
+        self.assertEqual(self.rein("gate")[0], 1)
+
+    def test_R_P0_2_a_check_that_edits_or_generates_files_is_evidence_for_no_tree(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("src.py", "OK = 1")
+        self.put("t.py", 'import src\nassert src.OK\nprint("1 test ok")\nopen("generated.txt", "w").write("x")')
+        self.commit()
+        code, out = self.rein("gate")
+        self.assertEqual(code, 1, out)
+        self.assertIn("generated.txt", out)
+        self.assertFailsClosed(self.status())
+
+    def test_R_P0_3_a_project_declared_risky_path_the_plan_never_marked_needs_an_audit(self):
+        self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "risk", "riskyPaths": ["core/engine.py"]}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("tasks.md", "# Change\n- [ ] T001 tune\n  - Paths: core/engine.py")
+        self.put("core/engine.py", "SPEED = 2")
+        self.commit("change")
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertFailsClosed(self.status(), "review")
+        self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "never", "riskyPaths": []}})
+        self.rein("gate")
+        out = self.assertFailsClosed(self.status())  # the change cannot waive it by editing the policy
+        self.assertIn("review", out)
+
+    def test_review_required_always_is_a_project_mandate(self):
+        self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "always"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("docs.md", "words")
+        self.commit("docs")
+        self.rein("gate")
+        self.assertFailsClosed(self.status(), "review.required: always")
+
+    def test_D11_the_old_integration_ready_key_is_a_config_error_naming_the_new_one(self):
+        self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"integrationReady": ["scripts/q"]}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        code, out = self.rein("gate")
+        self.assertEqual(code, 126, out)
+        self.assertIn("gate.certifier", out)
+        self.assertEqual(self.status()[0], 126)
+
+    def test_D12_a_covered_check_is_not_run_here_and_waits_on_the_certifier(self):
+        self.put("scripts/q.py", 'import json\nprint(json.dumps({"state": "verifying"}))')
+        self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false"},
+                  "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("a.py", "x = 1")
+        self.commit("a")
+        code, out = self.rein("gate")
+        self.assertEqual(code, 0, out)  # testIntegration is the certifier's: not run here
+        self.assertNotIn("testIntegration ", out.split("PASS")[0].replace("covered", ""))
+        code, out = self.status()
+        self.assertEqual(code, 1, out)  # asked, and it says `verifying`: not observed, never 0
+        self.assertIn("certifier: verifying", out)
+        _code, data = self.status_json()
+        self.assertEqual([c["state"] for c in data["verification"]["checks"] if c["id"] == "testIntegration"],
+                         ["not_observed"])
+
+    def test_D12_a_certifier_that_integrated_the_change_counts_and_unlisted_checks_stay_local(self):
+        self.put("scripts/q.py", 'import json\nprint(json.dumps({"state": "integrated"}))\n')
+        self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false", "lint": "false"},
+                  "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("a.py", "x = 1")
+        self.commit("a")
+        self.assertEqual(self.rein("gate")[0], 1)  # lint is not covered: it runs here, and it is red
+        self.assertFailsClosed(self.status(), "lint")
+
+    def test_D13_a_mode_change_or_a_recreated_deletion_after_approval_makes_the_review_stale(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("gone.py", "x = 1")
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("run.sh", "echo hi")
+        os.remove(os.path.join(self.root, "gone.py"))
+        self.commit("change")
+        record = self.rein("review", "record", "--change", "demo", "--verdict", "APPROVED", "--reviewer", "codex-auditor",
+                           "--files", "run.sh,gone.py")
+        self.assertEqual(record[0], 0, record[1])
+        import gate
+        latest = gate.latest_episode(self.root, "demo")
+        self.assertEqual(latest["reviewed_files"]["run.sh"]["mode"], "100644")
+        self.assertEqual(latest["deleted_files"], ["gone.py"])
+        self.assertEqual(latest["reviewed_state_hash"], gate.state_hash(latest["reviewed_files"], latest["deleted_files"]))
+        self.assertEqual(self.rein("review", "check", "--change", "demo")[0], 0)
+        os.chmod(os.path.join(self.root, "run.sh"), 0o755)
+        self.assertNotEqual(self.rein("review", "check", "--change", "demo")[0], 0)
+        os.chmod(os.path.join(self.root, "run.sh"), 0o644)
+        self.assertEqual(self.rein("review", "check", "--change", "demo")[0], 0)
+        self.put("gone.py", "back")
+        self.assertNotEqual(self.rein("review", "check", "--change", "demo")[0], 0)
+
+    def test_D14_a_run_records_its_context_and_a_policy_change_makes_it_not_attributable(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("tasks.md", "# Change\n- [ ] T001 x\n  - Verification [full]: `python3 t.py`")
+        self.commit()
+        self.assertEqual(self.rein("gate", "--change", "demo")[0], 0)
+        import gate_log
+        with mock.patch.dict(os.environ, self.env):
+            entry = gate_log.read(gate_log.root_log_path(self.root))[-1]
+        for key in ("reinVersion", "baseSha", "policyDigest", "envDigest", "plan"):
+            self.assertIn(key, entry)
+        self.assertEqual(len(entry["plan"]["sha256"]), 64)
+        self.assertEqual(entry["slots"][0]["command"], "python3 t.py")
+        self.assertEqual(self.status()[0], 0)
+        self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "always"}})
+        self.commit("policy")
+        self.rein("gate", "--change", "demo")
+        self.assertEqual(self.status()[0], 1)  # review is now required and absent
+        code, out = self.status("--base", "HEAD~1")
+        self.assertEqual(code, 1, out)
+
+
+class Controls(P0):
+    """The attempts that already failed closed keep doing so, and the plain flow works."""
+
+    def test_a_clean_gate_then_status_stands(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.status()
+        self.assertEqual(code, 0, out)
+
+    def test_an_edit_a_new_file_or_a_mode_change_after_the_gate_makes_it_stale(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        self.rein("gate")
+        self.put("new.py", "x = 1")
+        self.assertEqual(self.status()[0], 1)
+        os.remove(os.path.join(self.root, "new.py"))
+        os.chmod(os.path.join(self.root, "t.py"), 0o755)
+        self.assertEqual(self.status()[0], 1)
+
+    def test_a_red_test_exits_1_and_no_test_command_exits_126(self):
+        self.cfg({"commands": {"test": "false"}})
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 1)
+        self.assertEqual(self.status()[0], 1)
+        self.cfg({"commands": {}})
+        self.commit("none")
+        self.rein("gate")
+        self.assertEqual(self.status()[0], 126)
+
+    def test_the_task_tier_alone_does_not_stand(self):
+        self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit()
+        self.assertEqual(self.rein("gate", "--tier", "task", "--base", "HEAD")[0], 0)
+        self.assertEqual(self.status()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

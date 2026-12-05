@@ -40,7 +40,7 @@ def report(tier, cached=False):
 
 class ShipLog(ShipCase):
     def test_each_task_and_repo_gate_is_kept_next_to_the_state(self):
-        def gates(path, unit_only, timeout=None, **kw):
+        def gates(path, timeout=None, **kw):
             return 0, report(kw.get("tier") or "default", cached=kw.get("tier") == "full")
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit()
@@ -62,7 +62,7 @@ class ShipLog(ShipCase):
     def test_a_gate_that_is_not_json_is_still_recorded(self):
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit()
-        self.run_ship(fake, lambda path, unit_only, timeout=None, **kw: (0, "plain"))
+        self.run_ship(fake, lambda path, timeout=None, **kw: (0, "plain"))
         entries = gate_log.read(gate_log.ship_log_path(self.state_file))
         self.assertTrue(entries)
         self.assertEqual(entries[0]["slots"], [])

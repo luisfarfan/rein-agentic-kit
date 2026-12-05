@@ -95,7 +95,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
         import ship_decide as sd
         calls = []
 
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             calls.append(kw.get("tier", ""))
             return 0, json.dumps({"decision": {"decision": "green", "reason": "nothing to check at task level"},
                                   "report": {"results": {}}})
@@ -118,7 +118,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
             drv.gate_log_path = lambda: ""
             drv.root_protected = lambda: []
             drv.worktree_env = lambda repo, path: {}
-            verdict = drv.run_gate(sd.RunGate("T1", False))
+            verdict = drv.run_gate(sd.RunGate("T1"))
         self.assertEqual(calls, ["task", ""], "the task tier, then the full gate in its place")
         self.assertEqual(verdict.exit_code, 0)
         self.assertTrue(any("the full gate runs instead" in line for line in said))
@@ -130,7 +130,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
             "executionState": "queue_timeout", "queueMs": 90000, "runMs": 0}}}})
         calls = []
 
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             calls.append(kw.get("tier", ""))
             return (0, "{}") if kw.get("tier") else (126, queued)
         saved = ship.run_task_verification
@@ -148,7 +148,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
             drv.gate_log_path = lambda: ""
             drv.root_protected = lambda: []
             drv.worktree_env = lambda repo, path: {}
-            verdict = drv.run_gate(sd.RunGate("T1", False))
+            verdict = drv.run_gate(sd.RunGate("T1"))
         self.assertEqual(calls, ["task", ""])
         self.assertTrue(verdict.admission_waiting, "a queue timeout of the full gate waits, it asks nobody")
         self.assertEqual(verdict.reason, "queue_timeout after 90s in test")

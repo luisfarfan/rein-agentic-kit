@@ -276,12 +276,12 @@ def scripted_gate(*codes, full=()):
     queue = list(codes)
     full_queue = list(full)
 
-    def run(path, unit_only, timeout=None, tier="", **_kw):
+    def run(path, timeout=None, tier="", **_kw):
         if tier == "full":
             run.full_calls.append(path)
             code = full_queue.pop(0) if full_queue else 0
             return code, gate_report(code, "full gate output: exit %d" % code)
-        calls.append((path, unit_only))
+        calls.append((path, tier))
         run.timeouts.append(timeout)
         code = queue.pop(0) if queue else 0
         return code, gate_report(code, "gate output: exit %d" % code)
@@ -2056,11 +2056,11 @@ class TestFailureDetail(ShipCase):
         drv = ship._Driver.__new__(ship._Driver)
         task = T(); task.repo = "r"; task.id = "T001"; task.verification = ""; task.type = "implementation"
         drv.state = T(); drv.state.tasks = {"T001": task}; drv.state.worktree_paths = {"r": "/wt"}
-        drv.gate_runner = lambda path, unit_only, timeout=900.0: (1, out)
+        drv.gate_runner = lambda path, timeout=900.0: (1, out)
         drv.cfg = T(); drv.cfg.gate_timeout_seconds = 900.0
         drv.ctx = {"repos": {"r": {"worktreeBaseRef": "origin/main"}}}  # a base: without one the gate refuses
         drv.say = lambda *a, **k: None
-        a = T(); a.task_id = "T001"; a.unit_only = True
+        a = T(); a.task_id = "T001"
         return drv.run_gate(a)
 
     def test_detail_from_gate_json_has_deep_error(self):

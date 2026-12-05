@@ -108,7 +108,7 @@ class ShipRetry(Round3Ship):
     def test_an_automatic_retry_after_a_guard_rejection_does_not_clean_the_slate(self):
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(1)
                 if len(calls) == 1:  # the first worker writes a file in the other checkout
@@ -128,7 +128,7 @@ class ShipRetry(Round3Ship):
     def test_restoring_the_external_checkout_lets_the_retry_close(self):
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(1)
                 if len(calls) == 1:

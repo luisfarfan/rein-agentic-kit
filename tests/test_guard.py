@@ -221,7 +221,7 @@ class ShipTask(ShipCase):
         run_git(path, "update-ref", "refs/remotes/origin/develop", base)  # what the worktree branched from
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) == 1:  # the first worker loosened the gate

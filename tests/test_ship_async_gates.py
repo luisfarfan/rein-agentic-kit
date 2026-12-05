@@ -95,7 +95,7 @@ class TestTheLoopKeepsGoing(ShipCase):
         api_gate_running, admin_gated = threading.Event(), threading.Event()
         order = []
 
-        def gates(path, unit_only, timeout=None, tier="", **kw):
+        def gates(path, timeout=None, tier="", **kw):
             if tier != "task":
                 return 0, "ok"
             if path.endswith("proxima-api"):
@@ -119,7 +119,7 @@ class TestTheLoopKeepsGoing(ShipCase):
         release = threading.Event()
         seen = {}
 
-        def gates(path, unit_only, timeout=None, tier="", **kw):
+        def gates(path, timeout=None, tier="", **kw):
             if tier == "task" and path.endswith("proxima-api"):
                 # Returns only once the owner's answer was relayed: the loop kept going meanwhile.
                 seen["relayed while gating"] = release.wait(10)
@@ -182,7 +182,7 @@ class TestTheDriverCancelsAGateNobodyNeeds(ShipCase):
         self.write_plan(TWO_REPOS.split("- [ ] T002")[0])
         cancelled = threading.Event()
 
-        def gates(path, unit_only, timeout=None, tier="", cancel=None, **kw):
+        def gates(path, timeout=None, tier="", cancel=None, **kw):
             if tier == "task":
                 if cancel.wait(20):
                     cancelled.set()

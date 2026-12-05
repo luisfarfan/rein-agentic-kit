@@ -176,7 +176,7 @@ class PreCommitInShip(ShipCase):
         run_git(path, "update-ref", "refs/remotes/origin/develop", base)
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) == 1:
@@ -209,7 +209,7 @@ class InheritedProtected(ShipCase):
         run_git(path, "update-ref", "refs/remotes/origin/develop", base)
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) == 1:
@@ -710,7 +710,7 @@ class ShipUncheckedHook(ShipCase):
         run_git(path, "update-ref", "refs/remotes/origin/develop", base)
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) == 1:
@@ -1021,7 +1021,7 @@ class ShipAuditFrozenIgnoresOfOtherWorktrees(ShipCase):
         admin = self.wtpath("proxima-admin")
         done = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task" and p == admin and not done:
                 done.append(1)
                 put(admin, "flow.config.json", json.dumps({"commands": {"test": "true"},

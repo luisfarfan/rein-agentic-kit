@@ -258,10 +258,10 @@ class WorkerEvents(unittest.TestCase):
     def test_succeeded_runs_the_gate(self):
         state = ship(running("1"), running("2", "b", dispatch_id="d2", type="verification"))
         new, actions = sd.decide(state, sd.WorkerDone("d1", "succeeded"), CFG)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         self.assertEqual(new.tasks["1"].status, "gating")
         new, actions = sd.decide(new, sd.WorkerDone("d2", "succeeded"), CFG)
-        self.assertEqual(actions, [sd.RunGate("2", False)])
+        self.assertEqual(actions, [sd.RunGate("2")])
 
     def test_failed_outcome_is_red_and_the_retry_goes_through_tick(self):
         state = ship(running("1", attempts=0), worktrees={"a": "wt-a"})
@@ -532,7 +532,7 @@ class QuestionsAndGates(unittest.TestCase):
         state = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet"))
         state.gates["g"] = {"task_id": "1", "kind": "timeout", "message_id": ""}
         new, actions = sd.decide(state, sd.WorkerDone("d1", "succeeded"), CFG)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         self.assertEqual((new.tasks["1"].status, new.gates), ("gating", {}))
         # The same for a request the driver has not created in Orca yet.
         queued = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet"),
@@ -556,14 +556,14 @@ class QuestionsAndGates(unittest.TestCase):
         state = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet"))
         state.gates["g"] = {"task_id": "1", "kind": "question", "message_id": "m"}
         new, actions = sd.decide(state, sd.WorkerDone("d1", "succeeded"), CFG)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         self.assertEqual((new.tasks["1"].status, new.gates, new.pending_gates), ("gating", {}, []))
         # The same for a question the driver has not created in Orca yet.
         queued = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet"),
                       pending_gates=[{"task_id": "1", "kind": "question", "message_id": "m"}])
         new, actions = sd.decide(queued, sd.WorkerDone("d1", "succeeded"), CFG)
         self.assertEqual((actions, new.pending_gates, new.tasks["1"].status),
-                         ([sd.RunGate("1", True)], [], "gating"))
+                         ([sd.RunGate("1")], [], "gating"))
 
     def test_a_failed_worker_done_while_a_question_is_open_takes_the_red_path(self):
         state = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet", attempts=0))
@@ -1339,7 +1339,7 @@ class AdmissionWaiting(unittest.TestCase):
         state, actions = tick(state, now=NOW + 10)
         self.assertEqual(actions, [])
         state, actions = tick(state, now=NOW + 31)
-        self.assertIn(sd.RunGate("1", True), actions)
+        self.assertIn(sd.RunGate("1"), actions)
         self.assertFalse(any(isinstance(a, (sd.Dispatch, sd.OpenGate, sd.Release)) for a in actions))
         item = state.tasks["1"]
         # The gate gets its own fresh clock from this tick, never the wait's elapsed time.
@@ -1371,7 +1371,7 @@ class AdmissionWaiting(unittest.TestCase):
         self.assertEqual(state.tasks["1"].status, "gated")
         state.gates["g"] = state.pending_gates.pop()
         retried, actions = sd.decide(state, sd.GateResolved("g", "retry"), cfg)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         self.assertEqual((retried.tasks["1"].status, retried.tasks["1"].attempts), ("gating", 1))
         # Reset: a later lost timeout or question of this task is never mistaken for a capacity wait.
         self.assertEqual(retried.tasks["1"].admission_wait, {})
@@ -1412,13 +1412,13 @@ class AdmissionWaiting(unittest.TestCase):
         state, due = tick(state, now=NOW + 31)
         state, again = tick(state, now=NOW + 32)
         runs = [a for a in early + due + again if isinstance(a, sd.RunGate)]
-        self.assertEqual(runs, [sd.RunGate("1", True)])
+        self.assertEqual(runs, [sd.RunGate("1")])
 
     def test_an_old_admission_gate_still_reruns_the_same_gate(self):
         state = ship(task("1", status="gated", dispatch_id="d1", attempts=1))
         state.gates["g"] = {"task_id": "1", "kind": "admission", "message_id": ""}
         resumed, actions = sd.decide(state, sd.GateResolved("g", "retry"), CFG)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         item = resumed.tasks["1"]
         self.assertEqual((item.status, item.attempts, item.dispatch_id, item.started_at), ("gating", 1, "d1", 0.0))
 

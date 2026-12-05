@@ -92,7 +92,7 @@ class IncrementalBase(unittest.TestCase):
     def test_the_gate_runs_on_the_task_base_and_logs_why(self):
         seen = {}
 
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             seen.update(kw)
             return 0, "{}"
         drv = self.driver(self.task(gate_base=self.first))
@@ -101,7 +101,7 @@ class IncrementalBase(unittest.TestCase):
         drv.gate_log_path = lambda: log
         drv.root_protected = lambda: []
         drv.worktree_env = lambda repo, path: {}
-        drv.run_gate(sd.RunGate("T2", True))
+        drv.run_gate(sd.RunGate("T2"))
         self.assertEqual((seen["tier"], seen["base"]), ("task", self.first))
         [entry] = ship._gate_log.read(log)
         self.assertEqual(entry["base"], self.first)

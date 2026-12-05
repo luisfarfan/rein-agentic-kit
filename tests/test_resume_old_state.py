@@ -55,10 +55,10 @@ class TestOldStateResume(ShipCase):
         write_old(st, self.state_file)
         inner = scripted_gate()
         import time as _t
-        def gates(path, unit_only, timeout=None, tier="", cancel=None, **kw):
+        def gates(path, timeout=None, tier="", cancel=None, **kw):
             if tier == "task":
                 _t.sleep(1.5)  # a real gate takes minutes: a Tick comes before its verdict
-            return ship.call_with(inner, path, unit_only, timeout, tier=tier, cancel=cancel, **kw)
+            return ship.call_with(inner, path, timeout, tier=tier, cancel=cancel, **kw)
         ship.GATE_POLL_SECONDS = 0.05
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit(root=self.wtpath("proxima-admin"))
