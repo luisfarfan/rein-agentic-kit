@@ -112,7 +112,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
                                                  verification="`pnpm e2e:health`", type="verification",
                                                  status="gating", dispatch_id="d1")
             drv.state.worktree_paths = {"api": wt}
-            drv.ctx, drv.cfg, drv.gate_runner = {"repos": {}}, sd.ShipConfig(), runner
+            drv.ctx, drv.cfg, drv.gate_runner = {"repos": {"api": {"worktreeBaseRef": "origin/main"}}}, sd.ShipConfig(), runner
             said = []
             drv.say = said.append
             drv.gate_log_path = lambda: ""
@@ -143,7 +143,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
                                                  verification="`pnpm e2e:health`", type="verification",
                                                  status="gating", dispatch_id="d1")
             drv.state.worktree_paths = {"api": wt}
-            drv.ctx, drv.cfg, drv.gate_runner = {"repos": {}}, sd.ShipConfig(), runner
+            drv.ctx, drv.cfg, drv.gate_runner = {"repos": {"api": {"worktreeBaseRef": "origin/main"}}}, sd.ShipConfig(), runner
             drv.say = lambda *a: None
             drv.gate_log_path = lambda: ""
             drv.root_protected = lambda: []

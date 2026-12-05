@@ -103,7 +103,7 @@ class DriverRunsOnce(unittest.TestCase):
                                              verification="`pnpm test`", type="implementation",
                                              status="gating", dispatch_id="d1")
         drv.state.worktree_paths = {"api": self.wt}
-        drv.ctx, drv.cfg = {"repos": {}}, sd.ShipConfig()
+        drv.ctx, drv.cfg = {"repos": {"api": {"worktreeBaseRef": "origin/main"}}}, sd.ShipConfig()
         drv.say = lambda *a, **k: None
         drv.gate_runner = runner
         self.log = os.path.join(self.tmp.name, "gates.jsonl")
