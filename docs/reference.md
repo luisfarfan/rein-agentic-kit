@@ -111,7 +111,8 @@ rein quick "<sentence>" [--repo <name>] [--base <branch>] [--here [--dirty-ok]] 
                  # Never pushes or merges. Exit: 0 started · 1 failed · 2 usage · 126 environment
 rein quick ask "<question>" [--replaces q1]
                  # run by that agent when it needs the owner: the question goes to .rein/quick.json;
-                 # it then waits. --replaces closes its own earlier open question (it must exist and
+                 # it then waits. Start the question with its class, `operational:` · `scope:` ·
+                 # `product:` (see "The project brief and worker questions"). --replaces closes its own earlier open question (it must exist and
                  # be open here, else exit 2 and nothing is recorded)
 rein quick answer [<path or quick-<slug>>] "<text>" [--id q1]
                  # record the owner's answer and type it into the agent's terminal.
@@ -151,7 +152,9 @@ rein migrate-config [root] [--write]
                  # v1 -> v2 flow.config.json: drop models/limits/worktree, add `ship`.
                  # Prints a diff; writes only with --write
 rein doctor [root] # 🩺 start here: stack, resolved commands, and the source of each
-                 # --json: {"version", "pluginRoot", "project", "plan", "verifyState", "ledger"}
+                 # --json: {"version", "pluginRoot", "project", "plan", "ruleFiles", "verifyState", "ledger"}
+                 # ruleFiles: agent rule files (AGENTS.md, CLAUDE.md, .claude/rules/ ...) and whether each is
+                 # committed at HEAD (`reaches`); text mode names the ones that exist only in this checkout
 rein detect      # resolved stack + commands as JSON (config > task runner > autodetect)
 rein tasks       # the plan, parsed (--change <name> for openspec, --source, --path)
 rein route assessment.json --agent codex  # evidence-backed advice; no dispatch
@@ -770,7 +773,7 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 
 | Gate | Opens when | Options |
 |---|---|---|
-| question | a worker asks | free text |
+| question | a worker asks, unless it is an operational question the project brief states exactly (below) | free text |
 | `retry_exhausted` | a task is red after `maxRetries` | `retry` · `skip` |
 | `outside` | the guard left something unresolved: activity outside the worktree, or a `pre-commit` hook it could not re-run | `accept` · `retry` · `skip` |
 | `timeout` | a worker passed `taskTimeoutMinutes`, or Orca launched one `ship.models` does not authorize (stopped; its result is never taken) | `retry` · `skip` |
@@ -821,6 +824,39 @@ close it) where you answer it. Meanwhile Rein probes with a fresh start after `t
 doubling up to 16x); the first start that is no longer aborted carries on by itself, with no retry
 spent and no second bell. Rein never answers the dialog nor edits the agent's trust settings: the
 owner does. A quick agent gets the same `STALLED` notice from `rein quick watch`.
+
+### The project brief and worker questions
+
+Every worker dispatch carries a **project brief**, built by the core (`project_brief.py`) from what the project
+already declares: the integration branch (Orca's `worktreeBaseRef`, else `worktree.baseBranch`), the resolved
+`commands` (`install`, `test`, `testOne`, `lint`, `typecheck`, `build`, each with where it came from), whether
+`gate.env` is declared, and the agent rule files in the repo (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
+`.claude/rules/`, ... by name, never inlined). A fact the project does not declare is left out and a project that
+declares nothing gets no section, so its brief text is unchanged. At most 40 lines, in a fixed order; a command
+too long to show whole is named, never cut. It is in the Ship task spec (also when the brief is typed again after a
+startup dialog), in each checkout's lines of the audit spec, and in the first message of a Quick task.
+
+A worker's worktree is a checkout of the base ref, so a rule file that is untracked or ignored in your main
+checkout (`CLAUDE.local.md`, local `.claude/rules/`) does not reach it. The brief lists those apart ("Not in your
+worktree"), `rein doctor` flags them (`LOCAL ONLY`), and a Ship run says so once per repo in its log. REIN copies
+nothing: commit the rule files workers must follow. Orca's own worktree setup script may copy more; REIN cannot see
+that, and only counts what the base ref holds.
+
+**Question class.** The worker prefixes its question: `orca orchestration ask --question "<class>: <text>"` (Quick:
+`rein quick ask "<class>: <text>"`), with `operational` (environment, tooling, how to run something), `scope` (what is
+in or out of the task) or `product` (a decision only you can make). `[scope]` and a dash also parse; a missing or
+unknown class is *unclassified* and handled exactly as before. The class is recorded: in the `question` event of the
+ship events (`class`: `operational`, `scope`, `product` or `unclassified`), in the gate and in the `owner_decisions`
+entry of the ship state (`qclass` / `class`, only when the worker gave one), and in the Quick record's question (`class`).
+
+**Answers from the brief.** An `operational` question of a Ship task worker (or a `rein quick ask`) is answered without
+asking you only when, once lower-cased and stripped of punctuation, it is exactly one of a few canonical phrasings of a
+declared fact (`what is the test command`, `how do I run one test`, `which branch is the integration branch`, `how do I
+set the test environment`, ...) and the project declares that fact. Anything else, any `scope` or `product` question,
+an auditor's question and an escalation go to you as before. Ship relays the answer with `orca orchestration reply` and
+the task stays running; Quick prints it to the agent. Each is logged with its source (the run's log line, an event
+`{"event": "question", "class", "auto": true, "fact"}`, and `auto: {source, fact}` on the Quick question) and is never
+recorded as a decision of yours: a Quick audit does not list it among your answers.
 
 ### Plan fields (`tasks.md`)
 
