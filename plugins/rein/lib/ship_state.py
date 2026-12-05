@@ -12,7 +12,7 @@ import os
 import re
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 import gate_log as _gate_log
@@ -50,20 +50,6 @@ class TaskState:
     # failure_triage.signature of the last red: the same one twice in a row asks the owner instead of
     # starting yet another worker.
     failure_sig: str = ""
-    # Consecutive reds of the SAME proven code defect, and what the last one is recognised by
-    # (failure_triage.defect_ids): what ship.models.escalate counts. Another defect starts again at 1,
-    # and a red that proves none at 0.
-    code_reds: int = 0
-    failing: list = field(default_factory=list)
-    # The same code defect came back word for word: only a model of ship.models.escalate may take it next.
-    needs_stronger: bool = False
-    # That launch was chosen from ship.models.escalate: saved with `requested`, never by a decision
-    # alone (a launch may not happen, or an earlier one be adopted instead).
-    escalated: bool = False
-    # The [agent, model] the last red was judged on, and whether that was an escalation: kept apart
-    # from the next launch, which may be decided and never happen.
-    failed_on: list = field(default_factory=list)
-    failed_escalated: bool = False
     # This attempt's check already ran again by itself after an infrastructure failure (once per attempt).
     rechecked: bool = False
     # Why this task's check could not judge the code (a `task_gate` question is open); "" otherwise.
@@ -178,7 +164,6 @@ class ShipState:
     # `ship.launchProfile: lean`: `{worktree path: launch_profile record}` of every worktree Rein put
     # the lean settings in, so it can put the owner's file back before the audit and at the end.
     launch_profiles: dict = field(default_factory=dict)
-    forced_implementer: list = field(default_factory=list)
     changed_files: list = field(default_factory=list)
     # Stamped by the first Tick after StartAudit; 0.0 = not started / reset.
     audit_started_at: float = 0.0
@@ -265,7 +250,7 @@ class ShipState:
     # them as binding, so it never asks the owner again what they already decided.
     owner_decisions: list = field(default_factory=list)
     # `{repo: [command]}`: candidate-level Verification commands nobody ran in this run because
-    # the repo's gate is scoped by gate.integrationReady: the certification runs them. Not passed.
+    # the repo's gate is scoped by gate.certifier: the certification covers them. Not passed.
     certification_deferred: dict = field(default_factory=dict)
     # Deferred checks of a repo whose gate the owner skipped: never run, never passed.
     deferred_unrun: dict = field(default_factory=dict)
@@ -427,8 +412,7 @@ def save(state: ShipState, path: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".ship-state.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            # Not a dataclass field: the REIN that last wrote the file. `_known` drops it on load,
-            # which is also how an older REIN reads a file that carries it.
+            # Not a dataclass field: the REIN that last wrote the file; `load` drops it.
             json.dump({**asdict(state), "reinVersion": VERSION}, fh, indent=2, sort_keys=True)
             fh.write("\n")
         os.replace(tmp, path)
@@ -438,11 +422,6 @@ def save(state: ShipState, path: str) -> None:
         except OSError:
             pass
         raise
-
-
-def _known(cls, data: dict) -> dict:
-    names = {f.name for f in fields(cls)}
-    return {k: v for k, v in data.items() if k in names}
 
 
 def load(path: str) -> Optional[ShipState]:
@@ -458,12 +437,9 @@ def load(path: str) -> Optional[ShipState]:
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-        tasks = {
-            tid: TaskState(**_known(TaskState, t))
-            for tid, t in (data.get("tasks") or {}).items()
-        }
-        data = _known(ShipState, {**data, "tasks": tasks})
-        return ShipState(**data)
+        data.pop("reinVersion", None)
+        tasks = {tid: TaskState(**t) for tid, t in (data.get("tasks") or {}).items()}
+        return ShipState(**{**data, "tasks": tasks})
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         raise ShipStateCorrupt(
             f"ship state unreadable ({exc}); kept at {path} (move it aside to start the run over)"

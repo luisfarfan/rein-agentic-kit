@@ -52,6 +52,6 @@ class TestEveryVersionStringAgrees(unittest.TestCase):
 
     def test_the_version_is_a_plain_dotted_number(self):
         """`claude plugin tag` builds a git tag from it, and `sort -V`
-        orders the install cache by it."""
+        orders the install cache by it. A pre-release is `X.Y.Z.devN`."""
         for name, value in self._versions().items():
-            self.assertRegex(value, r"^\d+\.\d+\.\d+$", f"{name} is not a dotted release number")
+            self.assertRegex(value, r"^\d+\.\d+\.\d+(\.dev\d+)?$", f"{name} is not a dotted release number")

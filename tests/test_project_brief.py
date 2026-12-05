@@ -147,10 +147,10 @@ class TestRuleFiles(Project):
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins", "rein", "bin", "rein")
 
 
-class TestDoctorFlagsLocalOnlyRules(Project):
+class TestContextFlagsLocalOnlyRules(Project):
     def doctor(self, *args):
         env = dict(os.environ, HOME=self.tmp.name)
-        return subprocess.run([sys.executable, BIN, "doctor", self.root, *args], capture_output=True, text=True,
+        return subprocess.run([sys.executable, BIN, "context", self.root, *args], capture_output=True, text=True,
                               env=env, timeout=60)
 
     def committed_and_local(self):

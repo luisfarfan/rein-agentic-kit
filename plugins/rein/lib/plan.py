@@ -6,9 +6,8 @@ judgement. An agent doing it spends turns re-deriving something a regex settles,
 and every one of those turns re-reads the whole accumulated context. The loop's
 first agent runs one command and gets the plan already structured.
 
-Two plan sources, same format:
-  tasks-md   <root>/tasks.md              -- the default; works in a bare repo
-  openspec   openspec/changes/<c>/tasks.md -- plus proposal.md / design.md / specs/
+The plan is a plain tasks file: `plan.path` from flow.config.json (it may
+contain `{change}`), else `<root>/tasks.md`.
 
 ## Format
 
@@ -475,8 +474,7 @@ def change_name_from_text(text: str) -> str:
     """The name after a `# Change: <name>` line above the first task, or ""
     when the plan carries no such line.
 
-    This is what a flat `tasks.md` plan (no `openspec/changes` directory)
-    names itself -- `read_plan()` falls back to it when no `change` argument
+    This is what a plan file names itself -- `read_plan()` falls back to it when no `change` argument
     was given, so a flat repo gets a real change name instead of the blank
     string every downstream consumer chokes on (round-2 review finding 1).
     """
@@ -489,46 +487,20 @@ def change_name_from_text(text: str) -> str:
     return ""
 
 
-def _openspec_changes(root: str) -> list[str]:
-    """Names of the change directories under `openspec/changes`, sorted.
+def plan_path(root: str, change: str = "", configured: str = "") -> str:
+    """The tasks file this plan resolves to, or "" when none can be named yet.
 
-    Each one carries its own `tasks.md` (that is the whole point of the
-    `openspec` plan source) -- a bare directory entry without one is not a
-    real change and is left out, the same way a manifest-less directory is
-    never counted as a sub-project (D2).
-    """
-    changes_dir = os.path.join(root, "openspec", "changes")
-    if not os.path.isdir(changes_dir):
-        return []
-    try:
-        entries = os.listdir(changes_dir)
-    except OSError:
-        return []
-    return sorted(
-        name for name in entries
-        if not name.startswith(".")
-        and os.path.isfile(os.path.join(changes_dir, name, "tasks.md"))
-    )
-
-
-def plan_path(root: str, source: str, change: str = "", configured: str = "") -> str:
-    """The tasks.md this plan resolves to, or "" when none can be named yet.
-
-    D3: never a join that produces a path nobody could have created. For
-    `source == "openspec"` with no `change`, `openspec/changes/<change>/
-    tasks.md` collapses to `openspec/changes/tasks.md` if `change` is simply
-    interpolated -- a location that can never exist, because `tasks.md` is
-    the child of a NAMED change directory, never of `changes/` itself. `""`
-    signals "no change was named" to `read_plan`, which reports the changes
-    that do exist instead of a NOT FOUND at an impossible path.
+    `configured` (`plan.path`) may contain `{change}`; without a change to put
+    there no real location exists, so "" is returned and `read_plan` says so
+    instead of reporting a NOT FOUND at a path nobody could have created.
     """
     root = os.path.abspath(root)
     if configured:
+        if "{change}" in configured:
+            if not change:
+                return ""
+            configured = configured.replace("{change}", change)
         return configured if os.path.isabs(configured) else os.path.join(root, configured)
-    if source == "openspec":
-        if not change:
-            return ""
-        return os.path.join(root, "openspec", "changes", change, "tasks.md")
     for name in ("tasks.md", "TASKS.md"):
         candidate = os.path.join(root, name)
         if os.path.exists(candidate):
@@ -536,92 +508,51 @@ def plan_path(root: str, source: str, change: str = "", configured: str = "") ->
     return os.path.join(root, "tasks.md")
 
 
-def read_plan(root: str = ".", source: str = "", change: str = "", configured: str = "") -> dict:
-    """Structured plan + the context artifacts the implementers should read."""
+def no_plan(change: str, path: str, error: str) -> dict:
+    """The result of a plan that could not be read."""
+    # Every key is present on every branch: a machine consumer cannot rely on a shape that appears and
+    # disappears.
+    return {
+        "change": change,
+        "path": path,
+        "exists": False,
+        "tasks": [],
+        "pending": [],
+        "why": "",
+        "scopeIn": [],
+        "scopeOut": [],
+        "decisions": [],
+        "error": error,
+    }
+
+
+def read_plan(root: str = ".", change: str = "", configured: str = "") -> dict:
+    """The structured plan."""
     root = os.path.abspath(root)
-    if not source:
-        source = "openspec" if os.path.isdir(os.path.join(root, "openspec", "changes")) else "tasks-md"
-    path = plan_path(root, source, change, configured)
+    path = plan_path(root, change, configured)
 
-    if source == "openspec" and not path:
-        # No change was named, and the impossible join is exactly what D3
-        # forbids reporting -- name what actually exists instead, and say
-        # distinctly when nothing does (an empty `openspec/changes` is a
-        # different problem than "you did not name one").
-        available = _openspec_changes(root)
-        error = (
-            f"no change named -- choose one of: {', '.join(available)}"
-            if available
-            else "openspec/changes has no changes yet"
-        )
-        return {
-            "source": source,
-            "change": change,
-            "path": path,
-            "exists": False,
-            "tasks": [],
-            "pending": [],
-            "artifacts": [],
-            "why": "",
-            "scopeIn": [],
-            "scopeOut": [],
-            "decisions": [],
-            "availableChanges": available,
-            "error": error,
-        }
-
+    if not path:
+        return no_plan(change, path, "plan.path contains {change}: name the change (--change <name>) or pass --plan <file>")
     if not os.path.exists(path):
-        return {
-            "source": source,
-            "change": change,
-            "path": path,
-            "exists": False,
-            # Present on EVERY branch, empty when it does not apply: `rein
-            # doctor --json` and `rein context` splat this dict verbatim, so a
-            # key that appears and disappears is a shape a machine consumer
-            # cannot rely on.
-            "availableChanges": [],
-            "tasks": [],
-            "pending": [],
-            "artifacts": [],
-            "why": "",
-            "scopeIn": [],
-            "scopeOut": [],
-            "decisions": [],
-            "error": f"no plan at {path}",
-        }
+        return no_plan(change, path, f"no plan at {path}")
 
     with open(path, encoding="utf-8", errors="replace") as fh:
         raw = fh.read()
     tasks = parse_tasks_md(raw)
     header = parse_header(raw)
 
-    # `change` arrives "" for a flat tasks-md plan (there is no directory to
-    # name it from, unlike openspec's `<change>/tasks.md`). Fall back to the
-    # plan's own `# Change: <name>` header, then to the repo directory name,
-    # so `product_state.state()["change"]` -- and everything keyed on it --
-    # is never silently blank.
+    # `change` arrives "" when nothing named it. Fall back to the plan's own `# Change: <name>` header,
+    # then to the repo directory name, so `product_state.state()["change"]` -- and everything keyed on
+    # it -- is never silently blank.
     resolved_change = change or change_name_from_text(raw) or (os.path.basename(root) or "")
 
-    artifacts = []
-    if source == "openspec":
-        base = os.path.dirname(path)
-        for name in ("proposal.md", "design.md"):
-            if os.path.exists(os.path.join(base, name)):
-                artifacts.append(os.path.relpath(os.path.join(base, name), root))
-        if os.path.isdir(os.path.join(base, "specs")):
-            artifacts.append(os.path.relpath(os.path.join(base, "specs"), root))
-
     return {
-        "source": source,
         "change": resolved_change,
         "path": path,
         "exists": True,
-        "availableChanges": [],
         **header,
         "tasks": tasks,
         "pending": [t for t in tasks if not t["checked"]],
-        "artifacts": artifacts,
         "error": "",
     }
 
@@ -633,7 +564,7 @@ def close_task(path: str, task_id: str) -> bool:
     """Flip `- [ ]` to `- [x]` for one task. Deterministic on purpose.
 
     An agent hand-editing a checkbox is a chance to corrupt the plan, and the
-    plan is the state when tracker is "none".
+    plan is the state.
     """
     if not os.path.exists(path):
         return False

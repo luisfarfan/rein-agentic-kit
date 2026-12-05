@@ -85,7 +85,7 @@ BUDGET_FACTOR = 2.0
 
 def slot_budget(repo: str, label: str, command: str, fallback: float) -> float:
     """A slot's timeout: twice its slowest recent pass, within [2 min, 30 min]; `fallback`
-    (the project's ship.gateTimeoutSeconds, or --timeout) when it has never passed.
+    (--timeout, else 900 s) when it has never passed.
 
     The slowest of the last few passes, not the last one: a suite slowed by a busy machine
     must not time out because it once ran alone."""
@@ -110,11 +110,12 @@ def changed_since(root: str, base: str = ""):
 def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None) -> dict:
     """The change's plan. Where it is (`plan.path`) comes from the base's config when there is one: a change
     does not get to point the requirement at a plan of its own choosing."""
-    plan = (resolved or {}).get("plan") or {}
-    configured = plan.get("path", "")
+    configured = ((resolved or {}).get("plan") or {}).get("path", "")
     if isinstance(base_cfg, dict):
         configured = ((base_cfg.get("plan") or {}).get("path") or "") if isinstance(base_cfg.get("plan"), dict) else ""
-    return _plan.read_plan(root, source=plan.get("source", ""), change=change, configured=configured)
+    if (resolved or {}).get("planErrors"):
+        return _plan.no_plan(change, "", resolved["planErrors"][0])
+    return _plan.read_plan(root, change=change, configured=configured)
 
 
 def digest(value) -> str:
@@ -280,17 +281,6 @@ def _declared_summary(wanted: list) -> dict:
 
 
 DEFAULT_GATE_TIMEOUT_SECONDS = 900.0
-
-
-def gate_timeout_seconds(cfg: dict) -> float:
-    """The per-command gate budget of a resolved config: `ship.gateTimeoutSeconds`, else 900 s.
-    A value that is not a positive finite number keeps the default rather than failing a gate."""
-    block = cfg.get("ship") if isinstance(cfg, dict) else None
-    value = block.get("gateTimeoutSeconds") if isinstance(block, dict) else None
-    if (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and value == value and 0 < value < float("inf")):
-        return value
-    return DEFAULT_GATE_TIMEOUT_SECONDS
 
 
 def step_budget(repo: str, slot: str, configured: str, commands: dict, fallback: float) -> float:

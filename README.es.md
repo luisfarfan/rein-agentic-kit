@@ -194,10 +194,8 @@ Puedes invocar una capacidad directamente:
 | Investigar | `/rein:rein-discover` | `$rein:rein-discover` |
 | Planificar | `/rein:rein-plan` | `$rein:rein-plan` |
 | Delegar un cambio pequeño | `/rein:rein-quick` | `$rein:rein-quick` |
-| Coordinar un plan | `/rein:rein-ship` | `$rein:rein-ship` |
+| Coordinar un plan y responder sus preguntas | `/rein:rein-ship` | `$rein:rein-ship` |
 | Auditar | `/rein:rein-audit` | `$rein:rein-audit` |
-| Responder preguntas | `/rein:rein-answer` | `$rein:rein-answer` |
-| Asignar el rol de una sesión | `/rein:rein-role` | `$rein:rein-role` |
 
 La instalación independiente puede exponer nombres sin prefijo; consulta el
 selector de skills si hay ambigüedad.
@@ -210,13 +208,13 @@ Para instalarla desde este checkout en un entorno aislado:
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install .
-.venv/bin/rein doctor .
+.venv/bin/rein context .
 ```
 
 También puedes ejecutar el código directamente:
 
 ```sh
-python3 plugins/rein/bin/rein doctor .
+python3 plugins/rein/bin/rein context .
 ```
 
 La CLI instalada está disponible para terminales normales con
@@ -228,7 +226,7 @@ Ship no necesita un agente supervisor: `rein watch <cambio> --root <root>` esper
 gastar turnos y las preguntas quedan pendientes hasta que respondas. Si la sesión se
 reactiva sola depende del host: consulta la [supervisión](plugins/rein/SHIP-WATCH.md).
 Ship se ejecuta dentro de un terminal de Orca; `rein ship <change> --detach` abre
-ese terminal. Las comprobaciones locales, como `doctor`, `detect` y `gate`, pueden
+ese terminal. Las comprobaciones locales, como `context`, `plan` y `gate`, pueden
 usarse sin Orca.
 
 ## Configuración y comprobaciones
@@ -243,13 +241,11 @@ La [configuración de ejemplo](plugins/rein/flow.config.example.json) y la
 el entorno por worktree, los límites de ejecución y las protecciones.
 
 ```sh
-rein doctor .                            # Examinar stack, comandos y configuración
+rein context .                           # Qué sabe REIN del proyecto, y cómo
 rein gate .                              # Ejecutar comprobaciones y decidir si pasan
-rein plan-check tasks.md --root . --gate  # Validar mecánicamente un plan
+rein plan --plan tasks.md --gate         # Validar mecánicamente un plan
 rein review check                        # Consultar si la revisión sigue vigente
 rein watch mi-cambio --root /repo/plan   # Espera sin gastar turnos hasta una pregunta o el final
-rein done mi-cambio --native cierre.json --root /repo/plan --dry-run
-                                         # Cierre nativo/multirrepo: docs/native-closure.md
 ```
 
 `rein gate` devuelve `0` si pasa, `1` si falla y `126` si no puede comprobarlo.
@@ -287,22 +283,13 @@ Conviene tener presentes estos límites:
   despachos cuando llegan datos válidos, pero no garantiza que la fuente se
   actualice ni que quede capacidad para terminar toda una tarea.
 
-Para entender cómo trabajas y qué conviene cambiar, ejecuta
-`rein token-report --sessions --days 7`. Lee las transcripciones locales de Claude Code
-(también las sesiones nativas) y los registros propios de REIN. Muestra totales sin contenido
-de conversaciones y da recomendaciones con su evidencia y su grado de certeza. No envía nada.
-Puedes [guardar una línea base y comparar periodos](docs/reference.md#how-you-use-rein-and-what-to-change),
-y convertir un hallazgo en [un experimento](docs/laboratory.md).
-La [última medición](docs/research/2026-11-29-native-first/RESULTS.md) también corrige un
-conteo duplicado. El historial sigue disponible mediante `token-report`, `ledger` y
-`baseline`. El informe de tokens lee transcripciones de Claude Code; no es una
-contabilidad completa de todas las sesiones de Codex. Los estudios históricos
-están enlazados en la documentación de investigación.
+Los estudios históricos están enlazados en la documentación de investigación.
 
 ## Documentación y desarrollo
 
 - [Instalación, proveedores y adopción por proyecto](docs/native-providers.md).
 - [Referencia de CLI, configuración y ejecución delegada](docs/reference.md).
+- [Migración de 2.5.2 a 3.0](docs/migration-3.0.md) (en inglés).
 - [Estructura del núcleo compartido](plugins/rein/README.md).
 - [Decisiones del proyecto](docs/decisions.md).
 - [Evolución y registro de evidencia](docs/research/2026-11-01-evolution/README.md).

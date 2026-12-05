@@ -1,4 +1,4 @@
-"""`rein plan-check`: a Verification that is the repo's own full verification is IMPORTANT, never BLOCKING.
+"""`rein plan --check`: a Verification that is the repo's own full verification is IMPORTANT, never BLOCKING.
 
 Ship defers a candidate-level command (gate.fullVerify, commands.test, commands.build) to one run per
 repo, so the task needs a targeted check of its own."""
@@ -90,7 +90,7 @@ class Candidate(unittest.TestCase):
         self.assertEqual([f["taskId"] for f in plan_check.candidate_findings(text, self.root)], ["T002"])
 
     def test_the_cli_reports_it_and_exits_zero_under_gate(self):
-        out = subprocess.run([sys.executable, REIN, "plan-check", self.plan, "--gate", "--root", self.root],
+        out = subprocess.run([sys.executable, REIN, "plan", "--plan", self.plan, "--gate", "--root", self.root],
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout)
         payload = json.loads(out.stdout)

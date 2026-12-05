@@ -73,8 +73,6 @@ _ASSERTION = (r"\b(?:AssertionError|AssertionFailedError|ComparisonFailure)\b|"
 _DEFECT = re.compile(_ASSERTION + r"|^(?:E\s+)?assert\b|^\s*Expected\b[^:\n]{0,60}:.*\n\s*Received\b[^:\n]{0,60}:|"
                      r"^\s*- Expected\s*\n\s*\+ Received|"
                      r"^\s+\w+_test\.go:\d+:.*(?:\bgot\b.*\bwant\b|\bwant\b.*\bgot\b)", re.M)
-# A pytest summary line that names a test together with its unmet assertion.
-_ASSERTED_TEST = re.compile(r"^FAILED (\S+::\S+) - (?:assert\b|AssertionError\b)", re.M)
 # What else is left of an infrastructure failure once its own lines are set aside.
 _ERROR = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b|^E\s+assert\b", re.M)
 STATIC = ("lint", "typecheck", "build")  # only a known tool's diagnostic proves these red
@@ -122,14 +120,6 @@ def failing_tests(text: str) -> list:
 def red_slots(text: str) -> set:
     """The gate slots a gate report names as failed: `lint [failed] exit=1 $ ...` -> {"lint"}."""
     return set(_RED_SLOT.findall(clean(text)))
-
-
-def defect_ids(slot: str, error_lines, output_head=()) -> list:
-    """What one check that proved the code red is recognised by next time: the tests whose unmet
-    assertion it shows, and its whole failure. Never a test that failed some other way."""
-    errors, head = (clean("\n".join(str(x) for x in lines or ())) for lines in (error_lines, output_head))
-    body = errors if errors.strip() else head
-    return sorted({"%s %s" % (slot, t) for t in _ASSERTED_TEST.findall(body)}) + ["%s =%s" % (slot, signature(body))]
 
 
 def infra_lines(text: str) -> list:
@@ -198,12 +188,6 @@ def is_blocked(reason: str, checks=None) -> bool:
 def is_infra(checks=None) -> bool:
     """Every red check failed on the environment alone: running them again is all there is to do."""
     return bool(checks) and set(checks) == {"infra"}
-
-
-def is_code(checks=None) -> bool:
-    """A structured result proved the code red, and the guard did not reject the change."""
-    checks = checks or ()
-    return "code" in checks and "policy" not in checks
 
 
 def hint(text: str) -> str:

@@ -2,27 +2,24 @@
 
 The profile is a `.claude/settings.local.json` Rein puts in the worktree before a Claude implementer
 starts there and puts back before the auditor starts (and when the run stops). These tests pin the
-merge, the put-back, the refusals that keep a worker from committing the file, the measurement
-behind `rein benchmark startup`, and the driver's timing against FakeOrca.
+merge, the put-back, the refusals that keep a worker from committing the file, and the driver's
+timing against FakeOrca.
 """
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
 import launch_profile as lp  # noqa: E402
-import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
 from test_ship import FakeOrca, ShipCase, _flag, scripted_gate  # noqa: E402
 
@@ -176,52 +173,6 @@ class TestApplyAndRestore(unittest.TestCase):
         self.assertNotIn("settings.local.json", status)
 
 
-class TestMeasure(unittest.TestCase):
-    def runner(self, usage=None, out=None, code=0):
-        seen = {}
-
-        def run(argv, cwd, timeout):
-            seen["argv"], seen["cwd"] = argv, cwd
-            path = os.path.join(cwd, lp.REL_PATH)
-            seen["settings"] = _read(path) if os.path.exists(path) else None
-            seen["claude_md"] = os.path.exists(os.path.join(cwd, "CLAUDE.md"))
-            body = out if out is not None else json.dumps({"is_error": False, "result": "OK", "usage": usage or {}})
-            return code, body, ""
-        run.seen = seen
-        return run
-
-    def test_counts_cached_and_uncached_input(self):
-        run = self.runner({"input_tokens": 2, "cache_creation_input_tokens": 9000, "cache_read_input_tokens": 12222,
-                           "output_tokens": 4})
-        res = lp.measure("default", runner=run)
-        self.assertEqual(res, {"profile": "default", "tokens": 21224, "error": ""})
-        self.assertIsNone(run.seen["settings"])
-        argv = run.seen["argv"]
-        self.assertEqual(argv[argv.index("--model") + 1], "haiku")
-        self.assertIn("--no-session-persistence", argv)
-
-    def test_lean_runs_with_the_profile_in_place_and_the_projects_instructions(self):
-        src = tempfile.mkdtemp()
-        self.addCleanup(lambda: __import__("shutil").rmtree(src, ignore_errors=True))
-        with open(os.path.join(src, "CLAUDE.md"), "w", encoding="utf-8") as fh:
-            fh.write("# project rules\n")
-        run = self.runner({"input_tokens": 1})
-        saved = lp.enabled_user_plugins
-        lp.enabled_user_plugins = lambda *a: ["p@x"]
-        self.addCleanup(setattr, lp, "enabled_user_plugins", saved)
-        lp.measure("lean", source=src, runner=run)
-        self.assertIn("Artifact", run.seen["settings"])
-        self.assertTrue(run.seen["claude_md"])
-        self.assertFalse(os.path.exists(run.seen["cwd"]), "the scratch repo is removed")
-
-    def test_errors_are_reported_not_raised(self):
-        self.assertIn("without JSON", lp.measure("default", runner=self.runner(out="boom", code=1))["error"])
-        self.assertEqual(lp.measure("default", runner=self.runner(
-            out=json.dumps({"is_error": True, "result": "not logged in"})))["error"], "not logged in")
-        with self.assertRaises(ValueError):
-            lp.measure("huge")
-
-
 class TestConfig(unittest.TestCase):
     def test_default_is_off(self):
         self.assertEqual(sd.ShipConfig.from_flow_config({}).launch_profile, "default")
@@ -325,58 +276,6 @@ class TestDriver(ShipCase):
         self.assertTrue(fake.seen)
         self.assertFalse(any(s[3] for s in fake.seen))
         self.assertFalse(os.path.exists(self.settings))
-
-
-class TestBenchmarkCli(unittest.TestCase):
-    """`rein benchmark startup` decides its exit code from the measurement; `claude` is never run."""
-
-    @classmethod
-    def setUpClass(cls):
-        import importlib.machinery
-        import importlib.util
-        path = os.path.join(os.path.dirname(HERE), "plugins", "rein", "bin", "rein")
-        loader = importlib.machinery.SourceFileLoader("rein_cli_bench", path)
-        spec = importlib.util.spec_from_loader("rein_cli_bench", loader)
-        cls.cli = importlib.util.module_from_spec(spec)
-        loader.exec_module(cls.cli)
-
-    def run_cli(self, argv, tokens):
-        saved = (self.cli._profile.measure, self.cli.shutil.which)
-        self.cli._profile.measure = lambda p, **kw: {"profile": p, "tokens": tokens[p], "error": ""}
-        self.cli.shutil.which = lambda name: "/bin/" + name
-        buf = io.StringIO()
-        try:
-            with redirect_stdout(buf):
-                return self.cli.main(["benchmark", "startup"] + argv), buf.getvalue()
-        finally:
-            self.cli._profile.measure, self.cli.shutil.which = saved
-
-    def test_both_profiles_and_the_saving(self):
-        code, out = self.run_cli([], {"default": 59019, "lean": 21224})
-        self.assertEqual(code, 0, out)
-        self.assertIn("64%", out)
-
-    def test_lean_over_the_limit_fails(self):
-        """The trap the profile must never fall into: 533k when ToolSearch is denied."""
-        code, out = self.run_cli(["--profile", "lean"], {"lean": 533541})
-        self.assertEqual(code, 1, out)
-        self.assertIn("OVER the limit of 30000", out)
-
-    def test_the_default_profile_alone_is_bounded_only_when_asked(self):
-        self.assertEqual(self.run_cli([], {"default": 59019, "lean": 21224})[0], 0)
-        self.assertEqual(self.run_cli(["--profile", "default"], {"default": 59019})[0], 1)
-        self.assertEqual(self.run_cli(["--profile", "default", "--max-tokens", "60000"], {"default": 59019})[0], 0)
-
-    def test_json(self):
-        code, out = self.run_cli(["--json", "--profile", "lean"], {"lean": 21224})
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["results"][0]["tokens"], 21224)
-
-    def test_usage(self):
-        for argv in (["benchmark"], ["benchmark", "nope"], ["benchmark", "startup", "--profile", "x"],
-                     ["benchmark", "startup", "--max-tokens", "lots"], ["benchmark", "startup", "--bogus"]):
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(self.cli.main(argv), 2, argv)
 
 
 if __name__ == "__main__":

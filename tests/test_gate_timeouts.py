@@ -1,5 +1,5 @@
 """Each gate slot's timeout comes from its own history: 2x its slowest recent pass, within
-[120 s, 30 min]; without history, the project's ship.gateTimeoutSeconds (or --timeout).
+[120 s, 30 min]; without history, 900 s (or --timeout).
 
 The old bound was one budget per command and 6x that around the whole gate: a hung
 gate could hold a task for 91 minutes.

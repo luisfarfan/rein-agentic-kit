@@ -367,7 +367,7 @@ class Targets(unittest.TestCase):
         path = os.path.join(self.api, "tasks.md")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(self.e3())
-        proc = subprocess.run([sys.executable, REIN, "plan-check", path, "--root", self.api, "--gate"],
+        proc = subprocess.run([sys.executable, REIN, "plan", "--plan", path, "--root", self.api, "--gate"],
                               capture_output=True, text=True)
         report = json.loads(proc.stdout)
         self.assertEqual(proc.returncode, 1)
@@ -378,7 +378,7 @@ class Targets(unittest.TestCase):
         path = os.path.join(self.api, "tasks.md")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(self.e3())
-        proc = subprocess.run([sys.executable, REIN, "tasks", self.api], capture_output=True, text=True)
+        proc = subprocess.run([sys.executable, REIN, "plan", self.api], capture_output=True, text=True)
         tasks = {t["id"]: t for t in json.loads(proc.stdout)["tasks"]}
         self.assertEqual(tasks["T001"]["unit"], "U1")
         self.assertEqual(tasks["T001"]["risk"], ["persistence", "money"])

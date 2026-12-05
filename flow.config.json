@@ -5,12 +5,9 @@
     "testOne": "python3 -m unittest {target}"
   },
   "plan": {
-    "source": "tasks-md",
     "path": "tasks.md"
   },
   "worktree": {
-    "enabled": true,
-    "prefix": "rein-wt",
     "baseBranch": "main"
   }
 }

@@ -63,7 +63,7 @@ RUNNER_CONFIG = {
     "task": ("Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml", "Taskfile.dist.yml",
              "Taskfile.dist.yaml"),
 }
-GATE_COMMANDS = ("lint", "typecheck", "build", "test", "testOne", "testAffected", "testIntegration")
+GATE_COMMANDS = ("lint", "typecheck", "build", "test", "testOne", "testIntegration")
 _RUNNER_CALL = re.compile(r"(?:^|[\s;&|()])(%s)(?=\s|$)" % "|".join(RUNNER_CONFIG))
 HOOK_TIMEOUT = 120
 CLONE_TIMEOUT = 120  # one dependency folder's copy-on-write clone
@@ -833,16 +833,6 @@ def _ref_tips(path: str) -> list:
     return sorted(set(line.strip() for line in out.splitlines() if line.strip()))
 
 
-def outside_watch_names(resolved) -> list:
-    """`gate.outsideWatch` of a resolved (or raw) flow config: the other repos (an Orca repo name, or a
-    directory) whose checkouts a task in this repo also watches. Anything malformed declares none."""
-    gate = resolved.get("gate") if isinstance(resolved, dict) else None
-    declared = gate.get("outsideWatch") if isinstance(gate, dict) else None
-    if not isinstance(declared, list):
-        return []
-    return [n.strip() for n in declared if isinstance(n, str) and n.strip()]
-
-
 def git_toplevel(path: str) -> str:
     """The top of the git checkout `path` is in, or "" when it is in none."""
     if not path or not os.path.isdir(path):
@@ -858,29 +848,15 @@ def entry_id(path: str) -> str:
     return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
-def _raw_config(directory: str) -> dict:
-    try:
-        with open(os.path.join(directory, _detect.CONFIG_NAME), encoding="utf-8") as fh:
-            cfg = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    return cfg if isinstance(cfg, dict) else {}
-
-
-def watched_checkouts(repos, names, config_dirs=()) -> list:
+def watched_checkouts(repos, names) -> list:
     """The checkouts a task watches: those of the repos `names` (the task's own: a quick's repo; a
-    plan's repos) plus the siblings declared by `gate.outsideWatch` in the flow config of each of
-    `config_dirs` (read as written, like `gate.outsideIgnore`). `repos` is Orca's repo list (dicts with `displayName`/`path`) or a
+    plan's repos). `repos` is Orca's repo list (dicts with `displayName`/`path`) or a
     `{name: dict}` map. Every other checkout Orca knows -- another product's, the tool's own -- is
-    someone else's work: watching it only blames the task for sessions that never touched it. A
-    declared sibling that Orca does not know and is not a directory is left out."""
+    someone else's work: watching it only blames the task for sessions that never touched it."""
     listed = list(repos.values()) if isinstance(repos, dict) else list(repos or ())
     by_name = {str(r.get("displayName")): str(r.get("path") or "") for r in listed
                if isinstance(r, dict) and r.get("displayName") and r.get("path")}
     wanted = [n for n in names or () if n]
-    for directory in config_dirs or ():
-        if directory and os.path.isdir(directory):
-            wanted += outside_watch_names(_raw_config(directory))
     paths = []
     for name in wanted:
         path = by_name.get(name) or (name if os.path.isabs(name) and os.path.isdir(name) else "")

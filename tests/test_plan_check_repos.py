@@ -1,10 +1,9 @@
-"""`rein plan-check` on a cross-repo plan: a task's Verification is looked up in ITS repo.
+"""`rein plan --check` on a cross-repo plan: a task's Verification is looked up in ITS repo.
 
 The plan lives in one repo and a task with `Repo: proxima-api` names a test module of
 proxima-api. The unbacked-verification check looked for that module in the plan's repo and
 reported it BLOCKING. A task's repo is the plan repo when it names no other, else
-`plan.repos` in the plan root's flow.config.json (name -> path, relative to the plan root),
-else the plan root's sibling directory of that name. A repo that cannot be found is
+the plan root's sibling directory of that name. A repo that cannot be found is
 reported, never checked against the wrong tree."""
 
 from __future__ import annotations
@@ -46,7 +45,7 @@ class Layout(unittest.TestCase):
         for d in (self.plan_root, self.api):
             os.makedirs(os.path.join(d, "tests"))
         self.touch(self.plan_root, "tests/test_planner_side.py")
-        self.plan = os.path.join(self.plan_root, "openspec", "changes", "demo", "tasks.md")
+        self.plan = os.path.join(self.plan_root, "plans", "demo", "tasks.md")
         os.makedirs(os.path.dirname(self.plan))
         with open(self.plan, "w") as fh:
             fh.write(PLAN)
@@ -82,19 +81,12 @@ class SiblingRepo(Layout):
 
     def test_the_cli_resolves_the_plan_root_from_a_nested_plan_file(self):
         self.touch(self.api, "tests/test_discount_cap.py")
-        out = subprocess.run([sys.executable, REIN, "plan-check", self.plan, "--gate"],
+        out = subprocess.run([sys.executable, REIN, "plan", "--plan", self.plan, "--gate"],
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout)
 
 
 class ConfiguredRepo(Layout):
-    def test_plan_repos_in_the_config_wins_over_the_sibling(self):
-        elsewhere = os.path.join(self.tmp, "checkouts", "api")
-        self.touch(elsewhere, "tests/test_discount_cap.py")
-        with open(os.path.join(self.plan_root, "flow.config.json"), "w") as fh:
-            json.dump({"plan": {"repos": {"proxima-api": "../checkouts/api"}}}, fh)
-        self.assertEqual(self.blocking(self.check()), [])
-
     def test_a_known_path_from_the_caller_is_used(self):
         elsewhere = os.path.join(self.tmp, "orca", "proxima-api")
         self.touch(elsewhere, "tests/test_discount_cap.py")
@@ -110,7 +102,7 @@ class UnknownRepo(Layout):
         notes = [f for f in found if f["taskId"] == "T001"]
         self.assertEqual(len(notes), 1)
         self.assertEqual(notes[0]["severity"], "IMPORTANT")
-        self.assertIn("plan.repos", notes[0]["text"])
+        self.assertIn("not next to", notes[0]["text"])
 
 
 if __name__ == "__main__":
@@ -141,7 +133,7 @@ class OrcaRegisteredRepo(Layout):
 
     def run_cli(self, orca):
         env = dict(os.environ, ORCA_CLI_COMMAND=orca)
-        out = subprocess.run([sys.executable, REIN, "plan-check", self.plan], capture_output=True, text=True,
+        out = subprocess.run([sys.executable, REIN, "plan", "--plan", self.plan, "--check"], capture_output=True, text=True,
                              env=env)
         return json.loads(out.stdout)["findings"]
 

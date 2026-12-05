@@ -1,10 +1,7 @@
 """Execution-event quota guard: captured numbers are not timeless capacity."""
 import copy
-import json
 from pathlib import Path
-import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from types import SimpleNamespace
@@ -126,19 +123,6 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(obj.state.quota_before,{})
         obj.note_quota_before(quota.checked_limits(account(),now=NOW))
         self.assertEqual(obj.state.quota_before['codex']['weekly'],20)
-
-    def test_cli_refuses_delegation_from_stale_saved_limits(self):
-        from tests.test_routing import report
-        root=Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            evidence=Path(tmp)/'report.json'; evidence.write_text(json.dumps(report()))
-            raw=account()
-            raw['result']['rateLimits']['codex']['updatedAt']=(time.time()-86400)*1000
-            limits=Path(tmp)/'limits.json'; limits.write_text(json.dumps(raw))
-            p=subprocess.run([sys.executable,str(root/'plugins/rein/bin/rein'),'route',str(evidence),
-                '--agent','codex','--execution','quick','--limits',str(limits)],capture_output=True,text=True)
-            self.assertEqual(p.returncode,0,p.stderr)
-            self.assertEqual(json.loads(p.stdout)['status'],'capacity_required')
 
 class QuickFreshnessTest(DriverCase):
     def test_explicit_quick_refuses_stale_or_unknown_before_workspace_or_worker(self):

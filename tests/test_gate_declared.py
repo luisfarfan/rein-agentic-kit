@@ -409,11 +409,11 @@ class Malformed(Project):
         if os.path.exists(self.log):
             os.remove(self.log)
 
-    def test_doctor_names_the_error(self):
+    def test_context_names_the_error(self):
         self.init(self.plain(), {"taskTest": "later"})
-        out = self.rein("doctor", self.root).stdout
+        out = self.rein("context", self.root).stdout
         self.assertIn("CONFIG ERROR: gate.taskTest must be one of affected, full, deferred", out)
-        self.assertEqual(len(json.loads(self.rein("doctor", self.root, "--json").stdout)["project"]["gateErrors"]), 1)
+        self.assertEqual(len(json.loads(self.rein("context", self.root, "--json").stdout)["gateErrors"]), 1)
 
     def test_plan_raises_for_every_caller_not_only_the_cli(self):
         resolved = {"commands": {"test": "t"}, "gate": {"taskTest": "later"}}

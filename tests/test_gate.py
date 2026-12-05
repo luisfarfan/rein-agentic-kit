@@ -21,18 +21,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import gate  # noqa: E402
 from review_fixture import record_legacy  # noqa: E402
 
-PLAN = """\
-- [x] T001 Done already
-- [ ] T002 Needs T001
-  - Depends on: T001
-  - Verification: `pytest tests/test_two.py`
-- [ ] T003 Needs T002
-  - Depends on: T002
-- [ ] T004 Supervised
-  - Human review: true
-"""
-
-
 class Tree:
     def __init__(self, files: dict[str, str]):
         self.files = files
@@ -48,54 +36,6 @@ class Tree:
 
     def __exit__(self, *exc):
         self.tmp.cleanup()
-
-
-class TestNextTask(unittest.TestCase):
-    def test_returns_the_first_unblocked_task(self):
-        with Tree({"tasks.md": PLAN}) as root:
-            r = gate.next_task(root)
-        self.assertTrue(r["ready"])
-        self.assertEqual(r["taskId"], "T002")
-        self.assertEqual(r["verification"], "pytest tests/test_two.py")
-        self.assertEqual(r["remaining"], 3)
-
-    def test_a_blocked_task_is_never_offered(self):
-        """T003 depends on T002, which is still open -- offering it would be wrong."""
-        with Tree({"tasks.md": PLAN}) as root:
-            self.assertNotEqual(gate.next_task(root)["taskId"], "T003")
-
-    def test_human_review_is_surfaced_not_hidden(self):
-        plan = "- [ ] T001 Supervised\n  - Human review: true\n"
-        with Tree({"tasks.md": plan}) as root:
-            r = gate.next_task(root)
-        # Still "ready" -- the gate reports the fact; stopping is the caller's
-        # contract. Hiding it here would make the signal un-inspectable.
-        self.assertTrue(r["ready"])
-        self.assertTrue(r["humanReview"])
-
-    def test_not_ready_always_names_a_reason(self):
-        for files, expect in (
-            ({"README.md": "x"}, "no plan"),
-            ({"tasks.md": "- [x] T001 done\n"}, "no pending"),
-        ):
-            with Tree(files) as root:
-                r = gate.next_task(root)
-            self.assertFalse(r["ready"])
-            self.assertIn(expect, r["reason"])
-
-    def test_dependency_cycle_is_reported_and_does_not_hang(self):
-        plan = "- [ ] T001 a\n  - Depends on: T002\n- [ ] T002 b\n  - Depends on: T001\n"
-        with Tree({"tasks.md": plan}) as root:
-            r = gate.next_task(root)
-        self.assertFalse(r["ready"])
-        self.assertEqual(set(r["unresolvableDeps"]), {"T001", "T002"})
-
-    def test_dependency_on_a_nonexistent_id_does_not_deadlock(self):
-        """A typo'd dependency must not park the plan forever."""
-        with Tree({"tasks.md": "- [ ] T001 a\n  - Depends on: T999\n"}) as root:
-            r = gate.next_task(root)
-        self.assertTrue(r["ready"])
-        self.assertEqual(r["taskId"], "T001")
 
 
 CONFIRMED = ("BLOCKING: support/support-chat.component.ts:1898 expected: a newer send response is kept; "

@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""Deterministic gates: what is next, and whether a review still stands.
+"""Deterministic gates: whether a review still stands.
 
-Both exist for the same reason, taken straight from the origin project's
-`change-run-auto`:
+It exists for the reason taken straight from the origin project's `change-run-auto`:
 
     Stop conditions are read from a verifiable signal -- never from the model's
     impression that "this is probably enough".
 
-A loop whose stop condition is an agent setting `done: true` on itself has no
-gate at all; it has a suggestion. `next_task()` answers "is there a task to do,
-and may it be claimed" from the plan alone, and `check_review()` answers "does
-the approval still apply to this code" from content hashes alone. Neither asks a
-model anything.
+`check_review()` answers "does the approval still apply to this code" from content
+hashes alone. It asks no model anything.
 
 The review episode is the second half of the origin project's rule that an
 APPROVED verdict is only valid for the exact state reviewed: if the code changes
@@ -28,6 +24,7 @@ import re
 import stat
 import time
 
+import detect as _detect
 import gitcmd as _gitcmd
 import integration_ready as _ready
 import plan as _plan
@@ -73,69 +70,6 @@ def _parse_finding(raw) -> dict:
 def _normalize_findings(raw_findings) -> list[dict]:
     """Read findings of either shape (old plain strings, new tagged dicts)."""
     return [_parse_finding(f) for f in (raw_findings or [])]
-
-
-# ------------------------------------------------------------- next task --
-
-
-def next_task(root: str = ".", source: str = "", change: str = "", configured: str = "") -> dict:
-    """The deterministic answer to "what may be worked on now".
-
-    `ready` is the signal a bounded loop stops on. It is false for a *reason*,
-    always named, so a caller never has to infer why nothing happened.
-    """
-    plan = _plan.read_plan(root, source=source, change=change, configured=configured)
-    if not plan["exists"]:
-        # `error` already names the real problem (D3) -- for an openspec
-        # source with no change, `path` is "" and there is no location to
-        # report a NOT FOUND at.
-        reason = plan.get("error") or f"no plan at {plan['path']}"
-        return {"ready": False, "reason": reason, "planPath": plan["path"],
-                "taskId": "", "title": "", "humanReview": False, "verification": "",
-                "remaining": 0, "blockedBy": [], "unresolvableDeps": []}
-
-    pending = plan["pending"]
-    ordered, stuck = _plan.order_by_dependencies(pending)
-    done_ids = {t["id"] for t in plan["tasks"] if t["checked"]}
-    pending_ids = {t["id"] for t in pending}
-
-    base = {
-        "planPath": plan["path"],
-        "remaining": len(pending),
-        "unresolvableDeps": stuck,
-        "blockedBy": [],
-        "taskId": "",
-        "title": "",
-        "humanReview": False,
-        "verification": "",
-    }
-
-    if not pending:
-        return {**base, "ready": False, "reason": "no pending tasks"}
-
-    for task in ordered:
-        # A dependency that is neither done nor still pending does not exist:
-        # treat it as satisfied rather than deadlocking on a typo'd id.
-        unmet = [d for d in task.get("dependsOn", []) if d in pending_ids and d not in done_ids]
-        if unmet:
-            continue
-        return {
-            **base,
-            "ready": True,
-            "reason": "",
-            "taskId": task["id"],
-            "title": task["title"],
-            "humanReview": bool(task.get("humanReview")),
-            "verification": task.get("verification", ""),
-        }
-
-    first = ordered[0]
-    return {
-        **base,
-        "ready": False,
-        "reason": f"every pending task is blocked by an unfinished dependency (e.g. {first['id']})",
-        "blockedBy": [d for d in first.get("dependsOn", []) if d not in done_ids],
-    }
 
 
 # ---------------------------------------------------------- review episode --
@@ -330,7 +264,7 @@ def moved_files(root: str, old: str, new: str) -> list:
 def plan_paths(root: str, change: str = "") -> list:
     """Every `Paths:` glob of the change's plan; [] when there is no readable plan."""
     try:
-        plan = _plan.read_plan(root, change=change)
+        plan = _detect.read_plan(root, change=change)
     except Exception:  # a plan that cannot be read adds no scope; the reviewed files still count
         return []
     out = []
@@ -699,11 +633,6 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
                     setup, failed, passed, ignored)
 
 
-# ------------------------------------------------------- claimability --
-# `next_task` answers "what may be worked on now" from the PLAN alone; claimability adds whether the gate the
-# task will be judged against can run at all (fresh while the resolved command is still the one recorded).
-
-
 # ------------------------------------------------------------- render --
 # "The tests pass but the UI is broken": every frontend subtype has `verifyPolicy.mode = "rendered"`, so a real
 # browser render must be OBSERVED, not inferred from a green suite.
@@ -739,79 +668,6 @@ def decide_render_outcome(render: dict = None) -> dict:
     if not evidence:
         return {"failed": True, "reason": "rendered=true but evidence is empty"}
     return {"failed": False, "reason": ""}
-
-
-def monorepo_unconfigured(resolved: dict) -> bool:
-    """A monorepo root with no sub-project chosen, so nothing resolves."""
-    r = resolved or {}
-    return r.get("stack") == "monorepo" and bool(r.get("missingCommands"))
-
-
-def decide_claimable(
-    result: dict,
-    verify_state: dict = None,
-    commands: dict = None,
-    monorepo_unconfigured: bool = False,
-) -> dict:
-    """`next_task`'s answer, plus whether its gate can actually run. Pure.
-
-    Blocks on a KNOWN-uninvocable test command, warns on lint/typecheck, and
-    when nothing is known says so via `gateProven: False` WITHOUT blocking.
-
-    That last choice is deliberate and it is the opposite of the rule in
-    `decide_gate`. Refusing to claim a task because nobody has run `rein
-    verify` yet would make this unusable on a fresh checkout -- friction that
-    gets the whole command bypassed, which is worse than an unproven gate.
-    Reporting is this command's job; proving is `rein gate`'s, and that one
-    runs the commands rather than reading about them.
-    """
-    out = dict(result or {})
-    warnings = list(out.get("warnings") or [])
-    resolved = commands or {}
-    recorded = ((verify_state or {}).get("results") or {})
-
-    def slot(name):
-        """The recorded outcome for `name`, only if it is still about the
-        command that would run now."""
-        vr = recorded.get(name) or {}
-        if not vr:
-            return None
-        if vr.get("command") != resolved.get(name):
-            return None
-        return vr
-
-    if monorepo_unconfigured:
-        out["ready"] = False
-        out["reason"] = ('this is a monorepo root with no sub-project chosen -- set "subproject" in '
-                         "flow.config.json before any mechanical gate can resolve at all")
-        out["gateProven"] = False
-        out["warnings"] = warnings
-        return out
-
-    test = slot("test")
-    if test is not None and not test.get("invocable", True):
-        out["ready"] = False
-        out["reason"] = (f"the test command is not invocable ({test.get('outcome') or 'unknown'}) -- "
-                         "no implementer is paid to work toward a gate that cannot pass")
-        out["gateProven"] = False
-        out["warnings"] = warnings
-        return out
-
-    for name in ("lint", "typecheck"):
-        vr = slot(name)
-        if vr is not None and not vr.get("invocable", True):
-            warnings.append(f"{name} is not invocable ({vr.get('outcome') or 'unknown'}) -- "
-                            "carried, not required to claim a task")
-
-    if test is None:
-        out["gateProven"] = False
-        out["gateReason"] = ("no fresh `rein verify` for the test command -- run `rein gate` to prove it "
-                             "rather than assuming it")
-    else:
-        out["gateProven"] = True
-
-    out["warnings"] = warnings
-    return out
 
 
 def _verdict(decision, exit_code, reason, setup, failed, passed, ignored) -> dict:

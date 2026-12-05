@@ -1,6 +1,6 @@
 """The README drifted from the CLI twice, and both times a person hit it.
 
-It told readers to run `rein doctor` in a terminal where `rein` does not
+It told readers to run `rein context` in a terminal where `rein` does not
 exist, and it printed `claude plugin update rein`, which answers
 `Plugin "rein" not found`. Both were reported by someone following it.
 

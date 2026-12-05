@@ -4,7 +4,7 @@
 Why a CLI and not agent exploration: the whole point of this kit is that context
 re-reads are the bill. An agent that greps around to figure out "is this pnpm or
 npm, vitest or jest" burns turns to rediscover something deterministic. One
-`rein detect` call answers it in a single bash round-trip.
+`rein context` call answers it in a single bash round-trip.
 
 Precedence (highest wins):
   1. flow.config.json          -- explicit intent, always wins
@@ -119,7 +119,7 @@ def _infra_files(root: str) -> list[str]:
     plan-only guarantee unreachable for most real infra repos while looking
     fixed. Depth is bounded at two levels on purpose: it reaches `envs/prod/` and
     `deploy/terraform/` -- the layouts named above -- while a full walk would make
-    every `rein detect` pay for a recursive scan of the whole tree. Deeper than
+    every `rein context` pay for a recursive scan of the whole tree. Deeper than
     that, set `subtypes` in flow.config.json.
     """
     import glob as _glob
@@ -254,7 +254,7 @@ def _find_subprojects(root: str) -> list[str]:
     manifest -- only consulted when `root` itself has none.
 
     Bounded and dir-skipped the same way `_infra_files` is, and for the same
-    reason: an unbounded walk would make every `rein detect` pay for a
+    reason: an unbounded walk would make every `rein context` pay for a
     recursive scan of the whole tree. A directory that matches is not
     descended into further -- its own subdirectories belong to THAT
     sub-project, not to this scan.
@@ -481,50 +481,11 @@ def _autodetect(root: str) -> dict:
 # ------------------------------------------------------------------ resolve --
 
 
-def _detect_plan_source(root: str) -> str:
-    if os.path.isdir(os.path.join(root, "openspec", "changes")):
-        return "openspec"
-    if _exists(root, "tasks.md", "TASKS.md"):
-        return "tasks-md"
-    return "tasks-md"
-
-
-# `capabilities` mixes two facts that behave differently, and reading it as one
-# flat list is a real bug this kit already hit. Most entries are PATH probes --
-# `git`, `node`, `openspec` -- and they are the same wherever you stand on this
-# machine. `openspec-project` is about the DIRECTORY that was passed:
-#
-#   openspec-project   openspec/ exists here (the repo uses openspec's layout)
-#
-# loop.js detected capabilities in the base repo and then had its agents work in
-# a WORKTREE, so every graph command answered "graph file not found" -- the
-# capability was true, about the wrong directory. Its fix was two functions that
-# refused to trust the base list. The rule underneath is simpler and needs no
-# function: re-detect where the tools will actually run, and if you cannot, at
-# least know which entries do not travel. `capabilityScope` says it directly.
-DIRECTORY_SCOPED_CAPABILITIES = ("openspec-project",)
-
-
-def directory_scoped(capabilities: list = None) -> list[str]:
-    """The subset of `capabilities` that is only true for the directory it was
-    detected in. Everything else is a property of the machine."""
-    return [c for c in (capabilities or []) if c in DIRECTORY_SCOPED_CAPABILITIES]
-
-
-def _capabilities(root: str) -> list[str]:
+def _capabilities() -> list[str]:
+    """Which of the optional tools are on this machine's PATH."""
     import shutil
 
-    caps = [c for c in ("openspec", "bd", "just", "git", "node", "python3") if shutil.which(c)]
-    if os.path.isdir(os.path.join(root, "openspec")):
-        caps.append("openspec-project")
-    return caps
-
-
-def _capability_scope(capabilities: list) -> dict:
-    """`{"machine": [...], "repo": [...]}`: the entries of `capabilities` that are a tool on this machine,
-    and those that are something this repository has."""
-    repo = directory_scoped(capabilities)
-    return {"machine": [c for c in capabilities if c not in repo], "repo": repo}
+    return [c for c in ("bd", "just", "git", "node", "python3") if shutil.which(c)]
 
 
 # ------------------------------------------------------- project boundary --
@@ -746,6 +707,62 @@ def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------- states --
+
+STATES = ("detected", "declared", "verified", "unknown", "unavailable")
+
+
+def _states(result: dict) -> dict:
+    """Each fact REIN reports, in one of five states: `detected` (inferred from files), `declared` (from
+    flow.config.json), `verified` (REIN ran it green on this machine: the history `verified` reports),
+    `unknown` (it could not be determined: `consequence` says what follows) or `unavailable` (determined
+    absent). A view over the fields above, not a second source: nothing here is stored or read back."""
+    commands, sources, passed, gate = result["commands"], result["commandSources"], result["verified"], result["gate"]
+    boundary, branch = result["boundary"], result["integrationBranch"]
+    consequence = {item["what"]: item["consequence"] for item in result["unknown"]}
+
+    slots = {}
+    for slot in sorted(commands):
+        if not _is_set(commands, slot):
+            continue
+        state = ("verified" if isinstance(passed.get(slot), dict)
+                 else "declared" if sources.get(slot) == "flow.config.json" else "detected")
+        slots[slot] = {"state": state, "command": commands[slot]}
+    lacking = {"testOne": "a plan's test target cannot be run on its own",
+               "lint": "rein gate has no lint step", "typecheck": "rein gate has no typecheck step"}
+    for slot in ("test", "testOne", "lint", "typecheck"):
+        if not _is_set(commands, slot):
+            slots[slot] = {"state": "unknown", "consequence": consequence.get("test command") if slot == "test"
+                           else lacking[slot]}
+
+    out = {"commands": slots}
+    for name, found, nothing in (
+        ("ci", boundary["ci"], "no CI definition in the repository"),
+        ("hooks", boundary["hooks"], "no commit hook to re-run"),
+    ):
+        out[name] = ({"state": "detected", "files": found["files"]} if found["present"]
+                     else {"state": "unavailable", "consequence": nothing})
+    if boundary["queue"]["present"]:
+        out["certifier"] = {"state": "declared", "value": gate.get("integrationReady")}
+    elif boundary["ci"]["present"]:
+        out["certifier"] = {"state": "unknown", "consequence": "a pipeline exists but REIN does not read it: "
+                            "declare gate.integrationReady to name what certifies"}
+    else:
+        out["certifier"] = {"state": "unavailable", "consequence": consequence.get("CI and integration queue", "")}
+    if branch["name"]:
+        out["integrationBranch"] = {"state": "declared" if branch["source"] == "config" else "detected",
+                                    "value": branch["name"], "source": branch["source"]}
+    else:
+        out["integrationBranch"] = {"state": "unknown", "consequence": consequence.get("integration branch", "")}
+    if not _is_set(commands, "test"):
+        out["testSelector"] = {"state": "unavailable", "consequence": "there is no test command to select from"}
+    elif gate.get("affected"):
+        out["testSelector"] = {"state": "declared", "value": gate["affected"]}
+    else:
+        out["testSelector"] = {"state": "unknown", "consequence": consequence.get("gate.affected strategy", "")}
+    return out
+
+
 # ------------------------------------------------------------- verify policy --
 
 
@@ -778,7 +795,7 @@ def _browser_tools(root: str) -> list[str]:
     """Which rendered-verification tools this PROJECT can actually reach.
 
     Deliberately project-local only (never the operator's machine or home
-    directory): the same `rein detect` call must give the same answer for
+    directory): the same `rein context` call must give the same answer for
     everyone who clones the project, and it must be reproducible in a throwaway
     temp tree for tests. Naming a tool nobody here can use is worse than
     naming none.
@@ -1000,36 +1017,7 @@ def _is_downgrade(detected: str, requested: str) -> bool:
     return requested == "unit" and detected in ("rendered", "plan-only")
 
 
-def _downgrade_verdict(until: str, today: str = "") -> dict:
-    """Is a dated downgrade still in force?
-
-    `today` is injected so this is decidable by a test rather than by the
-    calendar the test happens to run on.
-    """
-    import datetime
-
-    today = today or datetime.date.today().isoformat()
-    raw = str(until or "").strip()
-
-    if not raw:
-        return {"honoured": False, "until": "", "reason": "carries no expiry date"}
-    try:
-        expires = datetime.date.fromisoformat(raw)
-    except ValueError:
-        return {"honoured": False, "until": raw,
-                "reason": f"has an unreadable expiry {raw!r} (expected YYYY-MM-DD)"}
-    try:
-        now = datetime.date.fromisoformat(today)
-    except ValueError:  # pragma: no cover -- only a caller passing nonsense
-        now = datetime.date.today()
-
-    if expires < now:
-        return {"honoured": False, "until": raw, "reason": f"expired on {raw}"}
-    return {"honoured": True, "until": raw, "reason": ""}
-
-
-def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg: dict,
-                   today: str = "") -> tuple[dict, list[str]]:
+def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg: dict) -> tuple[dict, list[str]]:
     cfg_verify = cfg.get("verify") or {}
     raw_mode = str(cfg_verify.get("mode") or "").strip()
 
@@ -1066,31 +1054,15 @@ def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg
     tools: list[str] = []
     warnings: list[str] = []
 
-    # A downgrade is still allowed -- sometimes a frontend genuinely has no way
-    # to render in CI yet -- but it now expires. `verify.mode: "unit"` sat in
-    # proxima-storefront-v2's flow.config.json on an Astro app, two lines below
-    # the `subtypes: ["frontend", "astro"]` it contradicted, and turned off the
-    # one gate that catches "the tests pass but the UI is broken". Nothing
-    # failed, nothing warned, and it stayed.
-    #
-    # An exception without an expiry is not an exception, it is the new
-    # default. So this one carries a date and enforces it: past it, or without
-    # one, the detected mode comes back.
+    # A mode weaker than the detected one is never taken: `verify.mode: "unit"` once sat on an Astro
+    # app two lines below the `subtypes: ["frontend", "astro"]` it contradicted and turned off the one
+    # gate that catches "the tests pass but the UI is broken". Asking for MORE needs nothing.
     if _is_downgrade(detected, mode):
-        verdict = _downgrade_verdict(cfg_verify.get("until"), today)
-        if verdict["honoured"]:
-            warnings.append(
-                f"verify.mode is downgraded from the detected {detected!r} to {mode!r} "
-                f"until {verdict['until']} -- after that date {detected!r} applies again"
-            )
-        else:
-            warnings.append(
-                f"verify.mode {mode!r} is weaker than the detected {detected!r} and "
-                f"{verdict['reason']}, so {detected!r} applies. To opt out for a while, add "
-                f'"until": "YYYY-MM-DD" next to "mode" in flow.config.json -- an exception '
-                f"without an expiry is not an exception, it is the new default"
-            )
-            mode = detected
+        warnings.append(
+            f"verify.mode {mode!r} is weaker than the detected {detected!r}, so {detected!r} applies. "
+            f"If detection is wrong, set `subtypes` in flow.config.json"
+        )
+        mode = detected
 
     if bad_mode:
         warnings.append(
@@ -1142,7 +1114,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
 
     `facts` adds what REIN knows about the project around itself (`boundary`, `agentFiles`,
     `integrationBranch`, `verified`, `unknown`). Those ask git and read the duration history -- a handful
-    of subprocesses -- which is nothing for one `rein detect`, and too much for a driver that resolves the
+    of subprocesses -- which is nothing for one `rein context`, and too much for a driver that resolves the
     same tree many times a minute and reads only commands and config: it passes `facts=False`."""
     root = os.path.abspath(root)
     auto = _autodetect(root)
@@ -1240,11 +1212,8 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         else:
             sources[slot] = "autodetect"
 
-    models = {"aux": "haiku", "impl": "sonnet", "review": "opus", **(cfg.get("models") or {})}
-    limits = {"maxTaskSteps": 8, "maxReviewRounds": 3, **(cfg.get("limits") or {})}
-    worktree = {"enabled": True, "prefix": "rein-wt", **(cfg.get("worktree") or {})}
-    plan = {"source": _detect_plan_source(root), "path": "", **(cfg.get("plan") or {})}
-    tracker = {"kind": "none", **(cfg.get("tracker") or {})}
+    plan_cfg = cfg.get("plan") if isinstance(cfg.get("plan"), dict) else {}
+    plan = {"path": str(plan_cfg.get("path") or "")}
     # A chosen sub-project's subtypes drive the ROOT's verify policy / serve
     # block (finding 6): the manifest-less monorepo root has none of its own,
     # so falling through to `auto.get("subtypes")` here would silently keep
@@ -1270,7 +1239,6 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
     if serve is not None and not serve["command"]:
         missing_commands.append("serve")
 
-    capabilities = _capabilities(root)
     result = {
         "schema": 1,
         "root": root,
@@ -1286,15 +1254,12 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         "subproject": subproject_choice,
         "missingCommands": missing_commands,
         "plan": plan,
-        "tracker": tracker,
-        "models": models,
-        "limits": limits,
-        "worktree": worktree,
+        # Only `worktree.baseBranch` is read (the integration-branch fallback in project_brief).
+        "worktree": cfg.get("worktree") if isinstance(cfg.get("worktree"), dict) else {},
         "ship": cfg.get("ship") if isinstance(cfg.get("ship"), dict) else {},
         # Gate tuning (env per worktree, affected tests, ...): read by gate_env / gate_run.
         "gate": cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {},
-        "capabilities": capabilities,
-        "capabilityScope": _capability_scope(capabilities),
+        "capabilities": _capabilities(),
         "verifyPolicy": verify_policy,
     }
     if facts:
@@ -1306,12 +1271,21 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
             "verified": _verified(root, commands),
         })
         result["unknown"] = _unknown(root, result, boundary)
+        result["states"] = _states(result)
     if subprojects:
         result["subprojects"] = subprojects
     if serve is not None:
         result["serve"] = serve
     if verify_warnings:
         result["verifyWarnings"] = verify_warnings
+    if "source" in plan_cfg:
+        # The plan is a plain tasks file now: say what to write instead of guessing a layout.
+        hint = (
+            'set plan.path instead, e.g. "plan": {"path": "openspec/changes/{change}/tasks.md"}'
+            if plan_cfg["source"] == "openspec"
+            else 'delete it (the plan is `plan.path`, default tasks.md)'
+        )
+        result["planErrors"] = [f'flow.config.json "plan.source" was removed: {hint}']
     # A malformed gate.alwaysRun / gate.areas: reported here and refused by the gate
     # (gate_declared). Present only when there is one, so a valid config resolves exactly as before.
     gate_errors = _gate_declared.errors(result)
@@ -1324,6 +1298,17 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         if review_errors:
             result["reviewErrors"] = review_errors
     return result
+
+
+def read_plan(root: str = ".", change: str = "", path: str = "", cfg: dict = None) -> dict:
+    """The plan of `root`: `path` (a `--plan` file), else the resolved `plan.path`, else `<root>/tasks.md`.
+    A config that still carries the removed `plan.source` is refused with the `plan.path` to write."""
+    import plan as _plan
+
+    cfg = cfg if cfg is not None else resolve(root, facts=False)
+    if cfg.get("planErrors"):
+        return _plan.no_plan(change, "", cfg["planErrors"][0])
+    return _plan.read_plan(root, change=change, configured=path or (cfg.get("plan") or {}).get("path", ""))
 
 
 if __name__ == "__main__":

@@ -24,7 +24,6 @@ import gate  # noqa: E402
 import orca_client  # noqa: E402
 import ship  # noqa: E402
 import ship_state  # noqa: E402
-import token_report  # noqa: E402
 from orca_client import OrcaClient  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "orca")
@@ -32,7 +31,6 @@ ENV = {"ORCA_TERMINAL_HANDLE": "term_coordinator"}
 # Every driver these tests start records its live workers in a host-wide registry (worker_leases):
 # never the owner's real one, which live ship runs on this machine also use.
 os.environ.setdefault("REIN_STATE_DIR", tempfile.mkdtemp(prefix="rein-test-state-"))
-os.environ.setdefault("REIN_EVENTS_DIR", tempfile.mkdtemp(prefix="rein-test-events-"))
 
 PLAN = """# Change: demo
 
@@ -301,10 +299,7 @@ class ShipCase(unittest.TestCase):
         self.write_plan(PLAN)
         self.state_file = os.path.join(self.root, ".rein", "ship", "demo.json")
         self.wt = os.path.join(self.tmp.name, "wt")
-        self.ledger = os.path.join(self.tmp.name, "runs.jsonl")
-        self._saved = (ship._tr.PROJECTS, ship._tr.LEDGER_PATH, ship.changed_files, ship.run_task_verification)
-        ship._tr.PROJECTS = os.path.join(self.tmp.name, "projects")
-        ship._tr.LEDGER_PATH = self.ledger
+        self._saved = (ship.changed_files, ship.run_task_verification)
         ship.changed_files = lambda path, base: ["src/%s.py" % os.path.basename(path)]
         self.verifications = []  # (command, path) of every task verification the driver ran
 
@@ -331,7 +326,7 @@ class ShipCase(unittest.TestCase):
         self.clock_value = 1000.0
 
     def _restore(self):
-        ship._tr.PROJECTS, ship._tr.LEDGER_PATH, ship.changed_files, ship.run_task_verification = self._saved
+        ship.changed_files, ship.run_task_verification = self._saved
         ship._guard.check = self._real_guard_check
         ship._guard.config_snapshot, ship._guard.config_drift = self._real_config
 
@@ -340,17 +335,15 @@ class ShipCase(unittest.TestCase):
             fh.write(text)
 
     def watch(self, *siblings):
-        """Declare `gate.outsideWatch` in the plan root: repos the plan does not name but whose
-        checkouts the guard also watches."""
-        path = os.path.join(self.root, "flow.config.json")
-        try:
-            with open(path, encoding="utf-8") as fh:
-                cfg = json.load(fh)
-        except (OSError, ValueError):
-            cfg = {}
-        cfg.setdefault("gate", {})["outsideWatch"] = list(siblings)
+        """Name repos the plan does not give work to but whose checkouts the guard also watches:
+        a task of each already ticked in the plan, which a plan's repos include."""
+        path = os.path.join(self.root, "tasks.md")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        for n, repo in enumerate(siblings):
+            text += "\n- [x] T9%02d Done earlier in %s\n  - Repo: %s\n  - Verification: `pnpm test`\n" % (n, repo, repo)
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh)
+            fh.write(text)
 
     def clock(self):
         self.clock_value += 1
@@ -391,16 +384,6 @@ class TestGateTimeout(ShipCase):
         self.run_ship(fake, gates)
         self.assertTrue(gates.timeouts)
         self.assertEqual(set(gates.timeouts), {900.0})
-
-    def test_driver_passes_the_configured_gate_timeout(self):
-        with open(os.path.join(self.root, "flow.config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"ship": {"gateTimeoutSeconds": 1200}}, fh)
-        gates = scripted_gate()
-        fake = FakeOrca(self.root)
-        fake.on_audit = self.approve_audit()
-        self.run_ship(fake, gates)
-        self.assertTrue(gates.timeouts)
-        self.assertEqual(set(gates.timeouts), {1200})
 
     def _stub_run(self, result=None, exc=None):
         seen = {}
@@ -636,7 +619,7 @@ class TestGatesAndQuestions(ShipCase):
 
 class TestResume(ShipCase):
     def saved_state(self, **kw):
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         for k, v in kw.items():
             setattr(state, k, v)
@@ -707,7 +690,7 @@ class TestLostDone(ShipCase):
 
     def held_state(self, status, question=True):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -855,7 +838,7 @@ class TestLostDone(ShipCase):
 class TestNextAction(ShipCase):
     def running_state(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -922,7 +905,7 @@ class TestGateDurability(ShipCase):
 
     def one_task_state(self, **task_kw):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -978,47 +961,6 @@ class TestGateDurability(ShipCase):
         fake = FakeOrca(self.root, autocomplete=False)
         self.assertEqual(self.run_ship(fake, scripted_gate()), 1)  # nothing left to do: the run ends
         self.assertEqual([c for c in fake.calls if c[:2] == ["orchestration", "gate-create"]], [])
-
-    def test_resume_supersedes_an_old_audit_exhausted_gate_and_fix_recovers_the_findings(self):
-        """A gate opened by the older Rein offers only accept/reject and stored no findings."""
-        state = self.one_task_state(status="done")
-        state.phase, state.audit_rounds, state.audit_root = "auditing", 1, self.wtpath("proxima-api")
-        state.gates["gate_old"] = {"task_id": None, "kind": "audit_exhausted", "message_id": "",
-                                   "audit": "", "holder_task": "h_old"}
-        ship_state.save(state, self.state_file)
-        self.approve_audit("CHANGES_REQUESTED", ["BLOCKING: broken thing", "NIT: style"])()
-        fake = FakeOrca(self.root, autocomplete=False)
-        fake.gates.append({"id": "gate_old", "task_id": "h_old", "question": "still blocking",
-                           "options": '["accept", "reject"]', "status": "pending", "resolution": None})
-        fake.pending = [lambda f: f.resolve_gate(1, "fix") or []]
-        with self.assertRaises(Drained):
-            self.run_ship(fake, scripted_gate())
-        creates = [c for c in fake.calls if c[:2] == ["orchestration", "gate-create"]]
-        self.assertEqual(len(creates), 1)
-        self.assertEqual(_flag(creates[0], "--options"), '["fix", "accept", "reject"]')
-        self.assertEqual(_flag(creates[0], "--question"), "still blocking")
-        self.assertNotIn("gate_old", ship_state.load(self.state_file).gates)
-        self.assertEqual(fake.gates[0]["status"], "pending", "the old gate is never resolved with a verdict")
-        final = ship_state.load(self.state_file)
-        self.assertEqual(final.extra_audit_rounds, 1)
-        fixes = [t for t in final.tasks.values() if t.id.startswith("AUDIT2-")]
-        self.assertTrue(fixes)
-        self.assertIn("BLOCKING: broken thing", fixes[0].last_failure)
-        self.assertIn("NIT: style", fixes[0].last_failure)
-
-    def test_resume_leaves_a_current_audit_exhausted_gate_alone(self):
-        state = self.one_task_state(status="done")
-        state.phase, state.audit_rounds = "auditing", 1
-        state.gates["gate_new"] = {"task_id": None, "kind": "audit_exhausted", "message_id": "",
-                                   "audit": "", "holder_task": "h"}
-        ship_state.save(state, self.state_file)
-        fake = FakeOrca(self.root, autocomplete=False)
-        fake.gates.append({"id": "gate_new", "task_id": "h", "question": "q",
-                           "options": '["fix", "accept", "reject"]', "status": "pending", "resolution": None})
-        with self.assertRaises(Drained):
-            self.run_ship(fake, scripted_gate())
-        self.assertEqual([c for c in fake.calls if c[:2] == ["orchestration", "gate-create"]], [])
-        self.assertIn("gate_new", ship_state.load(self.state_file).gates)
 
     def test_a_lost_gate_of_a_task_with_a_held_worker_comes_back_as_a_timeout_gate(self):
         """So the owner's retry/skip stops that worker and waits for proof, instead of releasing it blind."""
@@ -1103,7 +1045,7 @@ class TestGateHolder(ShipCase):
 
     def test_a_run_level_gate_uses_a_holder_too(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id, state.phase = "run_1", "braked"
         ship_state.save(state, self.state_file)
@@ -1118,7 +1060,7 @@ class TestGateHolder(ShipCase):
 
     def test_a_task_create_without_an_id_is_logged_and_retried_not_a_crash(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id, state.phase = "run_1", "braked"
         ship_state.save(state, self.state_file)
@@ -1148,7 +1090,7 @@ class TestGateHolder(ShipCase):
         (gate,) = ship_state.load(self.state_file).gates.values()
         holder_id = next(t for t, v in fake.tasks.items() if v["title"] == "gate question T001")
         self.assertEqual(gate["holder_task"], holder_id)
-        state = ship_state.from_plan(ship._plan.read_plan(self.root, source="tasks-md", change="demo"), "plan-repo")
+        state = ship_state.from_plan(ship._plan.read_plan(self.root, change="demo"), "plan-repo")
         state.pending_gates = [{"task_id": None, "kind": "brake", "options": [], "question": "q", "holder_task": "task_h"}]
         ship_state.save(state, self.state_file)
         self.assertEqual(ship_state.load(self.state_file).pending_gates[0]["holder_task"], "task_h")
@@ -1157,7 +1099,7 @@ class TestGateHolder(ShipCase):
 class TestAuditSupervision(ShipCase):
     def audit_state(self, **kw):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id, state.phase, state.audit_dispatch = "run_1", "auditing", "d_audit"
         state.audit_root = self.wtpath("proxima-api")
@@ -1340,7 +1282,7 @@ class TestAuditVerdictLocation(ShipCase):
     def test_an_episode_in_the_plan_repo_is_not_a_verdict(self):
         fake = FakeOrca(self.root, autocomplete=False)
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id, state.phase, state.audit_dispatch = "run_1", "auditing", "d_audit"
         state.audit_root = self.wtpath("proxima-api")
@@ -1459,7 +1401,7 @@ class TestTimeouts(ShipCase):
 
     def timed_out_state(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -1688,20 +1630,11 @@ class TestHumanReview(ShipCase):
 
 
 class TestQuotaMeasurement(ShipCase):
-    """I10: the first quota snapshot is persisted; the usage delta reaches the ledger row."""
+    """I10: the first quota snapshot is persisted; the run's summary reports the usage delta."""
 
-    def seed_transcript(self, path):
-        folder = os.path.join(ship._tr.PROJECTS, ship.re.sub(r"[^A-Za-z0-9]", "-", path))
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "agent-a.jsonl"), "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"message": {"model": "claude-sonnet-5", "usage": {
-                "input_tokens": 5, "output_tokens": 1, "cache_read_input_tokens": 10,
-                "cache_creation_input_tokens": 0}}}) + "\n")
-
-    def test_quota_before_is_persisted_once_and_the_ledger_row_carries_the_delta(self):
+    def test_quota_before_is_persisted_once_and_the_run_reports_the_delta(self):
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit()
-        self.seed_transcript(self.wtpath("proxima-api"))
         real = fake._answer
         calls = {"n": 0}
 
@@ -1718,10 +1651,6 @@ class TestQuotaMeasurement(ShipCase):
         self.assertEqual({w: state.quota_before["claude"][w] for w in ('session', 'weekly')},
                          {"session": 1.0, "weekly": 11.0})
         self.assertIn('_quota_epoch', state.quota_before['claude'])
-        rows = token_report.read_ledger(self.ledger)
-        row = next(r for r in rows if r["wf_id"].endswith("proxima-api"))
-        self.assertGreater(row["quota"]["claude"]["weekly"], 0)
-        self.assertEqual(row["quota"]["claude"]["session"], 0.0)
         self.assertIn("usage claude:", self.out)
 
     def test_a_braked_codex_dispatches_to_antigravity(self):
@@ -1753,7 +1682,7 @@ class TestQuotaMeasurement(ShipCase):
 
     def test_the_snapshot_survives_a_resume(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         state.quota_before = {"claude": {"session": 3.0, "weekly": 4.0}, "codex": {"session": None, "weekly": None}}
@@ -1775,7 +1704,7 @@ class TestFinishAndResumeSafety(ShipCase):
 
     def test_resume_does_not_retry_a_dispatch_missing_from_worker_list_without_proof(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -1795,7 +1724,7 @@ class TestFinishAndResumeSafety(ShipCase):
 
     def test_resume_retries_a_missing_dispatch_once_orca_confirms_it_settled(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -1815,7 +1744,7 @@ class TestFinishAndResumeSafety(ShipCase):
 
     def test_a_paused_run_keeps_supervising_a_running_worker_then_exits(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id, state.phase = "run_1", "braked"
         t1 = state.tasks["T001"]

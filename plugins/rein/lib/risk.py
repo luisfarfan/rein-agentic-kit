@@ -1,4 +1,4 @@
-"""One definition of risk, used by `rein status`, `rein plan-check`, Quick and Ship.
+"""One definition of risk, used by `rein status`, `rein plan --check`, Quick and Ship.
 
 A change is risky when the plan declares `Risk` on any task, OR a file changed since the base (or a
 `Paths:` glob of a task) falls in a path class built from the `Risk` vocabulary. The classes match

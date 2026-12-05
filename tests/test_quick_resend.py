@@ -38,6 +38,7 @@ class Resend(Case):
 
     def set(self, **fields):
         record = self.record()
+        record.setdefault("brief", "arregla x\nIteramos juntos")
         record.update(fields)
         for k in [k for k, v in fields.items() if v is None]:
             record.pop(k)
@@ -52,12 +53,11 @@ class Resend(Case):
         self.assertEqual(orca.sent(), [("term_worker", "arregla x\nIteramos juntos")])
         self.assertEqual(self.record()["resent_at"], 9.0)
 
-    def test_a_record_without_a_brief_rebuilds_it(self):
+    def test_a_record_without_a_brief_has_nothing_to_send(self):
+        self.set(brief=None)
         orca = Orca()
-        self.assertEqual(quick_inbox.resend(self.ws, self.client(orca), say=self.out.append), 0, self.text())
-        (_, text), = orca.sent()
-        self.assertTrue(text.startswith("arregla x"))
-        self.assertIn("rein quick done", text)
+        self.assertEqual(quick_inbox.resend(self.ws, self.client(orca), say=self.out.append), 1)
+        self.assertEqual(orca.sent(), [])
 
     def test_without_a_recorded_terminal_the_only_agent_tab_is_used(self):
         self.set(terminal=None)
@@ -77,6 +77,7 @@ class Resend(Case):
                                             say=self.out.append), 0)
 
     def test_an_orca_failure_is_126(self):
+        self.set()
         self.assertEqual(quick_inbox.resend(self.ws, self.client(Orca(fail_send=True)), say=self.out.append), 126)
 
     def test_no_quick_task_is_1(self):

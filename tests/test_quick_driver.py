@@ -928,13 +928,6 @@ class DoneGateTests(DoneCase):
         self.assertEqual(_beyond_tidying(orca.calls), [])  # no audit, no Orca
         self.assertEqual(self.audit_rounds(), 0)
 
-    def test_gate_timeout_comes_from_the_config(self):
-        cfg = dict(CONFIG, ship=dict(CONFIG["ship"], gateTimeoutSeconds=42))
-        self.make_repo(config=cfg)
-        self.write("src/foo.ts", "v2\n")
-        _, run, _ = self.done()
-        self.assertEqual({c[3] for c in run.calls}, {42})
-
     def test_red_shows_error_lines_only(self):
         self.make_repo()
         self.write("src/foo.ts", "v2\n")

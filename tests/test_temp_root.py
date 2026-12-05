@@ -74,12 +74,12 @@ class Plan(unittest.TestCase):
             plan = os.path.join(root, "tasks.md")
             with open(plan, "w") as fh:
                 fh.write("# Change: demo\n\n- [ ] T001 Do it\n  - Repo: x\n  - Verification: `true`\n")
-            code, out = rein("plan-check", plan, "--root", root)
+            code, out = rein("plan", "--plan", plan, "--check", "--root", root)
         data = json.loads(out[out.index("{"):])
         self.assertTrue(any("temporary" in w for w in data["warnings"]), data)
 
     def test_plan_check_has_no_warning_for_a_home_root(self):
-        code, out = rein("plan-check", "/nonexistent/tasks.md", "--root", os.path.join(HOME, "Developer"))
+        code, out = rein("plan", "--plan", "/nonexistent/tasks.md", "--check", "--root", os.path.join(HOME, "Developer"))
         data = json.loads(out[out.index("{"):])
         self.assertEqual(data["warnings"], [])
 

@@ -10,12 +10,12 @@ import shutil
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
 import affected  # noqa: E402
+import gate_declared  # noqa: E402
 
 PY = {"stack": "python", "commands": {"test": "uv run pytest -q tests/unit",
                                       "testOne": "uv run pytest -q {target}"}}
@@ -277,7 +277,7 @@ class TestAngular(Repo):
         self.assertEqual(affected.strategy(self.DETECTED, self.root), "vitest")
 
 
-class TestConservativeAngular(Repo):
+class TestRemovedAngularStrategy(Repo):
     cfg = {
         "stack": "node",
         "commands": {"test": "mise run test", "testOne": "mise run test:one -- --include={target}"},
@@ -288,73 +288,20 @@ class TestConservativeAngular(Repo):
         super().setUp()
         subprocess.run(["git", "init", "-q", self.root], check=True)
         self.write("src/a.spec.ts", "it('a', () => {});")
-        self.write("src/b.spec.ts", "it('b', () => {});")
         self.write("src/a.ts", "export const a = 1;")
 
-    def test_unverified_angular_installation_keeps_full_coverage(self):
-        out = self.compute(["src/a.spec.ts", "src/b.spec.ts"], self.cfg)
-        self.assertEqual(out["mode"], "full", out)
-
-    def test_source_template_config_and_missing_spec_use_the_full_suite(self):
-        for path in ("src/a.ts", "src/a.html", "angular.json", "src/deleted.spec.ts"):
-            with self.subTest(path=path):
-                out = self.compute(["src/a.spec.ts", path], self.cfg)
-                self.assertEqual(out["mode"], "full", out)
-
-    def test_runtime_reference_and_dynamic_setup_use_the_full_suite(self):
-        for use in ("import './a.spec';", "require(selectedSpec);", "import('./' + selectedSpec);"):
-            with self.subTest(use=use):
-                self.write("src/setup.ts", use)
-                out = self.compute(["src/a.spec.ts"], self.cfg)
-                self.assertEqual(out["mode"], "full", out)
-
-    def test_renamed_spec_keeps_the_old_path_and_runs_full(self):
-        subprocess.run(["git", "-C", self.root, "add", "."], check=True)
-        subprocess.run(["git", "-C", self.root, "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], check=True)
-        subprocess.run(["git", "-C", self.root, "mv", "src/a.spec.ts", "src/renamed.spec.ts"], check=True)
-        files = affected.changed_files(self.root, "HEAD")
-        self.assertIn("src/a.spec.ts", files)
-        self.assertIn("src/renamed.spec.ts", files)
-        self.assertEqual(self.compute(files, self.cfg)["mode"], "full")
+    def test_gate_affected_angular_is_a_config_error_naming_the_replacement(self):
+        for cfg in (self.cfg, {**self.cfg, "gate": {"affected": {"node": "angular"}}}):
+            with self.assertRaises(gate_declared.ConfigError) as caught:
+                self.compute(["src/a.ts"], cfg)
+            self.assertIn("gate.affected", str(caught.exception))
+            self.assertIn("{files}", str(caught.exception))
 
     def test_file_template_never_silently_drops_a_missing_target(self):
         cfg = {**self.cfg, "gate": {"affected": "mise run test:related -- {files}"}}
         out = self.compute(["src/a.ts", "src/deleted.ts"], cfg)
         self.assertEqual(out["mode"], "full", out)
         self.assertIn("missing", out["reason"])
-
-    def test_cost_classification_preserves_all_selected_specs(self):
-        broad = "mise run test:affected:heavy -- --include={target}"
-        cfg = {**self.cfg, "commands": {**self.cfg["commands"], "testAffected": broad},
-               "gate": {"affected": "angular", "affectedMax": 320, "angularIterationMax": 16}}
-        targets = ["src/case%03d.spec.ts" % index for index in range(321)]
-        for count in (16, 17, 293, 321):
-            with self.subTest(count=count), patch.object(affected.angular_impact, "source_targets",
-                                                         return_value=(targets[:count], "", "graph")):
-                out = self.compute(["src/a.ts"], cfg)
-                self.assertEqual(out["targets"], targets[:count])
-                if count == 321:
-                    self.assertEqual(out["mode"], "full")
-                    self.assertIn("affectedMax", out["reason"])
-                else:
-                    expected = cfg["commands"]["testOne"] if count == 16 else broad
-                    self.assertEqual(out["mode"], "run")
-                    self.assertEqual(out["configured"], expected)
-                    self.assertEqual(out["command"], affected.expand_target(expected, targets[:count]))
-                    if count > 16:
-                        self.assertIn("over 16 specs", out["reason"])
-
-    def test_large_selection_with_missing_or_duplicated_command_uses_full(self):
-        targets = ["src/a.spec.ts", "src/b.spec.ts"]
-        gate = {**self.cfg["gate"], "angularIterationMax": 1}
-        for broad in ("", "mise run test:affected:heavy", self.cfg["commands"]["testOne"]):
-            cfg = {**self.cfg, "commands": {**self.cfg["commands"], "testAffected": broad}, "gate": gate}
-            with self.subTest(broad=broad), patch.object(affected.angular_impact, "source_targets",
-                                                        return_value=(targets, "", "graph")):
-                out = self.compute(["src/a.ts"], cfg)
-                self.assertEqual(out["mode"], "full")
-                self.assertIn("commands.testAffected", out["reason"])
 
 
 class TestJs(Repo):

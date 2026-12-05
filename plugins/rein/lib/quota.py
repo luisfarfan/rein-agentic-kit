@@ -2,8 +2,8 @@
 
 Pure functions over the JSON of `orca account list --json`; nothing here
 shells out. Unknown usage (provider down, block missing, no number) is
-`None`. Legacy normalized inputs remain compatible; execution events use
-checked_limits so unknown or stale observations cannot authorize dispatch.
+`None`. Execution events use checked_limits so unknown or stale observations
+cannot authorize dispatch.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def default_model(agent: str) -> str:
 
 
 # What `ship.models` may name: an ordered list of authorized "agent/model" choices per responsibility.
-RESPONSIBILITIES = ("implement", "escalate", "audit", "auditRisky")
+RESPONSIBILITIES = ("implement", "audit", "auditRisky")
 
 
 def parse_models(value) -> tuple:
@@ -204,7 +204,7 @@ def choose_implementer(limits: dict, threshold: float, override=None, max_pct: f
 def candidates(limits: dict, threshold: float, preferred=()) -> list:
     """The implementers worth trying, in order of preference.
 
-    Above `threshold`, Claude's weekly capacity is kept for advanced work (audits, escalation).
+    Above `threshold`, Claude's weekly capacity is kept for advanced work (audits).
     A `preferred` list that authorizes only Claude has no one else to give the work to: there
     only the brake applies."""
     out = []
@@ -221,7 +221,7 @@ def candidates(limits: dict, threshold: float, preferred=()) -> list:
 
 
 def first_unbraked(choices: list, limits: dict, max_pct: float = 90.0) -> tuple:
-    """Prefer measured capacity, then a legacy unknown fallback, else a braked choice."""
+    """Prefer measured capacity, then an unmeasured choice that is not braked, else the first choice."""
     # A missing percentage must not outrank measured spare capacity.
     for choice in choices:
         if availability(limits, choice[0], max_pct) == "available":
@@ -276,32 +276,3 @@ def availability(limits: dict, provider: str, max_pct: float = 90.0) -> str:
         return 'unknown'
     return "available" if any(_percent(block.get(w)) is not None for w in WINDOWS) else "unknown"
 
-
-def snapshot(account_list: dict, plans=None) -> dict:
-    """Sanitized metadata for evidence, with explicit plans when not reported.
-
-    No account IDs, auth, prices, inferred token balances, or private endpoints.
-    Re-read each event; this function holds no plan cache across runs.
-    """
-    limits = checked_limits(account_list)
-    result = account_list.get("result", {}) if isinstance(account_list, dict) else {}
-    raw = result.get("rateLimits", {}) if isinstance(result, dict) else {}
-    raw = raw if isinstance(raw, dict) else {}
-    plans = plans or {}
-    out = {}
-    for provider, usage in limits.items():
-        block = raw.get(provider)
-        block = block if isinstance(block, dict) else {}
-        windows = {}
-        for w in WINDOWS:
-            win = block.get(w)
-            win = win if isinstance(win, dict) else {}
-            windows[w] = {"usedPercent": usage[w], "resetsAt": win.get("resetsAt"),
-                          "windowMinutes": win.get("windowMinutes")}
-        out[provider] = {"status": availability(limits, provider), "windows": windows,
-                         "plan": block.get("planType") or plans.get(provider),
-                         "plan_source": "provider" if block.get("planType") else "configured" if plans.get(provider) else "unknown",
-                         "updatedAt": block.get("updatedAt"), "source": "orca account list"}
-        out[provider]['observation_age_seconds'] = usage.get('_observation_age_seconds')
-        out[provider]['unusable_reason'] = usage.get('_quota_unusable', '')
-    return out

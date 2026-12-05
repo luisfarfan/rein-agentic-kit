@@ -14,7 +14,6 @@ resend` types the brief again once the dialog is gone.
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from typing import Callable
@@ -317,17 +316,6 @@ def answer(arg: str, text: str, client: OrcaClient, *, cwd: str = ".", qid: str 
     return 0
 
 
-def _brief_of(workspace: str, record: dict) -> str:
-    """The brief `rein quick` sent; rebuilt from the record when it predates keeping it."""
-    if isinstance(record.get("brief"), str) and record["brief"].strip():
-        return record["brief"]
-    sentence = str(record.get("sentence") or "")
-    env = _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=str(record.get("repo") or "")))
-    return quick.build_brief(sentence, str(record.get("linear") or ""), quick.looks_like_bug(sentence),
-                             qd.ship.BIN, env, list(record.get("allow_config") or []),
-                             _brief.render(_brief.gather(workspace, "", env)))
-
-
 def _agent_terminal(workspace: str, record: dict, client: OrcaClient) -> tuple:
     """`(handle, "")`, or `("", why)`: the recorded handle, else the workspace's only agent tab."""
     if record.get("terminal"):
@@ -366,8 +354,12 @@ def resend(arg: str, client: OrcaClient, *, cwd: str = ".", terminal: str = "",
     if not handle:
         say(why)
         return 2
+    brief = record.get("brief")
+    if not isinstance(brief, str) or not brief.strip():
+        say("the quick record in %s keeps no brief to type again" % workspace)
+        return 1
     try:
-        client.terminal_send(handle, _brief_of(workspace, record), enter=True)
+        client.terminal_send(handle, brief, enter=True)
     except OrcaError as exc:
         say("orca could not type the brief into %s: %s" % (handle, exc.message))
         return 126

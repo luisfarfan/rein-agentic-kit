@@ -161,7 +161,7 @@ class TestWhereItFails(Resilient):
 
 class TestPauseSurvivesAutoResume(Resilient):
     def test_paused_run_stays_paused(self):
-        plan = ship._plan.read_plan(self.root, source="tasks-md", change="demo")
+        plan = ship._plan.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id, state.phase = "run_1", "braked"
         t1 = state.tasks["T001"]

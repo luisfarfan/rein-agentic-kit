@@ -8,8 +8,7 @@ turns the user's plugins off and denies the tools a worker never needs (21.2k in
 `claude -p`; docs/research/2026-10-26-arquitectura).
 
 ToolSearch is never denied: with the user's MCP servers still configured, denying it makes Claude
-load every deferred MCP tool up front (533k tokens measured). `rein benchmark startup` measures a
-profile so a regression like that is caught.
+load every deferred MCP tool up front (533k tokens measured).
 
 The file is applied only where git ignores it (a worker must never commit it) and is put back as it
 was before anything that must not run lean, such as the auditor, starts in that worktree.
@@ -148,51 +147,3 @@ def restore(worktree: str, record: dict) -> str:
     else:
         _write(path, original)
     return ""
-
-
-# --- measurement (`rein benchmark startup`) --------------------------------------
-
-PROBE_PROMPT = "Reply with exactly: OK"
-
-
-def first_turn_tokens(usage: dict) -> int:
-    """The context of a one-turn `claude -p` answer: everything it read, cached or not."""
-    return sum(int(usage.get(k) or 0) for k in
-               ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-
-
-def _default_runner(argv: list, cwd: str, timeout: float) -> tuple:
-    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-    return proc.returncode, proc.stdout, proc.stderr
-
-
-def measure(profile: str, source: str = "", model: str = "haiku", runner=_default_runner,
-            claude: str = "claude", timeout: float = 180.0) -> dict:
-    """One `claude -p` turn in a scratch git repo under `profile`; the repo gets `source`'s
-    CLAUDE.md and AGENTS.md so the project's own instructions count. Returns
-    `{"profile", "tokens", "error"}`. It costs one short call on the subscription."""
-    if profile not in PROFILES:
-        raise ValueError("unknown profile %r" % profile)
-    with tempfile.TemporaryDirectory(prefix="rein-startup-") as tmp:
-        subprocess.run(["git", "init", "-q", tmp], capture_output=True)
-        for name in ("CLAUDE.md", "AGENTS.md"):
-            src = os.path.join(source, name) if source else ""
-            if src and os.path.isfile(src):
-                with open(src, encoding="utf-8", errors="replace") as fh:
-                    _write(os.path.join(tmp, name), fh.read())
-        if profile == "lean":
-            apply(tmp, ignored=lambda _p: True)  # a scratch repo nobody commits from
-        argv = [claude, "-p", PROBE_PROMPT, "--model", model, "--output-format", "json",
-                "--max-turns", "1", "--no-session-persistence"]
-        try:
-            code, out, err = runner(argv, tmp, timeout)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"profile": profile, "tokens": None, "error": str(exc)}
-    try:
-        data = json.loads(out)
-    except ValueError:
-        return {"profile": profile, "tokens": None,
-                "error": "claude exited %s without JSON: %s" % (code, (err or out or "").strip()[:300])}
-    if data.get("is_error"):
-        return {"profile": profile, "tokens": None, "error": str(data.get("result") or "claude reported an error")[:300]}
-    return {"profile": profile, "tokens": first_turn_tokens(data.get("usage") or {}), "error": ""}

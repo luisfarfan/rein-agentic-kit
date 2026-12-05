@@ -210,9 +210,8 @@ def zero_test_runner(output, head=()) -> str:
 
 
 # `serve` is a long-running dev server, not a run-to-completion command --
-# running it here would just burn the whole timeout every time. `rein
-# serve-probe` already verifies it (TCP-ready polling), so `verify` reports it
-# as skipped rather than pretending a hang is a timeout.
+# running it here would just burn the whole timeout every time, so `verify`
+# reports it as skipped rather than pretending a hang is a timeout.
 _NOT_RUN_TO_COMPLETION = ("serve",)
 
 STATE_DIR = os.path.expanduser("~/.claude/rein/verify")
@@ -440,7 +439,7 @@ def run_one(
             raise ValueError("execution timeout must be a positive number")
         with contextlib.ExitStack() as resources:
             if fresh:
-                env = {**(env or {}), **_execution.exec_env({_execution.FRESH_ENV: "1"})}
+                env = {**(env or {}), _execution.FRESH_ENV: "1"}
             invocation = command
             report = None
             watchdog = timeout
@@ -588,16 +587,10 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
             cmd = (commands.get(slot) or "").strip()
             if not cmd:
                 continue
-            if slot == "testAffected":
-                results[slot] = CommandResult(
-                    slot, cmd, True, OUTCOME_SKIPPED, None, [], 0,
-                    error="a large Angular test selection needs real targets from a task gate",
-                ).to_dict()
-                continue
             if slot in _NOT_RUN_TO_COMPLETION:
                 results[slot] = CommandResult(
                     slot, cmd, True, OUTCOME_SKIPPED, None, [], 0,
-                    error="a long-running server -- use `rein serve-probe` instead",
+                    error="a long-running server: it does not run to completion, so `rein verify` does not start it",
                 ).to_dict()
                 continue
             actual_cmd = cmd
@@ -647,8 +640,7 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
 
 
 # ------------------------------------------------------------------- state --
-# Persisted OUTSIDE the repo (same convention as token_report's ledger under
-# ~/.claude/rein/) so `rein doctor` can report the last-known verification
+# Persisted OUTSIDE the repo (under ~/.claude/rein/) so `rein context` can report the last-known verification
 # state without running anything itself -- and so `verify` writing this file
 # is never mistaken for "this module never touches `root` itself" (D2):
 # nothing in THIS module ever writes under `root` -- the resolved commands it

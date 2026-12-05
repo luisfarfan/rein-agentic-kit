@@ -7,7 +7,6 @@ predates it must still load a record that has it.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import sys
@@ -31,7 +30,7 @@ def _state():
 
 class TestTheVersionHasOneSource(unittest.TestCase):
     def test_it_is_a_dotted_release_number(self):
-        self.assertRegex(version.VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(version.VERSION, r"^\d+\.\d+\.\d+(\.dev\d+)?$")
 
     def test_the_cli_reports_the_same_string(self):
         import subprocess
@@ -60,16 +59,15 @@ class TestShipState(unittest.TestCase):
             json.dump(data, fh)
         self.assertEqual(ship_state.load(self.path).change, "demo")
 
-    def test_an_older_rein_loads_a_state_that_has_it(self):
-        """The old reader keeps only the fields it knows (`_known`): the new key is not one of them."""
+    def test_a_state_with_a_field_this_rein_does_not_know_is_unreadable_not_guessed(self):
         ship_state.save(_state(), self.path)
         with open(self.path, encoding="utf-8") as fh:
             data = json.load(fh)
-        known = {f.name for f in dataclasses.fields(ship_state.ShipState)}
-        self.assertIn("reinVersion", data)
-        self.assertNotIn("reinVersion", known)
-        self.assertEqual(ship_state._known(ship_state.ShipState, data).keys() - known, set())
-        self.assertEqual(ship_state.load(self.path).change, "demo")
+        data["fieldOfAnotherRein"] = 1
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        with self.assertRaises(ship_state.ShipStateCorrupt):
+            ship_state.load(self.path)
 
 
 class TestGateLog(unittest.TestCase):
@@ -82,7 +80,7 @@ class TestGateLog(unittest.TestCase):
             entries = gate_log.read(path)
             self.assertEqual(entries[0]["reinVersion"], version.VERSION)
             self.assertNotIn("reinVersion", entries[1])
-            self.assertIn("old", gate_log.render(entries))
+            self.assertEqual(entries[1]["tier"], "old")
 
 
 class TestQuickRecord(unittest.TestCase):

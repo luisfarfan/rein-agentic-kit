@@ -5,8 +5,7 @@
 2  the hook check re-runs `pre-commit` too, on what each commit staged, so `--no-verify` does not
    skip it; a hook that cannot be re-run reliably is not green;
 3  the plan root's `gate.protected` applies to every repo of the change;
-4  `rein verify --plan --change <name>` selects the change (an unknown one is an explicit error);
-5  `rein ledger --json` with an empty ledger prints `{"runs": []}`."""
+4  `rein verify --plan --change <name>` selects the change (an unknown one is an explicit error)."""
 
 from __future__ import annotations
 
@@ -406,9 +405,10 @@ class ShipAudit(ShipCase):
 
 # --- 4 (R3) and 5 (F5): the CLI ---------------------------------------------------------------
 
-def openspec_tree(root):
+def plans_tree(root):
+    write(root, "flow.config.json", '{"plan": {"path": "plans/{change}/tasks.md"}}')
     for change, tid in (("alpha", "T001"), ("beta", "T002")):
-        write(root, "openspec/changes/%s/tasks.md" % change,
+        write(root, "plans/%s/tasks.md" % change,
               "# Change: %s\n## Why\nx\n---\n- [ ] %s probe\n  - Type: implementation\n  - Depends on: none\n"
               "  - Verification: `python3 -c \"pass\"`\n  - Acceptance:\n    - something\n\n" % (change, tid))
 
@@ -417,7 +417,7 @@ class VerifyPlanChange(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        openspec_tree(self.tmp)
+        plans_tree(self.tmp)
 
     def cli(self, *extra):
         return subprocess.run([sys.executable, REIN, "verify", self.tmp, "--plan", "--json", *extra],
@@ -443,10 +443,10 @@ class VerifyPlanChange(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("no plan at", proc.stdout)
 
-    def test_no_change_named_lists_the_ones_that_exist(self):
+    def test_no_change_named_says_to_name_one(self):
         proc = self.cli()
         self.assertEqual(proc.returncode, 2, proc.stdout)
-        self.assertIn("alpha, beta", json.loads(proc.stdout)["error"])
+        self.assertIn("--change", json.loads(proc.stdout)["error"])
 
     def test_a_flat_plan_still_verifies_without_a_change(self):
         flat = tempfile.mkdtemp()
@@ -458,27 +458,6 @@ class VerifyPlanChange(unittest.TestCase):
                               capture_output=True, text=True, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(list(json.loads(proc.stdout)["results"]), ["T009"])
-
-
-class LedgerJson(unittest.TestCase):
-    def setUp(self):
-        self.home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.home, True)
-
-    def cli(self, *args):
-        env = dict(os.environ, HOME=self.home)
-        return subprocess.run([sys.executable, REIN, "ledger", *args], capture_output=True, text=True,
-                              timeout=60, env=env)
-
-    def test_an_empty_ledger_with_json_is_an_empty_runs_list(self):
-        proc = self.cli("--json")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout), {"runs": []})
-
-    def test_an_empty_ledger_without_json_is_still_text(self):
-        proc = self.cli()
-        self.assertEqual(proc.returncode, 0)
-        self.assertIn("ledger is empty", proc.stdout)
 
 
 # --- 6b -----------------------------------------------------------------------------------------
