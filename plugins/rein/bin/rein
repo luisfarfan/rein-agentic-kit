@@ -483,7 +483,8 @@ def cmd_gate(argv: list[str]) -> int:
     if tier != "task":  # a task's partial run is not the repo's verification state
         _verify.write_state(resolved["root"], report)
 
-    review = _gate.check_review(resolved["root"], _opt(argv, "change")) if require_review else None
+    review = (_gate.check_review(resolved["root"], _opt(argv, "change"), _opt(argv, "base"))
+              if require_review else None)
 
     # Render evidence arrives as a FILE, written by whatever actually drove a
     # browser -- never as a flag an agent sets. `--render` is the same rule as
@@ -840,6 +841,10 @@ def cmd_review(argv: list[str]) -> int:
         except (ValueError, OSError) as exc:
             print(f"refused to record: {exc}")
             return 1
+        if "base" not in episode:
+            print("warning: recorded without --base, so no file that changed is compared with what you "
+                  "declared: `rein review check` will not approve this episode; re-record with "
+                  "--base <ref the change started from>", file=sys.stderr)
         print(f"recorded {episode['verdict']} for {episode['change'] or '(change)'} -> {episode['path']}")
         print(f"  reviewed {len(episode['reviewed_files'])} file(s), state hash {episode['reviewed_state_hash'][:16]}...")
         if "base" in episode:

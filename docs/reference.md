@@ -912,11 +912,20 @@ queue, which still rejects a change that deletes a file.
 
 `rein review check` recomputes REQUIRED every time (against `--base <ref>` when given, else the base the
 episode recorded) and reports `coverage`: `covered`, `incomplete` (a changed file nobody reviewed: stale),
-`unverified` (the episode has no base, so nothing was compared; the old check still applies) or
-`undeterminable` (missing ref, shallow history at the merge base, unrelated or ambiguous histories: exit
+`unverified` (an episode from REIN 2.5.2: no base and no `rein_version`, so nothing was compared; the old
+check still applies) or `undeterminable` (missing ref, shallow history at the merge base, unrelated or ambiguous histories: exit
 126, never an approval). If the current base differs from the recorded one, the files that entered
 with it are crossed with the reviewed files and the plan's `Paths`: a hit makes the review stale, no hit
-leaves it standing with a note. Semantic interactions with code outside both are not detected here.
+leaves it standing with a note. Callers that know the current base pass it (`rein review check --base`,
+`rein gate --require-review --base`); without it the recorded base is used, so a branch rebased onto a moved
+base reads as having changed everything that came in with the rebase (fails closed). `rein ship` and
+`rein quick` read only findings or the recorded base and do not pass one; `rein done` is judged after
+integration, when the integration ref contains the change, so it does not either.
+An episode this REIN wrote **without** `--base` (it carries `rein_version`) never approves: `check` says
+"recorded without --base: re-record with --base <ref>" and exits 1. `record` without `--base` stays accepted
+but warns on stderr. A declared deletion counts only while the path is still absent; a recreated path is
+uncovered. Known gap: a change of file mode alone is not detected (`reviewed_state_hash` is over content).
+Semantic interactions with code outside both are not detected here.
 
 ## Evidence status
 
@@ -927,7 +936,8 @@ slot carries the execution engine's state), `local` (REIN's own gate or driver r
 episode stamped with `rein_version`), `unknown` otherwise. Pipeline certification is not observed (that
 would run the project's command), so the guarantee is stated as "attested locally". Verification states:
 `passed`, `deferred` (left to a certifier), `failed`, `stale`, `missing`, `undeterminable`; review states:
-`approved`, `unverified`, `stale`, `not_approved`, `missing`, `undeterminable`. `--change` also reads the
+`approved`, `unverified`, `no_base`, `stale`, `not_approved`, `missing`, `undeterminable`. Exit 1 also covers
+an `unverified` review and a `deferred` verification: neither is called standing. `--change` also reads the
 change's ship log under `<root>/.rein/ship/`.
 
 ## Supported stacks

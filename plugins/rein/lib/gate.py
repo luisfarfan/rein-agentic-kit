@@ -434,7 +434,8 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
     base the episode recorded when none is passed. An episode without a base keeps the old behaviour and
     reports `coverage: "unverified"`: it is not claimed to be covered.
 
-    `state` is one word: approved, unverified, stale, not_approved, undeterminable or missing."""
+    `state` is one word: approved, unverified (a 2.5.2 episode), no_base, stale, not_approved,
+    undeterminable or missing."""
     episode = latest_episode(root, change)
     if episode is None:
         return {"ok": False, "reason": "no review episode recorded", "verdict": "", "stale": False, "changed": [],
@@ -481,6 +482,11 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
         stale = True
         problems.append("the base moved onto what the review rests on (reviewed files or plan Paths): "
                         + ", ".join(moved[:10]))
+    # `rein_version` marks an episode this REIN wrote; only 2.5.2's (no stamp, no base) may be "unverified but
+    # ok". One of ours without a base claims an approval nothing can compare against the changed files.
+    unbased = bool(episode.get("rein_version")) and not reviewed_base
+    if unbased:
+        problems.append("recorded without --base: re-record with --base <ref>")
     undeterminable = bool(undetermined) and not problems
     if undetermined:
         problems.append("cannot determine which files need review: " + undetermined)
@@ -489,6 +495,8 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
         state = "undeterminable"
     elif stale:
         state = "stale"
+    elif unbased and len(problems) == 1:
+        state = "no_base"
     elif problems:
         state = "not_approved"
     elif coverage == "unverified":
@@ -527,7 +535,9 @@ def _coverage(root: str, change: str, episode: dict, reviewed_base: str, current
     required = required_changes(root, current_sha)
     declared_deleted = set(episode.get("deleted_files") or [])
     reviewed = set(episode.get("reviewed_files") or {})
-    uncovered = [f for f in required["files"] if f not in reviewed and f not in declared_deleted]
+    # A deletion is covered only while the path is still absent: a recreated path has bytes nobody hashed.
+    still_deleted = {f for f in declared_deleted if not os.path.lexists(os.path.join(root, f))}
+    uncovered = [f for f in required["files"] if f not in reviewed and f not in still_deleted]
     moved, note, base_moved = [], "", False
     if reviewed_base and current_sha != reviewed_sha:
         base_moved = True
