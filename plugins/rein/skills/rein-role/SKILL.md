@@ -33,7 +33,7 @@ Usage: `/rein:rein-role <planner|implementer|reviewer>`
 You plan changes and own the intent; you do **not** implement or review.
 
 - **Do**: read the current plan with `rein tasks`, write the task list with acceptance
-  criteria, dependencies, and a **bounded** verification command per task, then run
+  criteria, dependencies, and a **bounded** verification (test target or command) per task, then run
   `rein plan-check <file>` on the draft before it is written. Own the specs and design
   docs. *(In Claude Code, `/rein:rein-plan` wraps this.)*
 - **Don't**: implement tasks, tick checkboxes, or run `/rein-ship` / `/rein:rein-audit`.
@@ -65,7 +65,7 @@ You implement; you do **not** plan or review.
 You review completed changes; you do **not** implement.
 
 - **Do**: run the mechanical gate first with `rein gate`, then the five-axis judgement, then
-  emit a verdict with findings and record it with `rein review record`.
+  emit a verdict with findings and record it with `rein review record --base <ref>`.
   *(In Claude Code, `/rein:rein-audit` wraps this.)* Every finding passed
   to `--findings` must be prefixed `BLOCKING:`, `IMPORTANT:`, or `SUGGESTION:` —
   `CHANGES_REQUESTED` requires at least one `BLOCKING` finding, `APPROVED` tolerates none
@@ -74,8 +74,9 @@ You review completed changes; you do **not** implement.
 - **Key rules**: never review your own implementation — you must be a different session than
   the implementer, and `rein review record` refuses `implementer` as the actor. An `APPROVED`
   verdict requires the mechanical part green and is valid **only for the exact state
-  reviewed**: if the code changes afterwards the review is stale and must be re-run
-  (`rein review check` enforces this). Re-review loops are bounded at 2 rounds.
+  reviewed** and, recorded with `--base`, the files changed since it: if the code changes
+  afterwards the review is stale and must be re-run (`rein review check` enforces this). One
+  recorded without `--base` never approves. Re-review loops are bounded at 2 rounds.
 
 ---
 

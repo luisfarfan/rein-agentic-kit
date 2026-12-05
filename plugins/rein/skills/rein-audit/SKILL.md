@@ -21,9 +21,8 @@ Usage: `/rein:rein-audit [change-name]`
 2. **Mechanical part.** Run `rein gate <worktree>` — under `rein ship`, the exact command your
    brief gives for each worktree — never the raw test, lint or typecheck commands, and never
    with a shorter `--timeout` (without one it uses the project's). A check that already passed
-   on this exact state is reused and printed `cached`, so this costs nothing after Rein's own
-   gate. A red slot is not a finding by itself. Run each failing test alone: one your change
-   causes is a `BLOCKING` finding with that test as its reproduction (and the verdict cannot be
+   on this exact state is reused and printed `cached`. A red slot is not a finding by itself. Run each failing test alone: one your
+   change causes is a `BLOCKING` finding with that test as its reproduction (and the verdict cannot be
    `APPROVED`); one that passes alone, or fails the same way on the base, is the environment or
    a flaky suite — say so in your report, never as a finding. A `SETUP` result is not a
    verdict on the code: say so rather than calling it red. If a slot is not configured, say it
@@ -46,17 +45,18 @@ Usage: `/rein:rein-audit [change-name]`
    producing: **a criterion satisfied in letter by a test whose fixture avoids the case it
    claims to cover.** Try to construct an input where the stated guarantee still fails. If
    you can, the criterion is not met, whatever the suite says.
-6. **Declare what you reviewed.** List the files actually inspected for this verdict — implementation,
-   tests, relevant docs — and **every file that changed since the base** (a deleted file too, by name;
-   it is recorded as deleted). Add the **context files** your judgement rests on: the contract the change
-   consumes, the model it extends, the permission it invokes, and the plan's `Paths` and dependencies as
-   candidates. A context file that later changes makes the review stale. This is a deliberate
-   declaration, not an automatic inference: it is what the verdict is bound to, and Rein never adds a
-   file you did not list. With `--base`, an `APPROVED` that leaves a changed file out is refused by name.
-7. **Record the verdict:**
+6. **Declare what you reviewed.** Take the changed files from git, never from memory:
+   `git diff --name-status --no-renames $(git merge-base <base> HEAD)` plus
+   `git ls-files --others --exclude-standard` (skip `.rein/`). Declare every one, a deleted file too, by name (it is
+   recorded as deleted), and the **context files** you actually read: the contract the change
+   consumes, the model it extends, the permission it invokes (the plan's `Paths` and dependencies are
+   candidates, not a list to copy). A context file that later changes makes the review stale. Rein
+   never adds a file you did not list; with `--base`, an `APPROVED` that leaves a changed file out is
+   refused by name.
+7. **Record the verdict.** Always pass `--base`: a review recorded without it never approves.
 
    ```bash
-   rein review record --change <name> --base <ref the change started from, required to approve> \
+   rein review record --change <name> --base <ref the change started from> \
      --verdict APPROVED|CHANGES_REQUESTED --files <comma-separated> --reviewer <who-you-are> \
      --findings "BLOCKING: ...|IMPORTANT: ...|SUGGESTION: ..."
    ```
@@ -72,7 +72,7 @@ Usage: `/rein:rein-audit [change-name]`
    `SUGGESTION` (never costs a round). `CHANGES_REQUESTED` requires at least one `BLOCKING`
    finding; `APPROVED` tolerates none (D2) — a verdict that violates this is refused, not
    recorded. It also refuses an empty file list, a missing reviewer, and `implementer` as the
-   actor. It stores a content hash per file plus a state hash over the set.
+   actor.
 8. Report the verdict and, if `CHANGES_REQUESTED`, the findings the implementer needs. Make
    them precise enough to act on without asking you anything: file, what is wrong, what is
    missing. **Stop.**
@@ -82,24 +82,30 @@ Usage: `/rein:rein-audit [change-name]`
 `rein review check --change <name> [--base <current base>]` re-hashes the declared files and fails if any
 changed: an `APPROVED` verdict is valid **only for the exact code reviewed**. With a base recorded it also
 fails for any file that changed since the base and was never reviewed, or when a moved base touched a
-reviewed file or the plan's `Paths`; it exits 126 when the required files cannot be determined, and a
-review recorded without `--base` by this REIN never approves ("recorded without --base: re-record with
---base <ref>"; only an older episode with no `rein_version` stays `unverified`). If anything is edited afterwards the
-review is stale and must be re-run. Run it before merging or archiving.
+reviewed file or the plan's `Paths`. A review recorded without `--base` by this REIN never approves
+("recorded without --base: re-record with --base <ref>"); only an older episode with no `rein_version`
+stays `unverified`. If anything is edited afterwards the review is stale and must be re-run. Run it
+before merging or archiving.
+
+**Exit 126** means the files that need review cannot be determined (an unknown ref, shallow history at
+the merge base, unrelated or several merge bases). It is neither stale nor approved: fix the ref (fetch,
+name the real base) and re-run; never report or record approval meanwhile.
 
 This is also why you must not modify product code during a review — you would make your own
 verdict stale.
 
 ## What this skill does NOT do
 
-- Does not fix its own findings. `CHANGES_REQUESTED` → the implementer addresses them →
-  a **new** `/rein:rein-audit` invocation re-reviews.
+- Does not fix its own findings (the implementer does; a **new** invocation re-reviews).
 - Does not tick checkboxes, merge, or archive. It produces the evidence the merge gate needs.
-- Does not reimplement the mechanical checks or the five-axis analysis inline.
 
 ## Bounded re-review loop
 
-`CHANGES_REQUESTED` → findings → fix → new invocation, a new episode, a new verdict.
+`CHANGES_REQUESTED` → findings → fix → new invocation, a new episode, a new verdict. A fix to a
+reproducible defect or a `BLOCKING` finding must bring a test that fails without it: run it on the
+commit before the fix (red) and on the fix (green). Without one the fix is an `IMPORTANT` finding,
+`BLOCKING` if you can still reproduce the defect. Review only the fix, but declare every changed
+file again.
 **Max 2 rounds** (one fix round, then one final audit); `rein ship` owns the count, or the
 user when auditing by hand. At the limit without `APPROVED`, **do not simulate approval** — escalate to a human decision, and say plainly what
 is unresolved.
@@ -112,5 +118,7 @@ round on it: report it as needing their decision, naming which task and what the
 - Exactly one change reviewed; one verdict; one episode.
 - Never record `APPROVED` because the mechanical part passed alone — step 2 is mandatory even
   when everything is green.
+- Never record `APPROVED` for your own implementation, nor for a change you edited: say so and ask
+  for another session.
 - Never report a gate you did not actually run. Be demanding: approving something broken is
   worse than asking for another round.

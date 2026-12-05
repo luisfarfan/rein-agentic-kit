@@ -73,7 +73,8 @@ current, and cover files in that worktree. A shared multirepo review can live in
 the plan repo with explicit file paths into all worktrees. Reuse the actual
 independent review; recording a new approval is the reviewer's action, never the
 implementer's. If a historical review was never registered, the independent
-reviewer can register the files they actually reviewed with `rein review record`;
+reviewer can register the files they actually reviewed with `rein review record --base <ref>`
+(a review recorded without `--base` never counts as approved);
 closure must not invent that episode. A changed reviewed file or a newer rejected
 review blocks closure.
 
