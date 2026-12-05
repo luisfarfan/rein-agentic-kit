@@ -1370,9 +1370,13 @@ class TestChangesFailure(ShipCase):
         self.assertEqual([t for t in fake.tasks.values() if "rein-audit" in t["spec"]], [])
         self.assertEqual([g["kind"] for g in ship_state.load(self.state_file).gates.values()], ["setup"])
 
-    def test_the_missing_base_ref_warning_is_printed(self):
+    def test_a_missing_base_ref_with_no_integration_branch_is_a_setup_gate_not_a_guess(self):
+        # Was test_the_missing_base_ref_warning_is_printed: Rein used to diff against origin/develop when Orca
+        # reported no worktreeBaseRef. It no longer guesses: the repo's integration branch is declared or
+        # decided from its remote, and with neither (here the checkout is not even known) the task gate is a
+        # setup problem (126) that asks the owner, and no audit starts.
+        self.write_plan(PLAN.split("- [ ] T002")[0])
         fake = FakeOrca(self.root)
-        fake.on_audit = self.approve_audit()
         real = fake._answer
 
         def answer(a):
@@ -1382,8 +1386,16 @@ class TestChangesFailure(ShipCase):
                     repo.pop("worktreeBaseRef", None)
             return result
         fake._answer = answer
-        self.run_ship(fake, scripted_gate())
-        self.assertIn("warning: Orca has no worktreeBaseRef for proxima-api", self.out)
+        with self.assertRaises(Drained):
+            fake.autocomplete = False
+            fake.pending = [lambda f: [fake.done_message(next(iter(f.dispatches)))]]
+            self.run_ship(fake, scripted_gate())
+        creates = [c for c in fake.calls if c[:2] == ["orchestration", "gate-create"]]
+        self.assertEqual(len(creates), 1)
+        question = _flag(creates[0], "--question")
+        self.assertIn("proxima-api", question)
+        self.assertIn("no integration base for proxima-api: no checkout of the repo is known", question)
+        self.assertEqual([t for t in fake.tasks.values() if "rein-audit" in t["spec"]], [])
 
 
 class TestStatePerChange(ShipCase):
@@ -2035,6 +2047,7 @@ class TestFailureDetail(ShipCase):
         drv.state = T(); drv.state.tasks = {"T001": task}; drv.state.worktree_paths = {"r": "/wt"}
         drv.gate_runner = lambda path, unit_only, timeout=900.0: (1, out)
         drv.cfg = T(); drv.cfg.gate_timeout_seconds = 900.0
+        drv.ctx = {"repos": {"r": {"worktreeBaseRef": "origin/main"}}}  # a base: without one the gate refuses
         drv.say = lambda *a, **k: None
         a = T(); a.task_id = "T001"; a.unit_only = True
         return drv.run_gate(a)
