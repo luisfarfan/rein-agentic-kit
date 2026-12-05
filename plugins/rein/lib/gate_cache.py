@@ -329,6 +329,16 @@ def recent_passes(repo: str, label: str, command: str) -> list:
     return [float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0]
 
 
+def last_pass_at(repo: str, label: str, command: str) -> float:
+    """When the slot's last pass was recorded (epoch seconds), 0.0 when none is. Read-only."""
+    try:
+        with open(_history_path(repo, label, command), encoding="utf-8") as fh:
+            at = json.load(fh).get("at")
+    except (OSError, ValueError, AttributeError):
+        return 0.0
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else 0.0
+
+
 def record_pass(repo: str, label: str, command: str, seconds: float) -> None:
     kept = (recent_passes(repo, label, command) + [float(seconds)])[-HISTORY_KEEP:]
     try:

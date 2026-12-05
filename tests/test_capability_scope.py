@@ -34,11 +34,7 @@ import detect  # noqa: E402
 
 def _with_every_marker(root: str) -> None:
     """Every directory-scoped marker `_capabilities` looks for."""
-    os.makedirs(os.path.join(root, ".serena"), exist_ok=True)
-    os.makedirs(os.path.join(root, "graphify-out"), exist_ok=True)
-    os.makedirs(os.path.join(root, ".codegraph"), exist_ok=True)
-    with open(os.path.join(root, ".codegraph", "codegraph.db"), "w", encoding="utf-8") as fh:
-        fh.write("")
+    os.makedirs(os.path.join(root, "openspec"), exist_ok=True)
 
 
 class CapabilityScopeTestCase(unittest.TestCase):
@@ -82,20 +78,30 @@ class CapabilityScopeTestCase(unittest.TestCase):
         self.assertEqual(a - set(detect.DIRECTORY_SCOPED_CAPABILITIES),
                          b - set(detect.DIRECTORY_SCOPED_CAPABILITIES))
 
-    def test_an_interrupted_codegraph_init_does_not_claim_an_index(self):
-        """`.codegraph/` without the db is the stale-lock case codegraph ships
-        an `unlock` subcommand for -- a bare-directory check would call it
-        usable."""
+    def test_the_retired_probes_are_gone(self):
+        """graphify, serena and codegraph (and their directory-scoped variants) are not probed: nothing in
+        REIN consumes them, so a repo carrying their markers claims nothing."""
         with tempfile.TemporaryDirectory() as root:
-            os.makedirs(os.path.join(root, ".codegraph"))
-            self.assertNotIn("codegraph-index", detect.resolve(root)["capabilities"])
+            for marker in (".serena", "graphify-out", ".codegraph"):
+                os.makedirs(os.path.join(root, marker))
+            caps = detect.resolve(root)["capabilities"]
+        for retired in ("graphify", "serena", "codegraph", "serena-project", "graphify-index", "codegraph-index"):
+            self.assertNotIn(retired, caps)
+
+    def test_capability_scope_separates_the_machine_from_the_repo(self):
+        with tempfile.TemporaryDirectory() as bare, tempfile.TemporaryDirectory() as marked:
+            _with_every_marker(marked)
+            plain, with_dir = detect.resolve(bare), detect.resolve(marked)
+        self.assertEqual(plain["capabilityScope"]["repo"], [])
+        self.assertEqual(with_dir["capabilityScope"]["repo"], ["openspec-project"])
+        self.assertEqual(plain["capabilityScope"]["machine"], with_dir["capabilityScope"]["machine"])
+        self.assertNotIn("openspec-project", with_dir["capabilityScope"]["machine"])
 
     # -- the helper --------------------------------------------------------
 
     def test_directory_scoped_keeps_only_the_ones_that_do_not_travel(self):
-        mixed = ["git", "node", "serena", "serena-project", "codegraph-index"]
-        self.assertEqual(detect.directory_scoped(mixed),
-                         ["serena-project", "codegraph-index"])
+        mixed = ["git", "node", "openspec", "openspec-project"]
+        self.assertEqual(detect.directory_scoped(mixed), ["openspec-project"])
 
     def test_directory_scoped_tolerates_nothing(self):
         for empty in (None, []):
