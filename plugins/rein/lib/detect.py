@@ -25,6 +25,7 @@ import shlex
 import subprocess
 import threading
 
+import affected as _affected
 import gate_declared as _gate_declared
 import integration_ready as _ready
 
@@ -728,9 +729,11 @@ def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
     if not boundary["ci"]["present"] and not boundary["queue"]["present"]:
         add("CI and integration queue", "certification is local and nothing enforces it")
     if (commands.get("test") or "").strip() and not gate.get("affected"):
-        consequence = "the task gate runs the whole suite"
+        # Said by the code that decides it: what is announced is what the task gate does.
+        described = _affected.describe(result, os.path.join(root, result.get("subproject") or ""))
+        consequence = described["text"]
         passed = result["verified"].get("test")
-        if isinstance(passed, dict):
+        if isinstance(passed, dict) and described["unmapped"] == "full":
             consequence += " (median %gs over its last %d pass(es))" % (passed["medianSeconds"], passed["passes"])
         add("gate.affected strategy", consequence)
     branch = result["integrationBranch"]
