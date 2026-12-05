@@ -3,8 +3,7 @@
 The plan lives in one repo and a task with `Repo: proxima-api` names a test module of
 proxima-api. The unbacked-verification check looked for that module in the plan's repo and
 reported it BLOCKING. A task's repo is the plan repo when it names no other, else
-`plan.repos` in the plan root's flow.config.json (name -> path, relative to the plan root),
-else the plan root's sibling directory of that name. A repo that cannot be found is
+the plan root's sibling directory of that name. A repo that cannot be found is
 reported, never checked against the wrong tree."""
 
 from __future__ import annotations
@@ -88,13 +87,6 @@ class SiblingRepo(Layout):
 
 
 class ConfiguredRepo(Layout):
-    def test_plan_repos_in_the_config_wins_over_the_sibling(self):
-        elsewhere = os.path.join(self.tmp, "checkouts", "api")
-        self.touch(elsewhere, "tests/test_discount_cap.py")
-        with open(os.path.join(self.plan_root, "flow.config.json"), "w") as fh:
-            json.dump({"plan": {"repos": {"proxima-api": "../checkouts/api"}}}, fh)
-        self.assertEqual(self.blocking(self.check()), [])
-
     def test_a_known_path_from_the_caller_is_used(self):
         elsewhere = os.path.join(self.tmp, "orca", "proxima-api")
         self.touch(elsewhere, "tests/test_discount_cap.py")
@@ -110,7 +102,7 @@ class UnknownRepo(Layout):
         notes = [f for f in found if f["taskId"] == "T001"]
         self.assertEqual(len(notes), 1)
         self.assertEqual(notes[0]["severity"], "IMPORTANT")
-        self.assertIn("plan.repos", notes[0]["text"])
+        self.assertIn("not next to", notes[0]["text"])
 
 
 if __name__ == "__main__":

@@ -2,8 +2,8 @@
 
 Pure functions over the JSON of `orca account list --json`; nothing here
 shells out. Unknown usage (provider down, block missing, no number) is
-`None`. Legacy normalized inputs remain compatible; execution events use
-checked_limits so unknown or stale observations cannot authorize dispatch.
+`None`. Execution events use checked_limits so unknown or stale observations
+cannot authorize dispatch.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def default_model(agent: str) -> str:
 
 
 # What `ship.models` may name: an ordered list of authorized "agent/model" choices per responsibility.
-RESPONSIBILITIES = ("implement", "escalate", "audit", "auditRisky")
+RESPONSIBILITIES = ("implement", "audit", "auditRisky")
 
 
 def parse_models(value) -> tuple:
@@ -204,7 +204,7 @@ def choose_implementer(limits: dict, threshold: float, override=None, max_pct: f
 def candidates(limits: dict, threshold: float, preferred=()) -> list:
     """The implementers worth trying, in order of preference.
 
-    Above `threshold`, Claude's weekly capacity is kept for advanced work (audits, escalation).
+    Above `threshold`, Claude's weekly capacity is kept for advanced work (audits).
     A `preferred` list that authorizes only Claude has no one else to give the work to: there
     only the brake applies."""
     out = []
@@ -221,7 +221,7 @@ def candidates(limits: dict, threshold: float, preferred=()) -> list:
 
 
 def first_unbraked(choices: list, limits: dict, max_pct: float = 90.0) -> tuple:
-    """Prefer measured capacity, then a legacy unknown fallback, else a braked choice."""
+    """Prefer measured capacity, then an unmeasured choice that is not braked, else the first choice."""
     # A missing percentage must not outrank measured spare capacity.
     for choice in choices:
         if availability(limits, choice[0], max_pct) == "available":

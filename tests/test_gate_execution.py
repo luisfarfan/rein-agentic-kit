@@ -35,9 +35,8 @@ if args:
     run_budget = float(flags[flags.index("--run-timeout") + 1])
 else:
     report = os.environ["REIN_EXEC_REPORT"]
-    assert report == os.environ["PROXIMA_EXEC_REPORT"]  # older runners still work
-    queue_budget = float(os.environ["PROXIMA_EXEC_QUEUE_TIMEOUT"])
-    run_budget = float(os.environ["PROXIMA_EXEC_RUN_TIMEOUT"])
+    queue_budget = float(os.environ["REIN_EXEC_QUEUE_TIMEOUT"])
+    run_budget = float(os.environ["REIN_EXEC_RUN_TIMEOUT"])
     command = ["sh", "-c", "touch payload; exit 0"]
 
 queue_s = 0.1
@@ -318,24 +317,20 @@ class GateExecutionTest(unittest.TestCase):
                         "-c", "commit.gpgsign=false", "commit", "-qm", "fixture", "--allow-empty"], check=True)
         subprocess.run(["git", "-C", str(clone), "worktree", "add", "--quiet", "--detach", str(product)], check=True)
         command = shlex.join([sys.executable, str(self.runner)])
-        (self.root / "flow.config.json").write_text(json.dumps({
-            "gate": {"execution": {"slots": {"verification": "heavy"}}},
-            "plan": {"source": "tasks-md", "path": "tasks.md", "repos": {"product": "product"}},
-        }))
         (product / "flow.config.json").write_text(json.dumps({
             "commands": {"test": command},
-            "gate": {"execution": {"queueTimeoutSeconds": 0.2, "slots": {"test": "report"}}},
+            "gate": {"execution": {"queueTimeoutSeconds": 0.2, "slots": {"test": "report", "verification": "heavy"}}},
+            "plan": {"path": "tasks.md"},
         }))
-        (self.root / "tasks.md").write_text(
+        (product / "tasks.md").write_text(
             f"- [ ] T001 Probe\n  - Repo: product\n  - Verification: `{command}`\n")
-        args = [sys.executable, str(REIN), "verify", str(self.root), "--plan", "--json"]
+        args = [sys.executable, str(REIN), "verify", str(product), "--plan", "--json", "--repo", "product"]
         run = subprocess.run(args, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         result = json.loads(run.stdout)["results"]["T001"]
         self.assertEqual(result["executionState"], "passed")
-        self.assertEqual(Path(result["root"]), product.resolve())
+        self.assertEqual(Path(result["root"]).resolve(), product.resolve())
         self.assertTrue((product / "payload").exists())
-        self.assertFalse((self.root / "payload").exists())
 
         (product / "payload").unlink()
         run = subprocess.run(args, env={**os.environ, "STATE": "queue_timeout"}, capture_output=True, text=True)
@@ -343,16 +338,6 @@ class GateExecutionTest(unittest.TestCase):
         payload = json.loads(run.stdout)
         self.assertEqual((payload["waiting"], payload["unusable"]), (["T001"], []))
         self.assertFalse((product / "payload").exists())
-
-        plan = self.root / "flow.config.json"
-        config = json.loads(plan.read_text())
-        config["plan"]["repos"] = {"product": "product-clone"}
-        plan.write_text(json.dumps(config))
-        run = subprocess.run(args, capture_output=True, text=True)
-        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        result = json.loads(run.stdout)["results"]["T001"]
-        self.assertIn("linked Git worktree", result["reason"])
-        self.assertFalse((clone / "payload").exists())
 
     def test_targeted_verification_forwards_only_canonical_arguments(self):
         config = {"slots": {"testOne": "report", "verification": "iteration"}}
@@ -425,10 +410,10 @@ class GateExecutionTest(unittest.TestCase):
         fixture = """
 import json, os
 from pathlib import Path
-expect_fresh = os.environ["PROXIMA_EXEC_FRESH"]
+expect_fresh = os.environ["REIN_EXEC_FRESH"]
 if not os.getenv("IGNORE_FRESH"):
     print("no tests ran")
-Path(os.environ["PROXIMA_EXEC_REPORT"]).write_text(json.dumps({
+Path(os.environ["REIN_EXEC_REPORT"]).write_text(json.dumps({
     "state": "passed", "exit_code": 0, "queue_s": 0, "run_s": 0,
     "evidence_key": "a" * 64, "reused": bool(os.getenv("IGNORE_FRESH")),
 }))

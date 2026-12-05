@@ -124,22 +124,6 @@ class TestPrecedence(unittest.TestCase):
         self.assertEqual(r["taskRunner"], "make")
         self.assertEqual(r["commands"]["test"], "make test")
 
-    def test_defaults_are_the_measured_routing(self):
-        """Model routing defaults are a measured decision, not a preference."""
-        with Project({"pyproject.toml": ""}) as root:
-            r = detect.resolve(root)
-        self.assertEqual(r["models"], {"aux": "haiku", "impl": "sonnet", "review": "opus"})
-        self.assertEqual(r["limits"]["maxTaskSteps"], 8)
-        self.assertEqual(r["tracker"]["kind"], "none")
-
-    def test_config_overrides_models_partially(self):
-        cfg = json.dumps({"models": {"review": "sonnet"}})
-        with Project({"pyproject.toml": "", "flow.config.json": cfg}) as root:
-            r = detect.resolve(root)
-        self.assertEqual(r["models"]["review"], "sonnet")
-        self.assertEqual(r["models"]["impl"], "sonnet")
-        self.assertEqual(r["models"]["aux"], "haiku")
-
     def test_malformed_config_does_not_break_resolution(self):
         with Project({"pyproject.toml": "", "flow.config.json": "{ not json"}) as root:
             r = detect.resolve(root)

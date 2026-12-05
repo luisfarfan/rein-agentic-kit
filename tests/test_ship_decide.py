@@ -114,12 +114,6 @@ class TickDispatch(unittest.TestCase):
         self.assertEqual(actions, [sd.Dispatch("1", "a", "new-top-level", "codex", "gpt-6.1-sol")])
         self.assertEqual(new.implementer_agents, ["codex"])
 
-    def test_forced_implementer_beats_override_and_quota(self):
-        state = ship(task("1"), forced_implementer=["codex", "gpt-6.1-sol"])
-        cfg = sd.ShipConfig(override=quota.OPUS)
-        _, actions = tick(state, cfg=cfg)
-        self.assertEqual(actions, [sd.Dispatch("1", "a", "new-top-level", "codex", "gpt-6.1-sol")])
-
     def test_override_is_passed_to_choose_implementer(self):
         _, actions = tick(ship(task("1")), cfg=sd.ShipConfig(override=quota.CODEX))
         self.assertEqual(actions[0].agent, "codex")
@@ -223,12 +217,6 @@ class TickGates(unittest.TestCase):
         new, actions = tick(ship(running("1", "a"), task("2", "a")), limits)
         self.assertEqual((actions, new.phase), ([], "running"))
 
-    def test_brake_reads_the_forced_implementer(self):
-        limits = {"claude": {"session": 99.0, "weekly": 99.0}, "codex": {"session": 5.0, "weekly": 5.0}}
-        state = ship(task("1"), forced_implementer=["codex", "gpt-6.1-sol"])
-        _, actions = tick(state, limits)
-        self.assertEqual([type(a) for a in actions], [sd.Dispatch])
-
     def test_task_timeout_opens_gate(self):
         started = NOW - 45 * 60 - 1
         state = ship(running("1", started_at=started), running("2", "b", dispatch_id="d2", started_at=NOW - 45 * 60))
@@ -293,12 +281,6 @@ class WorkerEvents(unittest.TestCase):
         red, _ = sd.decide(busy, sd.WorkerDone("d1", "failed"), CFG)
         _, actions = tick(red)
         self.assertEqual([a.task_id for a in actions], ["1"], "task 1 keeps its place; 2 waits on the repo")
-
-    def test_a_retry_honours_the_forced_implementer(self):
-        state = ship(running("1", attempts=0), forced_implementer=["codex", "gpt-6.1-sol"])
-        red, _ = sd.decide(state, sd.WorkerDone("d1", "failed"), CFG)
-        _, actions = tick(red)
-        self.assertEqual((actions[0].agent, actions[0].model), ("codex", "gpt-6.1-sol"))
 
     def test_failed_outcome_with_retries_exhausted_opens_gate(self):
         state = ship(running("1", attempts=2))
@@ -624,24 +606,13 @@ class QuestionsAndGates(unittest.TestCase):
         state = ship(task("1"), phase="braked")
         new, actions = self.resolve(state, "brake", None, "retry")
         self.assertEqual(actions, [])
-        self.assertEqual((new.phase, new.forced_implementer), ("running", []))
+        self.assertEqual(new.phase, "running")
         _, actions = tick(new)
         self.assertEqual(actions[0].agent, "claude", "retry routes by quota again")
 
         new, actions = self.resolve(ship(task("1"), phase="braked"), "brake", None, "pause")
         self.assertEqual(actions, [sd.Finish()], "nothing is running: leave now")
         self.assertEqual((new.phase, new.paused), ("running", False), "paused work resumes on the next run")
-
-    def test_a_legacy_switch_to_codex_answer_clears_a_forced_implementer(self):
-        # A run braked before this change has a "switch-to-codex" gate, and maybe a forced Codex
-        # that would keep re-braking after Codex fills up while the other providers recover.
-        state = ship(task("1"), phase="braked", forced_implementer=["codex", "gpt-6.1-sol"])
-        new, _ = self.resolve(state, "brake", None, "switch-to-codex")
-        self.assertEqual((new.phase, new.forced_implementer), ("running", []))
-        limits = {"claude": {"session": 1.0, "weekly": 97.0}, "codex": {"session": 95.0, "weekly": 5.0},
-                  "antigravity": {"session": 0.0, "weekly": 1.0}}
-        _, actions = tick(new, limits)
-        self.assertEqual(actions[0].agent, "antigravity")
 
     def test_pause_keeps_supervising_running_workers_until_they_settle(self):
         state = ship(running("1"), task("2", "b"), phase="braked")
@@ -1076,17 +1047,6 @@ class Config(unittest.TestCase):
                          (60, 3, 2, 2, 45, 25, None))
         self.assertEqual(c.risky_paths, ["**/auth/**", "**/payments/**", "**/migrations/**"])
         self.assertIsNot(c.risky_paths, sd.ShipConfig().risky_paths)
-
-    def test_gate_timeout_default_and_override(self):
-        self.assertEqual(sd.ShipConfig().gate_timeout_seconds, 900.0)
-        self.assertEqual(sd.ShipConfig.from_flow_config({}).gate_timeout_seconds, 900.0)
-        c = sd.ShipConfig.from_flow_config({"ship": {"gateTimeoutSeconds": 1200}})
-        self.assertEqual(c.gate_timeout_seconds, 1200)
-
-    def test_gate_timeout_invalid_falls_back_to_default(self):
-        for bad in (0, -5, "x", True, float("nan"), [1]):
-            c = sd.ShipConfig.from_flow_config({"ship": {"gateTimeoutSeconds": bad}})
-            self.assertEqual(c.gate_timeout_seconds, 900.0, bad)
 
     def test_from_flow_config_reads_ship_block_and_keeps_defaults(self):
         c = sd.ShipConfig.from_flow_config({"ship": {"maxRetries": 5, "riskyPaths": ["x/**"],
@@ -1541,20 +1501,6 @@ class DeferredVerification(unittest.TestCase):
         new, actions = sd.decide(state, sd.Tick(now=NOW, limits=OK), CFG)
         self.assertEqual((new.phase, new.certification_deferred), ("verifying", {}))
         self.assertIn(sd.RunRepoGate("a"), actions)
-
-    def test_old_saved_state_without_the_fields_loads(self):
-        import json
-        import tempfile
-        import ship_state
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "s.json")
-            old = {"change": "c", "plan_path": "p", "tasks": {"1": {
-                "id": "1", "repo": "a", "deps": [], "human_review": False, "verification": "", "type": "x",
-                "future_field": 1}}}
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(old, fh)
-            loaded = ship_state.load(path)
-        self.assertEqual((loaded.tasks["1"].deferred, loaded.certification_deferred), ([], {}))
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ class TestV2Surface(unittest.TestCase):
     def test_cli_commands_are_the_v2_surface(self):
         self.assertEqual(sorted(rein_cli.COMMANDS), sorted([
             "detect", "verify", "gate", "tasks", "plan-check", "review", "doctor", "ship",
-            "answer", "watch", "done", "quick", "migrate-config", "env", "accept-outside",
+            "answer", "watch", "done", "quick", "env", "accept-outside",
             "status"]))
 
     def test_removed_modules_are_gone(self):

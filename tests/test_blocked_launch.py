@@ -9,15 +9,16 @@ answers the dialog nor edits the agent's trust settings."""
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
+import ship_decide as sd  # noqa: E402
 import ship_state  # noqa: E402
 from test_failed_start import PLAN_ONE  # noqa: E402
 from test_ship import Drained, FailEnvelope, FakeOrca, ShipCase, _flag, scripted_gate  # noqa: E402
@@ -62,9 +63,10 @@ class Base(ShipCase):
         super().setUp()
         self.write_plan(PLAN_ONE)
 
-    def config(self, **ship):
-        with open(os.path.join(self.root, "flow.config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"ship": ship}, fh)
+    def probe(self, seconds):
+        patch = mock.patch.object(sd, "TRUST_PROBE_SECONDS", seconds)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def idle(self, fake):
         fake.pending = [lambda f: []] * 4
@@ -76,7 +78,7 @@ class Base(ShipCase):
 class Named(Base):
     def test_the_question_names_the_dialog_the_repo_and_the_path_and_spends_no_retry(self):
         fake = BlockedLaunch(self.root, blocks=99, repos=("proxima-api",), autocomplete=False)
-        self.config(trustProbeSeconds=100000)
+        self.probe(100000)
         state = self.idle(fake)
         [question] = fake.questions()
         self.assertIn("agent-hooks-review-prompt", question)
@@ -99,7 +101,7 @@ class Named(Base):
 class OwnerTerminal(Base):
     def test_rein_opens_a_terminal_with_the_agent_in_the_worktree_and_says_so(self):
         fake = BlockedLaunch(self.root, blocks=99, repos=("proxima-api",), autocomplete=False)
-        self.config(trustProbeSeconds=100000)
+        self.probe(100000)
         state = self.idle(fake)
         [create] = fake.terminals
         self.assertEqual(_flag(create, "--worktree"), "path:%s" % self.wtpath("proxima-api"))
@@ -114,7 +116,7 @@ class OwnerTerminal(Base):
 class Reprobe(Base):
     def test_rein_retries_by_itself_once_a_launch_is_no_longer_aborted(self):
         fake = BlockedLaunch(self.root, blocks=2, repos=("proxima-api",), autocomplete=True)
-        self.config(trustProbeSeconds=1)
+        self.probe(1)
         fake.on_audit = self.approve_audit()
         self.assertEqual(self.run_ship(fake, scripted_gate()), 0, self.out)
         self.assertEqual(len(fake.starts()) - 1, 3, "two aborted starts, then the one that runs, plus the audit")
@@ -124,13 +126,13 @@ class Reprobe(Base):
 
     def test_no_probe_before_its_interval(self):
         fake = BlockedLaunch(self.root, blocks=99, repos=("proxima-api",), autocomplete=False)
-        self.config(trustProbeSeconds=100000)
+        self.probe(100000)
         self.idle(fake)
         self.assertEqual(len(fake.starts()), 1)
 
     def test_a_skip_by_the_owner_ends_the_probing(self):
         fake = BlockedLaunch(self.root, blocks=99, repos=("proxima-api",), autocomplete=False)
-        self.config(trustProbeSeconds=100000)
+        self.probe(100000)
         fake.auto_resolve = "skip"
         fake.on_audit = self.approve_audit()
         self.run_ship(fake, scripted_gate())
@@ -140,14 +142,14 @@ class Reprobe(Base):
 class ProbesAreNotOwnerDecisions(Base):
     def test_automatic_probes_never_become_owner_decisions(self):
         fake = BlockedLaunch(self.root, blocks=2, repos=("proxima-api",), autocomplete=True)
-        self.config(trustProbeSeconds=1)
+        self.probe(1)
         fake.on_audit = self.approve_audit()
         self.assertEqual(self.run_ship(fake, scripted_gate()), 0, self.out)
         self.assertEqual(ship_state.load(self.state_file).owner_decisions, [])
 
     def test_a_humans_retry_still_is_one(self):
         fake = BlockedLaunch(self.root, blocks=1, repos=("proxima-api",), autocomplete=True)
-        self.config(trustProbeSeconds=100000)
+        self.probe(100000)
         fake.auto_resolve = "retry"
         fake.on_audit = self.approve_audit()
         self.assertEqual(self.run_ship(fake, scripted_gate()), 0, self.out)

@@ -1,7 +1,6 @@
 """Round 5 (retest 2026-10-22), through the real consumers.
 
-A  the outside guard watches the checkouts of the task (a quick's repo, a plan's repos, and the
-   siblings `gate.outsideWatch` declares), never every repo Orca knows; and the owner has a named,
+A  the outside guard watches the checkouts of the task (a quick's repo, a plan's repos), never every repo Orca knows; and the owner has a named,
    verified, logged exit for a real change that is another session's work."""
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import ship_state  # noqa: E402
 from test_guard import commit, make_repo, run_git  # noqa: E402
 from test_guard_outside import write  # noqa: E402
 from test_quick_cli import rein_cli  # noqa: E402
-from test_quick_driver import DoneCase, DriverCase, _Git, _Orca, _limits  # noqa: E402
+from test_quick_driver import DoneCase, DriverCase, _Orca, _limits  # noqa: E402
 from test_ship import FakeOrca, ShipCase  # noqa: E402
 
 
@@ -52,17 +51,6 @@ class QuickScope(DriverCase):
         before = self.start()
         self.assertEqual(sorted(before), [os.path.realpath(self.repo_path)])
         self.assertNotIn(admin, before)
-
-    def test_a_declared_sibling_is_watched_too(self):
-        qa = self.other_repo("proxima-qa")
-        self.other_repo("proxima-admin")
-        make_repo(self.repo_path, hook=False)
-        with open(os.path.join(self.repo_path, "flow.config.json"), "w") as fh:
-            json.dump({"gate": {"outsideWatch": ["proxima-qa"]}}, fh)
-        code, _, _ = self.run_quick(orca=_Orca(self.repos, _limits(10, 10), self.worktree))
-        self.assertEqual(code, 0, self.text())
-        self.assertEqual(sorted(self.record(self.worktree)["outside_before"]),
-                         sorted([os.path.realpath(self.repo_path), qa]))
 
 
 class QuickDone(DoneCase):
@@ -214,16 +202,6 @@ class ShipScope(ShipCase):
         fake.on_audit = self.approve_audit()
         return fake
 
-    def test_a_sibling_declared_in_the_task_repo_is_watched(self):  # review5 A1: was exit 0 with the write kept
-        api = os.path.join(self.tmp.name, "proxima-api")
-        qa = os.path.join(self.tmp.name, "proxima-qa")
-        make_repo(api, config={"commands": {"test": "true"}, "gate": {"outsideWatch": ["proxima-qa"]}}, hook=False)
-        make_repo(qa, hook=False)
-        fake = self.fake_with({"proxima-api": api, "proxima-qa": qa})
-        specs = self.retried_after_a_write(fake, qa)
-        self.assertEqual(len(specs), 2, self.out)
-        self.assertIn("OWNER_ONLY.md", specs[1])
-
     def test_the_plan_root_is_watched_by_its_git_checkout_not_by_its_folder_name(self):  # review5 A1
         make_repo(self.root, hook=False)  # the root is a real checkout registered as `engineering`
         fake = self.fake_with({"proxima-api": os.path.join(self.tmp.name, "proxima-api"), "engineering": self.root})
@@ -250,8 +228,8 @@ class ShipScope(ShipCase):
         self.assertEqual(len(self.specs(fake)), 1, self.out)
 
     def test_the_owner_names_the_change_and_the_task_closes_with_it_logged(self):
-        self.watch("proxima-qa")
         fake = self.fake()
+        self.watch("proxima-qa")
         target = os.path.join(self.sibling, "AGENTS.md")
         with contextlib.redirect_stdout(io.StringIO()):
             rc = rein_cli.cmd_accept_outside(["--root", self.root, "--path", target])

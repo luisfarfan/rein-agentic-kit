@@ -89,9 +89,9 @@ rein done <change> [--root <plan repo>] [--dry-run] [--yes] [--push]
                  # folder must be committed), archive the ship state. Removes NOTHING if any
                  # worktree is dirty, a main checkout, or has commits (HEAD or its branch) not in
                  # origin/<base>. Gitignored files that would be lost are listed and need --yes,
-                 # except gate.regenerable ones. Each removed worktree then runs gate.cleanup.
+                 # except gate.regenerable ones.
                  # Ship phase=done is execution completion; explicit unapproved/rejected/skipped
-                 # audits block closure. Legacy states without audit_result report approval unknown.
+                 # audits block closure.
                  # --push (opt-in) pushes ONLY the archive commit, from the plan repo, to the branch
                  # of the same name (hooks run). It is a blocker, found before anything is removed,
                  # when the upstream has another name, there is no remote branch, or other local
@@ -146,9 +146,6 @@ rein quick close [<workspace path or quick-<slug> name>] [--dry-run] [--yes]
                  # records, only if clean and integrated into origin/<base>; blocked ones are kept
                  # and listed. A --here task only loses its record. Run it from outside the worktree.
                  # Exit: 0 · 1 blockers · 126 Orca
-rein migrate-config [root] [--write]
-                 # v1 -> v2 flow.config.json: drop models/limits/worktree, add `ship`.
-                 # Prints a diff; writes only with --write
 rein doctor [root] # 🩺 start here: stack, resolved commands, and the source of each
                  # --json: {"version", "pluginRoot", "project", "plan", "verifyState"}
                  # text mode also lists the agent rule files (AGENTS.md, CLAUDE.md, .claude/rules/ ...) and
@@ -182,7 +179,7 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # files), command and gate.env is reused and printed `cached` (--no-cache: run
                  # anyway); failures, timeouts and setup problems are never stored. Cache:
                  # $REIN_CACHE_DIR or ~/.cache/rein. Each slot's timeout is 2x its slowest recent
-                 # pass (2-30 min); before it ever passed, --timeout or ship.gateTimeoutSeconds.
+                 # pass (2-30 min); before it ever passed, --timeout or 900 s.
                  # --tier task --base <ref>: lint, typecheck and only the tests the change since
                  # <ref> reaches (see gate.affected); --tier full: every gate slot plus
                  # testIntegration. Both are command gates (no browser-render demand), unless
@@ -208,7 +205,7 @@ rein plan-check <plan-file> [--root <plan repo>] [--gate] [--tasks T001,T002]
                  # file cannot be read), which is how `rein ship` refuses a bad plan. `--tasks` scopes
                  # it: a finding pinned to a task nobody will execute cannot stop the run, one with no
                  # task id is plan-level and always counts. A task's Verification is looked up in its
-                 # Repo: the plan root (--root, else the plan file's checkout), plan.repos, the plan
+                 # Repo: the plan root (--root, else the plan file's checkout), the plan
                  # root's sibling directory of that name, or else the repo registered in Orca
 rein review      # record / check a verdict bound to a code state (record|check); record refuses
                  # a BLOCKING that is not confirmed (file:line, expected, observed,
@@ -232,7 +229,7 @@ rein status [root] [--change <name>] [--base <ref>] [--json]
 
 Everything is optional. Drop a `flow.config.json` at your project root (or at the plan root; see "What the plan root passes on" below); what you omit is autodetected, and this
 file always wins. [`plugins/rein/flow.config.example.json`](../plugins/rein/flow.config.example.json) annotates most keys
-(not `commands.testIntegration`). `rein migrate-config` rewrites a v1 file.
+(not `commands.testIntegration`).
 
 **Precedence:** `flow.config.json` › task runner (`justfile` / `Makefile` / `Taskfile` / `mise`) ›
 autodetection. A project that already declares how it is built is never second-guessed.
@@ -245,9 +242,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `commands.testIntegration` | unset | Integration/e2e suite: runs last in a full gate; left out by `--unit-only` (unless `--tier full` is also given) and by task gates |
 | `commands.serve` | `""` | How to start the dev server for rendered verification (always wins over the `package.json` lookup) |
 | `plan.source` · `plan.path` | detected · `""` | `openspec` (`openspec/changes/<change>/`) or `tasks-md` (a plain `tasks.md`) |
-| `plan.repos` | `{}` | Cross-repo plans: where each task's `Repo:` is checked out (name → path, relative to the file). Used by `rein plan-check`; unset: the sibling directory, else the repo registered in Orca |
-| `tracker.kind` | `none` | Reported by `rein doctor`; the plan's checkboxes are the state (Rein does not sync an external tracker) |
-| `verify.mode` | `auto` | `auto` picks `rendered` for frontend subtypes, `plan-only` for infra without a test command, else `unit`. Asking for *less* than detected needs `verify.until: "YYYY-MM-DD"` and stops applying after it |
+| `verify.mode` | `auto` | `auto` picks `rendered` for frontend subtypes, `plan-only` for infra without a test command, else `unit`. Asking for *less* than detected is ignored: the detected mode applies |
 | `verify.url` | detected | Dev-server URL for rendered checks (e.g. an app under a subpath) |
 | `ship.claudeWeeklyThreshold` | `60` | Claude weekly usage % above which implementation goes to Codex |
 | `ship.brakePercent` | `90` | Session or weekly usage % at which a provider is braked in ship and quick; number >0 and <=100. At `100`, usage below 100% is allowed. Invalid values keep the default |
@@ -259,14 +254,11 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.taskTimeoutMinutes` | `45` | Wall time per task (its gating included) before a `timeout` gate opens |
 | `ship.admissionWaitMinutes` | `120` | How long a task or repo gate the execution engine did not admit (queue timeout, exit 75) keeps re-running by itself (30 s doubling to 5 min, same worker attempt, no retry spent, no worker slot held) before an `admission` gate asks you with the diagnostic; `0` = ask at once |
 | `ship.stallMinutes` | `10` | A worker or quick agent with no sign of work (no commit, edit or question) that long after launch asks the owner; `0` = never |
-| `ship.trustProbeSeconds` | `30` | Startup dialogs, below. Must be positive: `0` or a bad value keeps the default |
 | `ship.launchProfile` | `default` | `lean`: before a Claude **implementer** starts in an existing worktree, Rein puts a `.claude/settings.local.json` there that turns your user plugins off and denies the tools a worker never uses (Agent, Artifact, Workflow, Skill …; never ToolSearch). Measured: 59.0k → 21.2k tokens of startup context, re-read on every turn. Only where git ignores the file; the owner's own file is put back before the audit (auditors always run on the default) and when the run stops. The first worker of a repo starts on the default (Orca creates its worktree at launch). |
-| `ship.reviewDir` | `""` | Where a `Human review` task's `review-<task>.md` goes, relative to the plan root. Default: `openspec/changes/<change>/`, else `.rein/review/<change>/` |
-| `ship.gateTimeoutSeconds` | `900` | A gate slot's timeout until that slot has passed in the repo; after that, twice its slowest of the last five passes, between 2 and 30 minutes. Raise it for a slow suite |
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
 | `ship.riskyPaths` | `["**/auth/**", "**/payments/**", "**/migrations/**"]` | Globs that route the audit to Opus; in `rein quick done` they are what makes it run the full suite and an audit |
 | `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list keeps the default |
-| `ship.models` | `{}` | Authorized `"agent/model"` choices per responsibility, in order of preference: `implement`, `escalate`, `audit`, `auditRisky` (see "Model policy") |
+| `ship.models` | `{}` | Authorized `"agent/model"` choices per responsibility, in order of preference: `implement`, `audit`, `auditRisky` (see "Model policy") |
 | `ship.requireReportedModel` | `false` | Refuse a launch whose model Orca does not report, or is not an authorized one (see "Model policy") |
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
@@ -281,15 +273,14 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate that is not answered from the cache (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
-| `gate.cleanup` | unset | Command run once per worktree after `rein done` / `rein quick close` removed it, from the repo's main checkout, with the worktree's `gate.env`: drop what the gates created outside the tree (a test database). Same placeholders. A failure is reported, never undoes the close |
 | `gate.regenerable` | `[]` | Gitignored files a worktree's setup regenerates (repo-relative globs, trailing `/` for a folder): `rein done` / `rein quick close` do not count them as lost and need no `--yes` for them |
 | `gate.protected` | `[]` | Globs a task may not change unless its own text names them. `flow.config.json` and the config of every task runner a gate command uses are always protected (see "Guardrails"). A plan root's globs apply to every repo of the change |
-| `gate.outsideIgnore` · `gate.outsideWatch` | `[]` · `[]` | Writes outside the worktree (below) |
+| `gate.outsideIgnore` | `[]` | Writes outside the worktree (below) |
 
 **What the plan root passes on.** In a ship run the `ship` block is read from the plan root. Of the `gate`
 block, a repo being judged also takes from the plan root: `gate.env` (the repo's own value wins),
-`gate.cleanup` (the repo's own, else the root's), `gate.regenerable`, `gate.outsideIgnore`,
-`gate.outsideWatch` and `gate.protected` (the root's globs are *added* to the repo's own, since
+`gate.regenerable`, `gate.outsideIgnore`
+and `gate.protected` (the root's globs are *added* to the repo's own, since
 protection is policy). Declare `commands.*`, `gate.prepare`, `gate.affected`,
 `gate.affectedMax`, `gate.angularIterationMax` and `gate.execution` in the
 repository's own `flow.config.json`.
@@ -336,7 +327,7 @@ to every gate and Verification it runs in that worktree, to `rein quick done`, a
 pass an environment to an agent — writes them as an `export` line at the top of the worker's and
 the auditor's brief so their own test runs use the same database. `rein env` prints the same lines.
 Without `gate.env` nothing changes. Creating the database on first use is the repo's job (its test
-setup); dropping it is `gate.cleanup`'s.
+setup).
 
 ### Tiered gates and the cache
 
@@ -390,7 +381,7 @@ to the runner as `--profile <name>`, with `--queue-timeout`, `--run-timeout`,
 `--report` and then `-- sh -c <command>`. Use `report` only when the configured
 command already invokes one managed job and propagates its outcome. REIN then sets
 `REIN_EXEC_REPORT`, `REIN_EXEC_QUEUE_TIMEOUT` and
-`REIN_EXEC_RUN_TIMEOUT` for that command instead (the older `PROXIMA_EXEC_*` names are still set too). Choose a profile for
+`REIN_EXEC_RUN_TIMEOUT` for that command instead. Choose a profile for
 `verification` only when the plan's Verification commands are suitable for
 direct admission. Use `report` for this slot if those commands already each run
 one managed job. Keep any project-local runner scripts in `gate.protected`.
@@ -626,20 +617,12 @@ task runner a gate command comes from or calls (`mise.toml`, `Makefile`, `justfi
 declares it in its `Gate config: <path>` field (quick: `--allow-config`). A runner no gate command
 uses may change.
 
-### Writes outside the worktree (`gate.outsideIgnore`, `gate.outsideWatch`)
+### Writes outside the worktree (`gate.outsideIgnore`)
 
 **Scope.** When a worker (or quick agent) is launched Rein notes the git state of the other
 checkouts **of its task** — for a quick, the checkout of its repo; for ship, those of the repos the
 plan's tasks name and the plan root's (found by its real git path). The checkouts of every other repo
-Orca knows belong to other sessions and are not watched. A sibling repo a task may really write into
-(an update script that reaches into it) is declared with `gate.outsideWatch`, in the task repo's
-`flow.config.json` or the plan root's:
-
-```json
-{ "gate": { "outsideWatch": ["sibling-repo"] } }
-```
-
-(Orca repo names, or absolute directories.)
+Orca knows belong to other sessions and are not watched.
 
 **Certain versus uncertain.** By the end of its task, file content that differs in a watched checkout
 fails it, with the files named (a file dirty at launch and committed unchanged by someone else is not a
@@ -696,7 +679,6 @@ never pass. Without `gate.outsideIgnore` every change counts.
 ```json
 { "ship": { "models": {
   "implement": ["claude/sonnet", "codex/<model>"],
-  "escalate": ["claude/opus"],
   "audit": ["codex/<model>", "claude/sonnet"],
   "auditRisky": ["claude/opus"] } } }
 ```
@@ -720,14 +702,6 @@ never pass. Without `gate.outsideIgnore` every change counts.
   implementation. Every choice obeys `ship.brakePercent`.
 - `implement`: above `ship.claudeWeeklyThreshold`, Claude entries give way to the others, which keeps
   that weekly capacity for advanced work. If the list only has Claude entries, only the brake applies.
-- `escalate`: when the **same code defect** comes back after a worker tried to fix it, the next worker
-  uses this list, but only with measured capacity and within `ship.maxRetries`. The same defect means an
-  identical failure in the same check, or a pytest test whose summary line shows its unmet assertion both times; a different one starts the count again, so two
-  different flaky tests don't escalate. Infrastructure, hooks, the guard, capacity waits, timeouts and
-  failures with no readable cause never count. An identical failure otherwise asks you, as it does
-  without this list, when no listed model has measured capacity, when the only ones listed are the one
-  that failed, or when the escalated worker meets it too. The worktree and the last failure carry over.
-  One test that is flaky in the same way twice still counts.
 - `auditRisky`: changes over `ship.riskyPaths` or `ship.largeChangeFiles`, and quick audits. When none
   of its choices can run, only an explicit `audit` list is used; without one, the owner is asked. A re-audit always uses `audit`. If you set only `audit`,
   it also covers risky changes. In Ship, both prefer a provider that did not implement, and
@@ -750,11 +724,11 @@ that was overwritten doesn't count. No model is involved.
 
 | Verdict | Evidence | What happens |
 |---|---|---|
-| code | an unmet assertion in a test's output or, in `lint`, `typecheck` and `build`, a known tool's finding: tsc, one-line ruff, flake8, pylint, mypy or pyright, an eslint item with its rule, rustc with its code, or a common Go compile error. In `lint`, `typecheck` and `build`, if a known message anywhere in the whole output shows a missing dependency, a tool's own configuration or crash, third-party code or another toolchain version, the check can't be `code`, even if that message is only a warning. A setup message REIN doesn't know can still appear beside a recognised finding | a worker retries, and it counts towards `escalate` |
+| code | an unmet assertion in a test's output or, in `lint`, `typecheck` and `build`, a known tool's finding: tsc, one-line ruff, flake8, pylint, mypy or pyright, an eslint item with its rule, rustc with its code, or a common Go compile error. In `lint`, `typecheck` and `build`, if a known message anywhere in the whole output shows a missing dependency, a tool's own configuration or crash, third-party code or another toolchain version, the check can't be `code`, even if that message is only a warning. A setup message REIN doesn't know can still appear beside a recognised finding | a worker retries |
 | infra | only an environment failure (connection, port, DNS, disk, Docker), in any slot, including `build` | the check runs again once, then you're asked |
 | unclear | an environment failure beside other errors or elsewhere in the output, a killed or out-of-memory process, a missing tool (exit 127), or no output | you're asked |
 | unreadable | the gate's report can't be read, lacks a slot it says failed, or contradicts itself. The checks that can be read don't speak for it | you're asked, unless another check proves the code red |
-| unproven | any other failure: an exception, a tool REIN doesn't recognise or a missing dependency. The check rejected the work, but that doesn't prove the code is wrong | a worker retries, but it never counts towards `escalate` |
+| unproven | any other failure: an exception, a tool REIN doesn't recognise or a missing dependency. The check rejected the work, but that doesn't prove the code is wrong | a worker retries |
 
 A repository's full gate follows the same rules. If you're asked there, the gate is `repo_gate_inconclusive`.
 A suite that prints connection errors while it passes will ask more often.
@@ -804,7 +778,7 @@ Any other `Gate:` value runs the full gate too (never less) and `rein plan-check
 **Human review.** A task with `Human review: true` and no Verification is decided by you alone: no
 worker runs. With a Verification, its gate runs first and, when green, you `approve` or `reject`. The
 gate writes a review sheet (`review-<task>.md`: acceptance criteria, Verification, files and commits)
-in `ship.reviewDir` and the question gives its path.
+in `.rein/review/<change>/` and the question gives its path.
 
 **Startup dialogs.** A worker with no sign of work `stallMinutes` after launch — at once when Orca
 reports it parked on a prompt only a person can answer, or its terminal shows its agent's startup
@@ -813,8 +787,8 @@ A worker that fails, or a launch Orca aborts, on such a dialog opens one `setup`
 spending retries against it. When Orca aborts the start (e.g. `agent-hooks-review-prompt`) the question
 names the dialog, the repo and the worktree path, and Rein opens a terminal of yours with the task's
 agent in that worktree (`orca terminal create --worktree path:<wt> --command <agent>`; Orca does not
-close it) where you answer it. Meanwhile Rein probes with a fresh start after `trustProbeSeconds` (30,
-doubling up to 16x); the first start that is no longer aborted carries on by itself, with no retry
+close it) where you answer it. Meanwhile Rein probes with a fresh start after 30 seconds (doubling
+up to 16x); the first start that is no longer aborted carries on by itself, with no retry
 spent and no second bell. Rein never answers the dialog nor edits the agent's trust settings: the
 owner does. A quick agent gets the same `STALLED` notice from `rein quick watch`.
 
@@ -980,7 +954,7 @@ configuration: ...` (JSON: `report.configErrors`) and exits 126 before running a
    and then an audit (a size alone does not). The outside-writes guard runs too. It never commits or
    pushes. Exit 0 green · 1 red or unresolved outside activity · 126 setup.
 5. **Close.** Once the work is integrated into `origin/<base>`, `rein quick close` removes the clean,
-   integrated worktrees and their records (`gate.cleanup` runs per worktree; a `--here` task only loses
+   integrated worktrees and their records (a `--here` task only loses
    its record; lost gitignored files need `--yes`).
 
 ## Which REIN wrote a record
@@ -1084,9 +1058,8 @@ Plans with no `[full]` line get the output they always got.
   a worker.
 - **The outside-writes guard is git-based.** It sees what git sees in the watched checkouts: ignored
   paths, files outside any repo and writes that were reverted before the end of the task are
-  invisible, and a commit swept in by another identity is only flagged as unresolved. Declare the
-  siblings a task really writes into (`gate.outsideWatch`); the rest is the owner's judgement.
-- **Config keys that do nothing yet.** `tracker.kind` is only displayed by `rein doctor` (no Beads sync).
+  invisible, and a commit swept in by another identity is only flagged as unresolved. The rest is the
+  owner's judgement.
 - **A Python or Node project with a changed file of another language still selects no tests.** The mapper
   answers for Python and JS/TS sources only; a changed `.rs` or `.go` file in such a project selects nothing, as
   before. Kept for compatibility: declare `gate.affected` or run `--tier full`.

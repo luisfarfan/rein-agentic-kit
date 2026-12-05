@@ -415,7 +415,7 @@ class GitLanes(GitBase):
         git(nested, "init", "-q")
         with open(os.path.join(self.lane, "coverage.xml"), "w") as fh:
             fh.write("<an earlier gate's output/>\n")
-        self.assertEqual(ship.uncommitted_work(self.lane, ["coverage.xml"]), (0, ""))
+        self.assertEqual(ship.uncommitted_work(self.lane, {"coverage.xml": None}), (0, ""))
         self.assertEqual(ship.uncommitted_work(self.lane)[0], 1)  # coverage.xml, if it is new
 
     def test_what_was_uncommitted_before_counts_only_while_unchanged(self):

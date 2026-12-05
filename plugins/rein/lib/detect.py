@@ -1000,36 +1000,7 @@ def _is_downgrade(detected: str, requested: str) -> bool:
     return requested == "unit" and detected in ("rendered", "plan-only")
 
 
-def _downgrade_verdict(until: str, today: str = "") -> dict:
-    """Is a dated downgrade still in force?
-
-    `today` is injected so this is decidable by a test rather than by the
-    calendar the test happens to run on.
-    """
-    import datetime
-
-    today = today or datetime.date.today().isoformat()
-    raw = str(until or "").strip()
-
-    if not raw:
-        return {"honoured": False, "until": "", "reason": "carries no expiry date"}
-    try:
-        expires = datetime.date.fromisoformat(raw)
-    except ValueError:
-        return {"honoured": False, "until": raw,
-                "reason": f"has an unreadable expiry {raw!r} (expected YYYY-MM-DD)"}
-    try:
-        now = datetime.date.fromisoformat(today)
-    except ValueError:  # pragma: no cover -- only a caller passing nonsense
-        now = datetime.date.today()
-
-    if expires < now:
-        return {"honoured": False, "until": raw, "reason": f"expired on {raw}"}
-    return {"honoured": True, "until": raw, "reason": ""}
-
-
-def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg: dict,
-                   today: str = "") -> tuple[dict, list[str]]:
+def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg: dict) -> tuple[dict, list[str]]:
     cfg_verify = cfg.get("verify") or {}
     raw_mode = str(cfg_verify.get("mode") or "").strip()
 
@@ -1066,31 +1037,15 @@ def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg
     tools: list[str] = []
     warnings: list[str] = []
 
-    # A downgrade is still allowed -- sometimes a frontend genuinely has no way
-    # to render in CI yet -- but it now expires. `verify.mode: "unit"` sat in
-    # proxima-storefront-v2's flow.config.json on an Astro app, two lines below
-    # the `subtypes: ["frontend", "astro"]` it contradicted, and turned off the
-    # one gate that catches "the tests pass but the UI is broken". Nothing
-    # failed, nothing warned, and it stayed.
-    #
-    # An exception without an expiry is not an exception, it is the new
-    # default. So this one carries a date and enforces it: past it, or without
-    # one, the detected mode comes back.
+    # A mode weaker than the detected one is never taken: `verify.mode: "unit"` once sat on an Astro
+    # app two lines below the `subtypes: ["frontend", "astro"]` it contradicted and turned off the one
+    # gate that catches "the tests pass but the UI is broken". Asking for MORE needs nothing.
     if _is_downgrade(detected, mode):
-        verdict = _downgrade_verdict(cfg_verify.get("until"), today)
-        if verdict["honoured"]:
-            warnings.append(
-                f"verify.mode is downgraded from the detected {detected!r} to {mode!r} "
-                f"until {verdict['until']} -- after that date {detected!r} applies again"
-            )
-        else:
-            warnings.append(
-                f"verify.mode {mode!r} is weaker than the detected {detected!r} and "
-                f"{verdict['reason']}, so {detected!r} applies. To opt out for a while, add "
-                f'"until": "YYYY-MM-DD" next to "mode" in flow.config.json -- an exception '
-                f"without an expiry is not an exception, it is the new default"
-            )
-            mode = detected
+        warnings.append(
+            f"verify.mode {mode!r} is weaker than the detected {detected!r}, so {detected!r} applies. "
+            f"If detection is wrong, set `subtypes` in flow.config.json"
+        )
+        mode = detected
 
     if bad_mode:
         warnings.append(
@@ -1240,11 +1195,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         else:
             sources[slot] = "autodetect"
 
-    models = {"aux": "haiku", "impl": "sonnet", "review": "opus", **(cfg.get("models") or {})}
-    limits = {"maxTaskSteps": 8, "maxReviewRounds": 3, **(cfg.get("limits") or {})}
-    worktree = {"enabled": True, "prefix": "rein-wt", **(cfg.get("worktree") or {})}
     plan = {"source": _detect_plan_source(root), "path": "", **(cfg.get("plan") or {})}
-    tracker = {"kind": "none", **(cfg.get("tracker") or {})}
     # A chosen sub-project's subtypes drive the ROOT's verify policy / serve
     # block (finding 6): the manifest-less monorepo root has none of its own,
     # so falling through to `auto.get("subtypes")` here would silently keep
@@ -1286,10 +1237,8 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         "subproject": subproject_choice,
         "missingCommands": missing_commands,
         "plan": plan,
-        "tracker": tracker,
-        "models": models,
-        "limits": limits,
-        "worktree": worktree,
+        # Only `worktree.baseBranch` is read (the integration-branch fallback in project_brief).
+        "worktree": cfg.get("worktree") if isinstance(cfg.get("worktree"), dict) else {},
         "ship": cfg.get("ship") if isinstance(cfg.get("ship"), dict) else {},
         # Gate tuning (env per worktree, affected tests, ...): read by gate_env / gate_run.
         "gate": cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {},

@@ -23,7 +23,7 @@ Subcommands:
                       --run-evidence <dir>: also reuse a pass stored there within 6 h
                       (a ship run's own; gate.execution.runEvidence false opts out). Each
                       slot's timeout is 2x its slowest recent pass (2-30 min); without
-                      history, --timeout or ship.gateTimeoutSeconds.
+                      history, --timeout or 900 s.
                       --tier task --base <ref>: lint, typecheck and only the tests the
                       change since <ref> reaches (gate.affected; --defer-full-test skips
                       the test step when that selection is the whole suite, left to the
@@ -35,7 +35,7 @@ Subcommands:
   rein tasks          parsed plan as JSON (tasks.md or openspec)
   rein plan-check     mechanical findings on a drafted plan's own text, as JSON. A task's
                       Verification is looked up in its Repo: the plan root (--root, else
-                      the plan file's checkout), plan.repos in its flow.config.json, the
+                      the plan file's checkout), the
                       plan root's sibling directory of that name, or else the repo of
                       that name registered in Orca (`orca repo list`).
                       Always exits 0 (D5: never a silent skip, never a hard stop) --
@@ -130,7 +130,7 @@ Subcommands:
                       NOTHING if any worktree is dirty, a main checkout or not integrated
                       (HEAD and branch) into origin/<base>; gitignored files that would be
                       lost (.env ...) are listed and need --yes, except gate.regenerable ones.
-                      Each removed worktree then runs gate.cleanup (also in quick close). Exit 0 closed / 1 blockers / 2 usage / 126 Orca error
+                      Exit 0 closed / 1 blockers / 2 usage / 126 Orca error
   rein quick close [<workspace path or quick-<slug> name>] [--dry-run] [--yes]
                       remove the worktrees of finished quick tasks (all of them when
                       no argument) and their records, only when clean and integrated
@@ -139,9 +139,6 @@ Subcommands:
                       task only loses its record. The record is deleted before Orca
                       removes the worktree (only that file, never .rein/). Run it from
                       outside the worktree. Exit 0 closed / 1 blockers / 126 Orca
-  rein migrate-config [root] [--write]
-                      v1 -> v2 flow.config.json: drop models/limits/worktree, add the
-                      ship block. Prints a diff; writes only with --write
 
 Kept dependency-free on purpose: a plugin that drags a toolchain along at install
 time is a plugin nobody installs. Python 3 stdlib only.
@@ -170,7 +167,6 @@ import gate_env as _gate_env  # noqa: E402
 import gate_execution as _execution  # noqa: E402
 import gate_log as _gate_log  # noqa: E402
 import gate_run as _gate_run  # noqa: E402
-import migrate_config as _migrate_config  # noqa: E402
 import plan as _plan  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
 import project_brief as _project_brief  # noqa: E402
@@ -301,7 +297,6 @@ def cmd_verify(argv: list[str]) -> int:
                 print(f"rein verify --plan: {err}")
             return 2
         default_repo = _opt(argv, "repo") or _gate_env.repo_name_of(resolved_root)
-        declared_roots = (cfg.get("plan") or {}).get("repos") or {}
         targets = {}
 
         def verification_target(task):
@@ -309,17 +304,8 @@ def cmd_verify(argv: list[str]) -> int:
             if repo not in targets:
                 where = resolved_root
                 if repo != default_repo:
-                    configured = declared_roots.get(repo) if isinstance(declared_roots, dict) else None
-                    if not isinstance(configured, str) or not configured.strip():
-                        raise ValueError("plan.repos must explicitly select a linked worktree for %s" % repo)
-                    where = os.path.realpath(os.path.join(resolved_root, os.path.expanduser(configured)))
-                    command = ["git", "-C", where, "rev-parse", "--path-format=absolute",
-                               "--show-toplevel", "--git-dir", "--git-common-dir"]
-                    found = subprocess.run(command, capture_output=True, text=True, check=False)
-                    paths = found.stdout.splitlines()
-                    if (found.returncode or len(paths) != 3 or os.path.realpath(paths[0]) != where
-                            or os.path.realpath(paths[1]) == os.path.realpath(paths[2])):
-                        raise ValueError("plan.repos[%s] must point to the root of a linked Git worktree" % repo)
+                    raise ValueError("%s is another repo's task: run `rein verify --plan` from that repo's worktree"
+                                     % repo)
                 current = cfg if where == resolved_root else _detect.resolve(where)
                 env = _gate_env.for_worktree(where, repo=repo, env_root=resolved_root, resolved=current)
                 targets[repo] = where, env, _execution.settings(current), current.get("commands") or {}
@@ -412,10 +398,9 @@ def cmd_gate(argv: list[str]) -> int:
 
     root = _positional(argv) or "."
     resolved = _detect.resolve(root, facts=False)
-    # No --timeout: the project's own per-command budget (ship.gateTimeoutSeconds, 900 s by
-    # default), never verify's 120 s -- that made every auditor's run of a 6-10 minute suite
-    # "time out" into a SETUP finding.
-    default_timeout = _gate_run.gate_timeout_seconds(resolved)
+    # No --timeout: the per-command budget (900 s), never verify's 120 s -- that made every
+    # auditor's run of a 6-10 minute suite "time out" into a SETUP finding.
+    default_timeout = _gate_run.DEFAULT_GATE_TIMEOUT_SECONDS
     timeout_raw = _opt(argv, "timeout", "%g" % default_timeout)
     try:
         timeout = float(timeout_raw)
@@ -646,7 +631,7 @@ def cmd_plan_check(argv: list[str]) -> int:
             # module that neither exists nor is promised. Decidable, so BLOCKING.
 
             # Each task's verification in ITS repo: the plan root (`--root`, else the plan
-            # file's git checkout), `plan.repos`, or the plan root's sibling of that name.
+            # file's git checkout), or the plan root's sibling of that name.
             # Last, and only when needed: Orca's registered repos (a plan in an Orca worktree has
             # no sibling checkouts).
             plan_root = _opt(argv, "root") or _plan_root_of(path)
@@ -857,7 +842,7 @@ def cmd_doctor(argv: list[str]) -> int:
     print(f"  stack : {resolved['stack']}" + (f"  subtypes: {', '.join(resolved['subtypes'])}" if resolved["subtypes"] else ""))
     print(f"  package manager : {resolved['packageManager'] or '-'}")
     print(f"  task runner : {resolved['taskRunner'] or '-'}")
-    print(f"  plan source : {resolved['plan']['source']}   tracker: {resolved['tracker']['kind']}")
+    print(f"  plan source : {resolved['plan']['source']}")
     print(f"  plan        : {plan_state}")
     rule_files = _project_brief.rule_files(resolved["root"])
     if rule_files:
@@ -919,9 +904,6 @@ def cmd_doctor(argv: list[str]) -> int:
     if serve is not None:
         serve_cmd = serve["command"] or miss
         print(f"  serve  : {serve_cmd} @ {serve['url']}")
-    print()
-    print(f"  models : aux={resolved['models']['aux']}  impl={resolved['models']['impl']}  review={resolved['models']['review']}")
-    print(f"  limits : maxTaskSteps={resolved['limits']['maxTaskSteps']}  maxReviewRounds={resolved['limits']['maxReviewRounds']}")
     print()
     print(f"  capabilities : {', '.join(resolved['capabilities']) or '(none)'}")
     for optional in ("openspec",):
@@ -1313,38 +1295,6 @@ def cmd_quick(argv: list[str]) -> int:
     )
 
 
-def cmd_migrate_config(argv: list[str]) -> int:
-    """Show (and with --write, apply) the v1 -> v2 rewrite of flow.config.json."""
-    usage = "usage: rein migrate-config [root] [--write]"
-    flags = [a for a in argv if a.startswith("-")]
-    paths = [a for a in argv if not a.startswith("-")]
-    if any(f != "--write" for f in flags) or len(paths) > 1:
-        print(usage)
-        return 2
-    path = os.path.join(paths[0] if paths else ".", "flow.config.json")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            before = fh.read()
-        cfg = json.loads(before)
-        if not isinstance(cfg, dict):
-            raise ValueError("top level is not an object")
-    except (OSError, ValueError) as exc:
-        print(f"cannot read {path}: {exc}")
-        return 1
-    after = _migrate_config.render(_migrate_config.migrate(cfg))
-    if _migrate_config.render(cfg) == after:
-        print(f"{path}: nothing to change")
-        return 0
-    print(_migrate_config.diff(_migrate_config.render(cfg), after), end="")
-    if "--write" not in flags:
-        print("(dry run: pass --write to apply)")
-        return 0
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(after)
-    print(f"wrote {path}")
-    return 0
-
-
 
 COMMANDS = {
     "accept-outside": cmd_accept_outside,
@@ -1362,7 +1312,6 @@ COMMANDS = {
     "watch": cmd_watch,
     "done": cmd_done,
     "quick": cmd_quick,
-    "migrate-config": cmd_migrate_config,
 }
 
 

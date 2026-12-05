@@ -130,7 +130,7 @@ criteria goes straight to a quick check and then implementation.
 **Models.** Name the model on every subagent call. In Claude Code, a subagent with no
 model in its call or definition and no `CLAUDE_CODE_SUBAGENT_MODEL` runs on the main
 session's model. For Quick and Ship, [`ship.models`](docs/reference.md#model-policy)
-lists the choices you allow to implement, escalate and audit.
+lists the choices you allow to implement and audit.
 
 **Verification.** The project owns its test policy, certification, integration and
 deployment. `flow.config.json` sets the commands. With an eligible

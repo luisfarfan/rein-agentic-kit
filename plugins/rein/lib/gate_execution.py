@@ -18,24 +18,13 @@ REPORT_ENV = "REIN_EXEC_REPORT"
 FRESH_ENV = "REIN_EXEC_FRESH"
 QUEUE_ENV = "REIN_EXEC_QUEUE_TIMEOUT"
 RUN_ENV = "REIN_EXEC_RUN_TIMEOUT"
-LEGACY_PREFIX = "PROXIMA_EXEC_"  # what runners written before the neutral names still read
 
 
 def child_env(env: dict | None) -> dict:
-    """The whole environment of a check, with each `REIN_EXEC_*` equal to its older name. REIN's
-    own value wins, then the project's, then an inherited one (the neutral name first)."""
-    own, out = dict(env or {}), {**os.environ, **(env or {})}
-    for name in (REPORT_ENV, FRESH_ENV, QUEUE_ENV, RUN_ENV):
-        older = name.replace("REIN_EXEC_", LEGACY_PREFIX, 1)
-        value = next((src[k] for src in (own, out) for k in (name, older) if k in src), None)
-        if value is not None:
-            out[name] = out[older] = value
-    return out
+    """The whole environment of a check: this process's, with the project's and REIN's `REIN_EXEC_*` on top."""
+    return {**os.environ, **(env or {})}
 
 
-def exec_env(values: dict) -> dict:
-    """`values` under their `REIN_EXEC_*` names and under the older ones too."""
-    return {**values, **{k.replace("REIN_EXEC_", LEGACY_PREFIX, 1): v for k, v in values.items()}}
 STATE_CODES = {"passed": 0, "queue_timeout": QUEUE_EXIT, "run_timeout": 124, "admission_error": 125}
 STATES = {"failed", "cancelled", *STATE_CODES}
 SLOTS = {"lint", "typecheck", "build", "test", "testIntegration", "testOne",
@@ -81,8 +70,8 @@ class Admission:
         if self.runner is None:
             # The configured command owns the entry point. It must forward the
             # budgets to a single guarded invocation that writes this report.
-            return command, exec_env({REPORT_ENV: str(report), QUEUE_ENV: str(self.queue_seconds),
-                                      RUN_ENV: str(run_seconds)})
+            return command, {REPORT_ENV: str(report), QUEUE_ENV: str(self.queue_seconds),
+                             RUN_ENV: str(run_seconds)}
         return [*self.runner, "--profile", self.profile, "--queue-timeout", str(self.queue_seconds),
                 "--run-timeout", str(run_seconds), "--report", str(report),
                 "--", "sh", "-c", command], {}

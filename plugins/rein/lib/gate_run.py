@@ -72,7 +72,7 @@ BUDGET_FACTOR = 2.0
 
 def slot_budget(repo: str, label: str, command: str, fallback: float) -> float:
     """A slot's timeout: twice its slowest recent pass, within [2 min, 30 min]; `fallback`
-    (the project's ship.gateTimeoutSeconds, or --timeout) when it has never passed.
+    (--timeout, else 900 s) when it has never passed.
 
     The slowest of the last few passes, not the last one: a suite slowed by a busy machine
     must not time out because it once ran alone."""
@@ -224,17 +224,6 @@ def _slot_plan(root, resolved, tier, only, unit_only, base, changed, defer_full_
 
 
 DEFAULT_GATE_TIMEOUT_SECONDS = 900.0
-
-
-def gate_timeout_seconds(cfg: dict) -> float:
-    """The per-command gate budget of a resolved config: `ship.gateTimeoutSeconds`, else 900 s.
-    A value that is not a positive finite number keeps the default rather than failing a gate."""
-    block = cfg.get("ship") if isinstance(cfg, dict) else None
-    value = block.get("gateTimeoutSeconds") if isinstance(block, dict) else None
-    if (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and value == value and 0 < value < float("inf")):
-        return value
-    return DEFAULT_GATE_TIMEOUT_SECONDS
 
 
 def step_budget(repo: str, slot: str, configured: str, commands: dict, fallback: float) -> float:

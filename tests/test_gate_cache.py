@@ -170,11 +170,6 @@ class TestTheAuditorUsesTheGate(unittest.TestCase):
                 json.dump({"stack": "python", "commands": {"test": "true"}}, fh)
             res = subprocess.run([sys.executable, REIN, "gate", root, "--json"], capture_output=True, text=True)
             self.assertEqual(json.loads(res.stdout)["report"]["timeoutSeconds"], 900)
-            with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
-                json.dump({"stack": "python", "commands": {"test": "true"},
-                           "ship": {"gateTimeoutSeconds": 1500}}, fh)
-            res = subprocess.run([sys.executable, REIN, "gate", root, "--json"], capture_output=True, text=True)
-            self.assertEqual(json.loads(res.stdout)["report"]["timeoutSeconds"], 1500)
 
     def test_audit_brief_names_the_gate_command_per_worktree(self):
         import ship

@@ -22,7 +22,7 @@ sys.path.insert(0, LIB)
 
 CORE = ("detect plan plan_check gate gate_run gate_cache gate_env gate_execution gate_log verify affected "
         "angular_impact failure_triage integration_ready delivery verification_scope tmproot "
-        "migrate_config version status gate_declared project_brief").split()
+        "version status gate_declared project_brief").split()
 DRIVER = ("ship ship_decide ship_done ship_state ship_answer ship_watch quick quick_driver quick_inbox "
           "orca_client quota lanes worker_leases startup_dialog launch_profile guard").split()
 
@@ -126,18 +126,6 @@ class TestCoreCommandsLoadNoDriver(unittest.TestCase):
 
 class TestSharedRulesStayOneRule(unittest.TestCase):
     """What the core now owns for itself must give the answers the driver gave."""
-
-    def test_gate_timeout_is_one_rule(self):
-        import gate_run
-        import ship_decide
-        for cfg in ({}, {"ship": {}}, {"ship": {"gateTimeoutSeconds": 600}}, {"ship": {"gateTimeoutSeconds": 12.5}},
-                    {"ship": {"gateTimeoutSeconds": 0}}, {"ship": {"gateTimeoutSeconds": -3}},
-                    {"ship": {"gateTimeoutSeconds": True}}, {"ship": {"gateTimeoutSeconds": "9"}},
-                    {"ship": {"gateTimeoutSeconds": float("inf")}}, {"ship": []}, None):
-            self.assertEqual(ship_decide.ShipConfig.from_flow_config(cfg).gate_timeout_seconds,
-                             gate_run.gate_timeout_seconds(cfg), cfg)
-        self.assertEqual(gate_run.gate_timeout_seconds({}), 900.0)
-        self.assertEqual(gate_run.gate_timeout_seconds({"ship": {"gateTimeoutSeconds": 600}}), 600)
 
     def test_the_ship_state_path_is_one_rule(self):
         import gate_log

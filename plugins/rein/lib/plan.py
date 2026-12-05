@@ -632,7 +632,7 @@ def close_task(path: str, task_id: str) -> bool:
     """Flip `- [ ]` to `- [x]` for one task. Deterministic on purpose.
 
     An agent hand-editing a checkbox is a chance to corrupt the plan, and the
-    plan is the state when tracker is "none".
+    plan is the state.
     """
     if not os.path.exists(path):
         return False

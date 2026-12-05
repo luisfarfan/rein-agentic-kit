@@ -57,6 +57,11 @@ def _positive_number(value) -> bool:
             and value == value and 0 < value < float("inf"))
 
 
+# Seconds before the first fresh start that probes whether the owner has answered the dialog Orca
+# aborted a launch on; each further probe waits twice as long, up to 16 times this.
+TRUST_PROBE_SECONDS = 30
+
+
 @dataclass
 class ShipConfig:
     claude_weekly_threshold: float = 60
@@ -65,7 +70,7 @@ class ShipConfig:
     max_retries: int = 2
     max_audit_rounds: int = 2
     task_timeout_minutes: float = 45
-    gate_timeout_seconds: float = _gate_run.DEFAULT_GATE_TIMEOUT_SECONDS
+    gate_timeout_seconds: float = _gate_run.DEFAULT_GATE_TIMEOUT_SECONDS  # not configurable: one budget
     large_change_files: int = 25
     stall_minutes: float = 10  # no sign of work this long after a launch asks the owner; 0 = never
     # How long a gate the execution engine did not admit is re-run automatically before the owner is
@@ -74,12 +79,6 @@ class ShipConfig:
     # Live agent workers on this host across every ship run (worker_leases.py); 0 = unlimited.
     # REIN_HOST_MAX_WORKERS overrides it.
     host_max_workers: int = 4
-    # Seconds before the first fresh start that probes whether the owner has answered the dialog Orca
-    # aborted a launch on; each further probe waits twice as long, up to 16 times this.
-    trust_probe_seconds: float = 30
-    # Where a human_review gate's review artifact goes, relative to the plan root ("" = the plan's own
-    # change folder: openspec/changes/<change>/, else .rein/review/<change>/).
-    review_dir: str = ""
     # What a Claude implementer worker's session loads: "default" (everything the owner's Claude has)
     # or "lean" (launch_profile.py: no user plugins, no tools a worker never uses). Auditors always
     # run on the default.
@@ -121,14 +120,12 @@ class ShipConfig:
             "stallMinutes": "stall_minutes",
             "admissionWaitMinutes": "admission_wait_minutes",
             "hostMaxWorkers": "host_max_workers",
-            "trustProbeSeconds": "trust_probe_seconds",
-            "reviewDir": "review_dir",
             "launchProfile": "launch_profile",
             "riskyPaths": "risky_paths",
             "auditExclude": "audit_exclude",
             "lanesPerRepo": "lanes_per_repo",
         }
-        kwargs = {"gate_timeout_seconds": _gate_run.gate_timeout_seconds(cfg)}  # one rule, shared with `rein gate`
+        kwargs = {}
         kwargs["models"], kwargs["models_errors"] = quota.parse_models(block.get("models"))
         strict = block.get("requireReportedModel", False)
         if isinstance(strict, bool):
@@ -144,12 +141,8 @@ class ShipConfig:
             if attr in ("stall_minutes", "admission_wait_minutes") and not (
                     (value == 0 and not isinstance(value, bool)) or _positive_number(value)):
                 continue
-            if attr == "trust_probe_seconds" and not _positive_number(value):
-                continue
             if attr == "host_max_workers" and not (isinstance(value, int) and not isinstance(value, bool)
                                                    and value >= 0):
-                continue
-            if attr == "review_dir" and not (isinstance(value, str) and value.strip()):
                 continue
             if attr == "launch_profile" and value not in ("default", "lean"):
                 continue
@@ -226,8 +219,6 @@ class GateVerdict:
     # failure_triage.check_kind of every red check, from the structured results (never parsed back
     # out of `reason`), plus "policy" when the guard rejected the change. None = no structured result.
     checks: list | None = None
-    # failure_triage.defect_ids of the checks that proved the code red, and of no other.
-    defects: list = field(default_factory=list)
     # The candidate-level commands of the task's Verification the gate left out
     # (verification_scope.split): the repo gate runs them once, or the certification does.
     deferred: list = field(default_factory=list)
@@ -350,7 +341,6 @@ class Dispatch:
     # The [agent, model] choices this launch was chosen from ([] = no restriction). The driver saves
     # them with the launch: an earlier start still to be adopted keeps its own.
     allowed: list = field(default_factory=list)
-    escalated: bool = False  # `model` comes from ship.models.escalate
     # ship.lanesPerRepo > 1: the lane ("L1", ...) the task works in, "" = the repo's trunk worktree.
     # The driver creates the lane from the trunk's HEAD, or reuses it (reset to that HEAD unless the
     # task continues its own earlier attempt there).
@@ -545,34 +535,8 @@ def audit_basis(choice: tuple, changed_files: list, cfg: ShipConfig, reaudit: bo
 # --- helpers ----------------------------------------------------------------
 
 def _implementer(state: ShipState, limits: dict, cfg: ShipConfig) -> tuple:
-    if state.forced_implementer:
-        return tuple(state.forced_implementer)
     return quota.choose_implementer(limits, cfg.claude_weekly_threshold, cfg.override, cfg.brake_percent,
                                     cfg.models.get("implement") or ())
-
-
-ESCALATE_AFTER = 2  # consecutive reds of the same code defect: a worker already tried to fix it
-
-
-def _stronger(state: ShipState, task: TaskState, cfg: ShipConfig) -> list:
-    """The `ship.models.escalate` choices that would change something for `task`: never over the
-    owner's `--agent`, nor the model that just failed (unless it was the escalation itself)."""
-    if cfg.override is not None or state.forced_implementer:
-        return []
-    return [m for m in cfg.models.get("escalate") or ()
-            if task.failed_escalated or not (task.failed_on and task.failed_on[0]  # no model known: all of that agent's
-                                             and quota.authorized([m], *task.failed_on))]
-
-
-def _escalated(state: ShipState, task: TaskState, limits: dict, cfg: ShipConfig):
-    """The `ship.models.escalate` choice for a task whose same code defect survived a repair, else None.
-
-    Opt-in, and only with measured capacity; the retry keeps the worktree and the last failure, so
-    the stronger model continues the work."""
-    if task.code_reds < ESCALATE_AFTER or not task.failing:  # an earlier REIN counted unrelated reds
-        return None
-    return next((m for m in _stronger(state, task, cfg)
-                 if quota.availability(limits, m[0], cfg.brake_percent) == "available"), None)
 
 
 def _worktree(state: ShipState, repo: str) -> str:
@@ -1397,7 +1361,7 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
     agent, model = _implementer(state, event.limits, cfg)
     reason = quota.brake_reason(event.limits, agent, cfg.brake_percent)
     if reason:
-        if not state.forced_implementer and cfg.override is None:
+        if cfg.override is None:
             # every candidate is braked: say so, or the owner would chase a provider that is also full
             reason = "; ".join(quota.brake_reason(event.limits, c[0], cfg.brake_percent) for c in
                                quota.candidates(event.limits, cfg.claude_weekly_threshold,
@@ -1408,23 +1372,18 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         return
 
     if quota.availability(event.limits, agent, cfg.brake_percent) == "unknown":
-        # Legacy explicit Ship can make progress with an unavailable quota source,
-        # but unknown capacity never authorizes a parallel burst.
+        # Ship can make progress with an unavailable quota source, but unknown capacity
+        # never authorizes a parallel burst.
         batch = batch[:max(0, 1 - len(active))]
     chosen = (agent, model)
     for task in batch:
-        stronger = _escalated(state, task, event.limits, cfg)
-        if task.needs_stronger and not stronger:
-            _ask_repeated(state, task, actions, "No model of ship.models.escalate has measured capacity. ")
-            continue
-        # needs_stronger stays until this attempt is judged: a start that never happens keeps the brake.
         task.rechecked = False
-        agent, model = stronger or chosen
-        free = cfg.override is not None or state.forced_implementer  # the owner's own choice
-        allowed = [list(m) for m in cfg.models.get("escalate" if stronger else "implement") or () if not free]
+        agent, model = chosen
+        free = cfg.override is not None  # the owner's own choice
+        allowed = [list(m) for m in cfg.models.get("implement") or () if not free]
         lane = lanes.get(task.id, "")
         actions.append(Dispatch(task.id, task.repo, _lane_worktree(state, task.repo, lane) if lane
-                                else _worktree(state, task.repo), agent, model, allowed, bool(stronger), lane))
+                                else _worktree(state, task.repo), agent, model, allowed, lane))
         task.lane, task.trunk_attempt = lane, not lane
         task.status = "running"
         task.agent, task.model = agent, model
@@ -1433,42 +1392,23 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         _record_agent(state, agent)
 
 
-def _ask_repeated(state: ShipState, task: TaskState, actions: list, why: str = "") -> None:
-    task.status, task.needs_stronger = "failed", False
+def _ask_repeated(state: ShipState, task: TaskState, actions: list) -> None:
+    task.status = "failed"
     _open(state, actions, task.id,
-          "Task %s failed the same way twice in a row, so Rein started no other worker: %s %s%s"
-          % (task.id, task.last_failure[:QUESTION_DETAIL], why, triage.hint(task.last_failure)),
+          "Task %s failed the same way twice in a row, so Rein started no other worker: %s %s"
+          % (task.id, task.last_failure[:QUESTION_DETAIL], triage.hint(task.last_failure)),
           ["retry", "skip"], "retry_exhausted")
 
 
-def _forget_defect(task: TaskState) -> None:
-    task.code_reds, task.failing, task.needs_stronger = 0, [], False
-
-
-def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, actions: list, checks=None,
-         defects=()) -> None:
+def _red(state: ShipState, task: TaskState, reason: str, cfg: ShipConfig, actions: list) -> None:
     task.last_failure = triage.clean(reason)[:GATE_FAILURE_CAP]
     sig = triage.signature(reason)
     repeated = bool(sig) and sig == task.failure_sig
     task.failure_sig = sig
-    task.needs_stronger, task.failed_escalated = False, task.escalated
-    task.failed_on = [task.agent, task.model]
-    if not task.model and task.identity == "unverified" and task.requested:
-        task.failed_on = list(task.requested.partition("/")[::2])  # the best that is known
-    if triage.is_code(checks) and defects:
-        # Two different failures may be one flaky suite: only the same defect twice says a repair failed.
-        same = bool(set(defects) & set(task.failing))
-        task.code_reds, task.failing = task.code_reds + 1 if same else 1, list(defects)
-    else:
-        _forget_defect(task)  # the latest red proves no defect: nothing to escalate on
     if repeated:
-        # A fresh worker met exactly what the last one met: the same model would very likely meet it
-        # too. Only a stronger one, when the owner authorized it, is worth one of the retries left.
-        task.needs_stronger = (task.code_reds >= ESCALATE_AFTER and not task.escalated
-                               and task.attempts < cfg.max_retries and bool(_stronger(state, task, cfg)))
-        if not task.needs_stronger:
-            _ask_repeated(state, task, actions)
-            return
+        # A fresh worker met exactly what the last one met: the same model would very likely meet it too.
+        _ask_repeated(state, task, actions)
+        return
     if task.attempts < cfg.max_retries:
         # Back to pending: the next Tick re-dispatches it, so a retry meets the
         # same brake, caps, one-worker-per-repo rule and implementer choice as
@@ -1568,7 +1508,6 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         _release_held(task, actions)
         task.status = "gated"
         task.last_failure = "unresolved activity outside the worktree"
-        _forget_defect(task)  # its checks passed
         _open(state, actions, task.id,
               "Task %s passed its gate, but the guard has something it cannot settle: %s. For activity "
               "outside the worktree (it may include what the worker wrote there and cannot be told apart from "
@@ -1600,7 +1539,7 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         task.check_blocked = triage.clean(event.reason)[:GATE_FAILURE_CAP] or "no reason given"
         _open(state, actions, task.id, check_blocked_question(task), CHECK_OPTIONS, "task_gate")
     else:
-        _red(state, task, event.reason, cfg, actions, event.checks, event.defects)
+        _red(state, task, event.reason, cfg, actions)
 
 
 CHECK_OPTIONS = ["retry", "fix", "skip"]
@@ -1643,7 +1582,7 @@ _RESOLUTIONS = {
     "task_gate": tuple(CHECK_OPTIONS),
     "outside": ("accept", "retry", "skip"),
     "timeout": ("retry", "skip"),
-    "brake": ("retry", "pause", "switch-to-codex"),  # switch-to-codex: gates opened by an older Rein
+    "brake": ("retry", "pause"),
     "audit_exhausted": ("fix", "accept", "reject"),
     "audit_timeout": ("retry", "skip"),
     "audit_failed": ("retry-audit", "accept", "reject"),
@@ -1747,7 +1686,6 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
                 _release_held(task, actions)
                 if resolution == "fix":
                     task.status, task.attempts, task.last_failure = "pending", 0, blocked
-                    _forget_defect(task)  # the latest check proved none
                 else:
                     task.status = "failed"
         _settle(state, actions)
@@ -1783,8 +1721,6 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             _release_held(task, actions)
             if resolution == "retry":
                 task.status, task.attempts = "pending", 0
-                if not gate.get("auto"):  # Rein's own probe of a dialog is not the owner's word
-                    task.needs_stronger = False
             else:
                 task.status = "failed"
         _settle(state, actions)
@@ -1803,7 +1739,6 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
                 state.paused = False
                 actions.append(Finish())
     elif kind == "brake":
-        state.forced_implementer = []  # route by quota again; a legacy forced Codex could loop on the brake
         state.phase = "running"
         if resolution == "pause":
             # Nothing new starts, but running workers stay supervised until they settle.
@@ -1877,7 +1812,7 @@ def _after_stop(state: ShipState, task: TaskState, resolution: str, actions: lis
     task.stop_unconfirmed = task.refused = ""
     _release_held(task, actions)
     if resolution == "retry":
-        task.status, task.attempts, task.needs_stronger = "pending", 0, False
+        task.status, task.attempts = "pending", 0
     else:
         task.status = "failed"
     _settle(state, actions)

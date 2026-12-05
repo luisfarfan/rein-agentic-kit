@@ -70,7 +70,7 @@ class CheckEvidence(ShipCase):
                 shutil.rmtree(self.wtpath("proxima-api"), ignore_errors=True)
                 verdict, task = self.judged(gate, check)
                 self.assertNotIn("code", verdict.checks, verdict.reason)
-                self.assertEqual((task.status, task.code_reds), ("gated", 0), verdict.checks)
+                self.assertEqual(task.status, "gated", verdict.checks)
 
     def test_one_failure_is_one_check_when_the_gate_ran_the_verification(self):
         for body in (REFUSED, EARLY):
@@ -78,19 +78,19 @@ class CheckEvidence(ShipCase):
                 shutil.rmtree(self.wtpath("proxima-api"), ignore_errors=True)
                 verdict, task = self.judged(body, PASSES, same=True)
                 self.assertNotIn("code", verdict.checks, verdict.reason)
-                self.assertEqual((task.status, task.code_reds), ("gated", 0), verdict.checks)
+                self.assertEqual(task.status, "gated", verdict.checks)
 
     def test_code_failures_count_even_beside_infrastructure(self):
         for gate, check in ((WRONG, PASSES), (PASSES, WRONG), (REFUSED, WRONG), (PASSES, TIMED_OUT_TEXT)):
             with self.subTest(gate=gate[:40], check=check[:40]):
                 shutil.rmtree(self.wtpath("proxima-api"), ignore_errors=True)
                 verdict, task = self.judged(gate, check)
-                self.assertEqual((task.status, task.code_reds), ("pending", 1), verdict.checks)
+                self.assertEqual(task.status, "pending", verdict.checks)
 
     def test_a_verification_that_ran_no_test_is_red_but_proves_nothing(self):
         verdict, task = self.judged(PASSES, "x = 1\n")
         self.assertEqual((verdict.exit_code, verdict.checks), (1, ["unproven"]), verdict.reason)
-        self.assertEqual((task.status, task.code_reds), ("pending", 0))
+        self.assertEqual(task.status, "pending")
 
 
 if __name__ == "__main__":

@@ -426,8 +426,6 @@ def uncommitted_work(path: str, before=None) -> tuple:
     agent tools' folders, nested repositories, and files that were already uncommitted, with the
     same content, when the worktree was given to the task (`before`: an earlier gate's output,
     someone else's file)."""
-    if isinstance(before, (list, tuple)):
-        before = {n: None for n in before}  # an older state: names only
     before = before or {}
     try:
         now = _uncommitted(path)
@@ -681,12 +679,6 @@ def red_checks(out: str) -> list:
     beside what can be read, which never speaks for it."""
     red, whole = _judged_slots(out)
     return ([] if whole else ["unreadable"]) + [_slot_kind(slot, r) for slot, r in red]
-
-
-def red_defects(out: str) -> list:
-    """The failure_triage.defect_ids of the slots that proved the code red."""
-    return [found for slot, r in _judged_slots(out)[0] if _slot_kind(slot, r) == "code"
-            for found in _triage.defect_ids(slot, r.get("errorLines"), r.get("outputHead"))]
 
 
 def failure_detail(out: str) -> str:
@@ -1409,27 +1401,6 @@ class _Driver:
             self.state.quota_before = {p: dict(w) for p, w in limits.items()}
             self.save()
 
-    def recover_exhausted_findings(self, event):
-        """A "fix" on an audit_exhausted gate opened by an older Rein: it stored no findings.
-        Take them from the latest review episode, and the changed files from the worktrees."""
-        gate = self.state.gates.get(event.gate_id) or {}
-        if (gate.get("kind") != "audit_exhausted" or event.resolution != "fix"
-                or self.state.phase != "auditing" or self.state.pending_findings):
-            return
-        findings = []
-        if self.state.audit_root:
-            found = _gate.check_review(self.state.audit_root, self.change).get("findings") or []
-            findings = ["%s: %s" % (f["severity"], f["text"]) for f in found]
-        self.state.pending_findings = findings
-        if not self.state.pending_changed_files:
-            changes = self.compute_changes()
-            if isinstance(changes, sd.ChangesComputed):
-                self.state.pending_changed_files = list(changes.changed_files)
-            else:
-                self.state.pending_changed_files = list(self.state.changed_files)
-        self.save()
-
-    # -- the host-wide worker cap
     def lease_key(self, task_id: str) -> str:
         return "%s/%s" % (self.change, task_id)
 
@@ -1516,8 +1487,6 @@ class _Driver:
         leases.close()
 
     def feed(self, event):
-        if isinstance(event, sd.GateResolved):
-            self.recover_exhausted_findings(event)
         if isinstance(event, sd.WorkerDone) and event.outcome != "succeeded" and not event.dialog:
             # A worker that failed on its agent's startup dialog would fail the same way again.
             event = sd.WorkerDone(event.dispatch_id, event.outcome, self.worker_dialog(event.dispatch_id))
@@ -1754,7 +1723,7 @@ class _Driver:
 
     def outside_snapshot(self, repo: str) -> dict:
         """The checkouts of this plan's other repos, as the worker for `repo` is launched (guard.py):
-        the repos its tasks name, the plan root's repo, and the siblings `gate.outsideWatch` declares
+        the repos its tasks name and the plan root's repo
         (guard.watched_checkouts). Every other checkout Orca knows is some other session's; the
         worktree the worker uses is not one of them. The plan root's `gate.outsideIgnore` applies to
         each (their own is read from them)."""
@@ -1771,10 +1740,7 @@ class _Driver:
         top = _guard.git_toplevel(root) if root else ""
         if top:  # the plan's root by the checkout git says it is in, whatever its folder is called
             names.add(top)
-        # `gate.outsideWatch` is read from the plan root and from the checkout of every repo a task names
-        task_repos = [str((repos.get(n) or {}).get("path") or "") for n in names]
-        paths = _guard.watched_checkouts(repos, sorted(n for n in names if n),
-                                         ([root] if root else []) + [p for p in task_repos if p])
+        paths = _guard.watched_checkouts(repos, sorted(n for n in names if n))
         globs = _guard.outside_ignore_globs(resolved) if resolved else []
         return _guard.outside_snapshot([p for p in paths if p and os.path.realpath(p) != mine], globs,
                                        ignore_for=self.frozen_ignores())
@@ -2261,7 +2227,7 @@ class _Driver:
             # Saved with the start it restricts.
             task.allowed, task.requested = [list(m) for m in a.allowed], "%s/%s" % (a.agent, a.model)
             task.strict, task.allowed = self.restriction(False, task.allowed, task.requested)
-            task.identity, task.escalated = "", a.escalated
+            task.identity = ""
             task.starting = task.orca_task_id  # persisted before the start: a kill mid-start is recoverable
             # An external write already rejected or unresolved stays the base: a retry is not an acceptance.
             task.outside_before = copy.deepcopy(task.outside_held) if task.outside_held else self.outside_snapshot(a.repo)
@@ -2437,7 +2403,7 @@ class _Driver:
                     self.state.gates[gate_id][extra] = entry[extra]
             if entry.get("dialog"):  # an aborted start: probe it again after the (growing) interval
                 task = self.state.tasks.get(task_id)
-                base = self.cfg.trust_probe_seconds
+                base = sd.TRUST_PROBE_SECONDS
                 self.state.gates[gate_id]["dialog"] = True
                 self.state.gates[gate_id]["probe_at"] = self.clock() + base * 2 ** min(max((task.probes if task else 1) - 1, 0), 4)
             self.state.pending_gates.remove(entry)
@@ -2448,21 +2414,9 @@ class _Driver:
                 self.ring("waiting for the owner (%s): %s" % (kind, str(entry.get("question"))[:200]))
 
     def review_dir(self) -> str:
-        """Where review artifacts live: `ship.reviewDir` (inside the plan root), else the plan's own
-        change folder (`openspec/changes/<change>/`), else `.rein/review/<change>/`. Never a temp dir
+        """Where review artifacts live: `.rein/review/<change>/` in the plan root. Never a temp dir
         of the session: it sits with the plan."""
-        root = os.path.abspath(self.root)
-        configured = (self.cfg.review_dir or "").strip()
-        if configured:
-            path = os.path.normpath(os.path.join(root, configured))
-            if path == root or path.startswith(root + os.sep):
-                return path
-            self.say("ship.reviewDir %r is outside the plan root; using the default" % configured)
-        plan_dir = os.path.dirname(os.path.abspath(self.state.plan_path or ""))
-        if os.path.basename(plan_dir) == self.change and os.path.basename(os.path.dirname(plan_dir)) == "changes" \
-                and "openspec" in plan_dir.split(os.sep):
-            return plan_dir
-        return os.path.join(root, ".rein", "review", self.change)
+        return os.path.join(os.path.abspath(self.root), ".rein", "review", self.change)
 
     def review_artifact(self, entry) -> str:
         """Write the review sheet of the human_review gate `entry` is about; its path, or "" when it
@@ -2558,7 +2512,7 @@ class _Driver:
         options = {"tier": "full"}
         handoff, owned = "", False
         # Read from the state, not only from the action: a gate restarted after a kill (resume) or by
-        # an older Rein's action must still run, or hand on, what the repo's tasks deferred.
+        # an action without them must still run, or hand on, what the repo's tasks deferred.
         deferred = [] if recheck else list(getattr(a, "deferred", ()) or sd.repo_deferred(self.state, a.repo))
         if not recheck:
             ref, ref_why = self.base_resolution(repo)
@@ -2692,7 +2646,7 @@ class _Driver:
                         or bool(getattr(self.state, "lanes", None)))
 
         def job(cancel=None):
-            held, flagged, vchecks, vdefects, policy = [], False, [], [], []
+            held, flagged, vchecks, policy = [], False, [], []
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
             if no_base:
@@ -2834,15 +2788,12 @@ class _Driver:
                         # That full gate may itself meet no capacity: a mechanical wait, not a setup question.
                         waiting = code == 126 and _execution.admission_waiting(entry["slots"])
                     elif vcode == 126:
-                        # Keep the legacy behavior for verification outside admission policy.
+                        # Outside admission policy a verification that cannot run leaves the decision to the gate.
                         say("%s verification could not run ($ %s): %s; the gate alone decides"
                             % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                     elif vcode != 0:
                         if reused is None:  # a reused step is already among the gate's own checks
                             vchecks = [verification_kind(vresult, vtext)]
-                            if vchecks == ["code"]:
-                                vdefects = _triage.defect_ids("verification", vresult.get("errorLines", [vtext]),
-                                                              vresult.get("outputHead"))
                         block = _verification_block(command, vcode, vtext)
                         if code == 0:
                             code, detail = vcode, block[:_FAILURE_CAP]
@@ -2911,7 +2862,7 @@ class _Driver:
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
-                                  checks=checks, defects=(red_defects(out) if gate_code else []) + vdefects,
+                                  checks=checks,
                                   deferred=list(deferred))
         return job
 
@@ -3352,9 +3303,6 @@ class _Driver:
 
     # -- start, resume, loop, finish
     def setup(self):
-        if not self.state.launched_agents and self.state.implementer_agents:
-            # A state from before launched agents were recorded: what was asked is all it knows.
-            self.state.launched_agents = list(self.state.implementer_agents)
         if self.state.run_id:
             self.client.run_use(self.state.run_id)
         else:
@@ -3422,32 +3370,9 @@ class _Driver:
                 "question": "The run was braked on quota. Retry once quota frees up, or pause?"})
         self.save()
 
-    def supersede_old_exhausted_gates(self):
-        """An audit_exhausted gate opened by an older Rein offers only accept/reject. Stop tracking it
-        (Orca may keep it pending; it is never resolved with a verdict) and queue one that offers "fix"."""
-        olds = [gid for gid, g in self.state.gates.items() if g.get("kind") == "audit_exhausted"]
-        if not olds:
-            return
-        try:
-            listed = {g.get("id"): g for g in oc.gates_of(self.client.gate_list()) if isinstance(g, dict)}
-        except OrcaError as exc:
-            self.say("could not read the gates to check the audit gate, will retry on the next resume: %s" % exc)
-            return
-        for gid in olds:
-            orca = listed.get(gid)
-            if orca is None or orca.get("status") != "pending" or "fix" in (orca.get("options") or []):
-                continue
-            del self.state.gates[gid]
-            self.state.pending_gates.append({
-                "task_id": None, "kind": "audit_exhausted", "message_id": "", "audit": "",
-                "options": ["fix", "accept", "reject"], "question": str(orca.get("question") or "")})
-            self.say("replaced the old audit gate %s with one that also offers \"fix\"" % gid)
-        self.save()
-
     def resume(self, owner_restart: bool = True):
         if owner_restart:  # running `rein ship` again is the owner asking to continue; an automatic resume keeps a pause
             self.state.paused = False
-        self.supersede_old_exhausted_gates()
         self.requeue_orphans()
         self.open_pending()
         self.apply_answers()

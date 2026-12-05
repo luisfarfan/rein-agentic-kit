@@ -25,8 +25,8 @@ import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
 import ship_state  # noqa: E402
 import verify  # noqa: E402
-from test_model_policy import OK, config, dispatched, state_of  # noqa: E402
-from test_ship import PLAN, FakeOrca, ShipCase, _flag, gate_report, scripted_gate  # noqa: E402
+from test_model_policy import OK, config, state_of  # noqa: E402
+from test_ship import PLAN, FakeOrca, ShipCase, gate_report, scripted_gate  # noqa: E402
 
 REFUSED = "could not connect to server: Connection refused"
 TS = "src/app.ts(3,4): error TS2322: Type 'string' is not assignable to type 'number'."
@@ -66,7 +66,6 @@ class Classification(unittest.TestCase):
                            ("typecheck", "src/a.ts(1,2): error TS2307: Cannot find module 'react'"),
                            ("lint", "src/a.py:1:1: warning: deprecated rule")):
             self.assertEqual(kind(slot, line), "unproven", (slot, line))
-        self.assertFalse(triage.is_code(["unproven"]))
 
     def test_a_check_that_did_not_finish_or_says_nothing_is_unclear(self):
         self.assertEqual(kind("test"), "unclear")
@@ -97,8 +96,6 @@ class Classification(unittest.TestCase):
         for why in ("the render failed: blank", "review gate not satisfied: none"):
             self.assertEqual(ship.red_checks(json.dumps({"report": {"results": {"test": ok}},
                                                          "decision": {"failed": [], "reason": why}})), [])
-        self.assertEqual(ship.red_defects(json.dumps({"report": {"results": {
-            "lint": dict(bad, slot="lint", outcome="odd"), "test": bad}}})), triage.defect_ids("test", bad["errorLines"]))
         for text in ("", "Traceback (most recent call last)", "[]", '{"report": null}'):
             self.assertEqual(ship.red_checks(text), ["unreadable"], text)
         self.assertTrue(triage.is_blocked("", ["unreadable", "unproven"]))
@@ -109,9 +106,8 @@ def gating(**kw):
     return state_of(status="gating", dispatch_id="d1", agent="claude", model="sonnet", **kw)
 
 
-def verdict(text, *checks, defects=None):
-    found = triage.defect_ids("test", text.splitlines()) if "code" in checks and defects is None else defects or []
-    return sd.GateVerdict("1", 1, text, "d1", checks=list(checks), defects=found)
+def verdict(text, *checks):
+    return sd.GateVerdict("1", 1, text, "d1", checks=list(checks))
 
 
 class RealisticOutput(unittest.TestCase):
@@ -175,27 +171,11 @@ class RealisticOutput(unittest.TestCase):
             self.assertEqual(kind("build", "# pkg", line, "Found 1 error."), "code", line)
         self.assertEqual(kind("build", "./a.go:3:4: undefined: foo", "proxy: i/o timeout"), "unclear")
 
-    def test_two_failures_share_an_id_only_for_the_same_proven_defect(self):
-        def ids(text):
-            return set(triage.defect_ids("test", text.splitlines()))
-        for a, b in (("FAIL: test_a (t.T.test_a)\nFAILED (failures=1)", "FAIL: test_b (t.T.test_b)\nFAILED (failures=1)"),
-                     ("--- FAIL: TestX/a (0.00s)\nFAIL\tex/pkg\t0.2s", "--- FAIL: TestX/b (0.00s)\nFAIL\tex/pkg\t0.2s"),
-                     ("FAIL src/a.test.ts\n  ● suite › adds", "FAIL src/a.test.ts\n  ● suite › takes"),
-                     ("FAILED t.py::a - assert 1 == 2\nERROR t.py::db - OperationalError: locked",
-                      "FAILED t.py::b - assert 3 == 4\nERROR t.py::db - OperationalError: locked"),
-                     ("FAILED t.py::a - assert 1 == 2\nFAILED t.py::db - OperationalError: locked",
-                      "FAILED t.py::b - assert 3 == 4\nFAILED t.py::db - OperationalError: locked")):
-            self.assertFalse(ids(a) & ids(b), (a, b))
-        self.assertTrue(ids("FAILED t.py::a - assert 1 == 2") & ids("FAILED t.py::a - AssertionError: 5\nother"))
-        self.assertTrue(ids("--- FAIL: TestX (0.01s)") & ids("--- FAIL: TestX (1.20s)"), "only the timing differs")
-        self.assertEqual(triage.failing_tests("FAILED (failures=1)"), [], "never run alone as a test")
-
     def test_large_or_hostile_output_stays_fast(self):
         began = time.monotonic()
         for text in ("a" * 500 + "\n", "FAIL " + " > " * 160 + "\n", "./" * 250 + "\n", "got " * 120 + "\n"):
             triage.infra_lines(text * 5000)
             kind("build", *[text.strip()] * 60)
-            triage.defect_ids("test", [text.strip()] * 60)
         self.assertLess(time.monotonic() - began, 10)
 
 
@@ -214,13 +194,12 @@ class SetupTroubleInALongOutput(unittest.TestCase):
                 lines = [finding % n for n in range(1, 201)]
                 whole = lines[:before] + [setup] + lines[before:]
                 with self.subTest(setup=setup, before=before), tempfile.TemporaryDirectory() as root:
-                    self.assertEqual(self.gate(root, whole), (["unproven"], []))
+                    self.assertEqual(self.gate(root, whole), ["unproven"])
                     result = {}
                     ship.run_task_verification("sh c.sh", root, 20, result=result)
                     self.assertTrue(result["setupTrouble"])
         with tempfile.TemporaryDirectory() as root:  # and real findings alone still prove a defect
-            checks, defects = self.gate(root, [self.CASES[0][1] % n for n in range(200)])
-            self.assertEqual((checks, len(defects)), (["code"], 1))
+            self.assertEqual(self.gate(root, [self.CASES[0][1] % n for n in range(200)]), ["code"])
 
     def test_windows_line_endings_hide_nothing(self):
         setup, finding = self.CASES[0]
@@ -230,7 +209,7 @@ class SetupTroubleInALongOutput(unittest.TestCase):
                 ("test", noise + [REFUSED] + noise + ["E   assert 500 == 200"], "infraLines", "unclear")):
             for end in ("\n", "\r\n"):
                 with self.subTest(slot=slot, end=end), tempfile.TemporaryDirectory() as root:
-                    self.assertEqual(self.gate(root, lines, end, slot), ([want], []))
+                    self.assertEqual(self.gate(root, lines, end, slot), [want])
                     result = {}
                     ship.run_task_verification("sh c.sh", root, 20, result=result)
                     self.assertTrue(result[field])
@@ -247,7 +226,7 @@ class SetupTroubleInALongOutput(unittest.TestCase):
                 "lint": "", "typecheck": "", "test": "true", slot: "sh c.sh"}}, fh)
         with mock.patch.dict(os.environ, {"REIN_GATE_LOG_DIR": os.path.join(root, "log")}):
             _, out = ship.default_gate_runner(root, True, 30)
-        return ship.red_checks(out), ship.red_defects(out)
+        return ship.red_checks(out)
 
     def test_an_echoed_local_binary_is_no_setup_trouble(self):
         self.assertEqual(kind("typecheck", "$ node_modules/.bin/tsc -p .", TS), "code")
@@ -258,7 +237,7 @@ class RerunOnlyTheCheck(unittest.TestCase):
         new, actions = sd.decide(gating(attempts=1), verdict(REFUSED, "infra"), sd.ShipConfig())
         self.assertEqual(actions[-1], sd.RunGate("1", True))
         task = new.tasks["1"]
-        self.assertEqual((task.status, task.attempts, task.dispatch_id, task.code_reds), ("gating", 1, "d1", 0))
+        self.assertEqual((task.status, task.attempts, task.dispatch_id), ("gating", 1, "d1"))
         again, [gate] = sd.decide(new, verdict(REFUSED, "infra"), sd.ShipConfig())
         self.assertEqual((gate.kind, again.tasks["1"].status, again.tasks["1"].attempts), ("task_gate", "gated", 1))
 
@@ -293,110 +272,6 @@ class RerunOnlyTheCheck(unittest.TestCase):
                     fh.write(body + "\n")
             self.assertEqual(ship.recheck_alone(("down.sh",), root, 20)[0], 126)
             self.assertEqual(ship.recheck_alone(("down.sh", "bug.sh"), root, 20)[0], 1)
-
-
-class Escalation(unittest.TestCase):
-    CFG = config(escalate=["claude/opus"])
-    A, B = "FAILED t.py::test_a - assert 1 == 2", "FAILED t.py::test_b - assert 3 == 4"
-
-    def red(self, state, text, cfg=None, checks=("code",)):
-        state.tasks["1"].status, state.tasks["1"].dispatch_id = "gating", "d1"
-        return sd.decide(state, verdict(text, *checks), cfg or self.CFG)
-
-    def test_two_different_failures_of_a_flaky_suite_do_not_escalate(self):
-        state, _ = self.red(gating(), self.A)
-        state, _ = self.red(state, self.B)
-        self.assertEqual((state.tasks["1"].status, state.tasks["1"].code_reds), ("pending", 1))
-        self.assertEqual(dispatched(state, self.CFG), quota.SONNET)
-
-    def test_the_same_test_failing_again_escalates_even_with_other_words(self):
-        state, _ = self.red(gating(), self.A)
-        state, _ = self.red(state, self.A.replace("1 == 2", "7 == 2") + "\n" + self.B)
-        self.assertEqual(dispatched(state, self.CFG), quota.OPUS)
-
-    def twice(self, cfg, checks=("code",), **kw):
-        state, _ = self.red(gating(**kw), self.A, cfg, checks)
-        return self.red(state, self.A, cfg, checks)
-
-    def test_the_identical_defect_goes_to_the_authorized_model_once(self):
-        state, actions = self.twice(self.CFG)
-        self.assertFalse([a for a in actions if isinstance(a, sd.OpenGate)])
-        state, actions = sd.decide(state, sd.Tick(10_000.0, OK), self.CFG)
-        task = state.tasks["1"]
-        self.assertEqual((task.agent, task.model), quota.OPUS)
-        self.assertTrue(next(a for a in actions if isinstance(a, sd.Dispatch)).escalated)
-        self.assertFalse(task.escalated, "only the driver saves it, with the start")
-        task.escalated = True
-        self.assertIn("test_a", task.last_failure, "it continues from the failure")
-        state, actions = self.red(state, self.A)
-        self.assertEqual((state.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
-
-    def test_without_authorization_the_owner_is_asked(self):
-        forced = config(escalate=["claude/opus"])
-        forced.override = ("codex", "mine")
-        for cfg in (sd.ShipConfig(), forced, config(escalate=["claude/sonnet"])):
-            state, actions = self.twice(cfg)
-            self.assertEqual((state.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
-
-    def test_without_measured_capacity_the_same_model_never_tries_again(self):
-        state, _ = self.twice(self.CFG)
-        hot = {"claude": {"session": 95.0, "weekly": 10.0}, "codex": OK["codex"]}
-        for limits in (hot, {"claude": {"session": None, "weekly": None}, "codex": OK["codex"]}):
-            new, actions = sd.decide(state, sd.Tick(10_000.0, limits), self.CFG)
-            self.assertFalse([a for a in actions if isinstance(a, sd.Dispatch)])
-            self.assertEqual((new.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
-            self.assertIn("measured capacity", actions[-1].question)
-
-    def test_retries_stay_bounded(self):
-        state, actions = self.twice(self.CFG, attempts=1)
-        self.assertEqual((state.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
-
-    def test_a_failure_beside_the_defect_never_makes_two_defects_the_same(self):
-        db, cfg, state = "FAILED t.py::test_db - ConnectionRefusedError", self.CFG, gating()
-        for lint in ("a.py:1:1: F401 x", "b.py:9:1: E711 y"):
-            state.tasks["1"].status, state.tasks["1"].dispatch_id = "gating", "d1"
-            state, _ = sd.decide(state, verdict(db + "\n" + lint, "code", "infra",
-                                                defects=triage.defect_ids("lint", [lint])), cfg)
-        self.assertEqual((state.tasks["1"].code_reds, dispatched(state, cfg)), (1, quota.SONNET))
-
-    def test_only_the_latest_red_counts(self):
-        state, _ = self.twice(self.CFG)
-        state, _ = sd.decide(state, sd.Tick(10_000.0, OK), self.CFG)
-        state, _ = self.red(state, "boom", checks=("unproven",))
-        self.assertEqual((state.tasks["1"].status, state.tasks["1"].code_reds), ("failed", 0))
-        state, _ = self.red(gating(), self.A)
-        state, _ = self.red(state, "boom", checks=("unproven",))
-        state.tasks["1"].attempts = 0
-        self.assertEqual(dispatched(state, self.CFG), quota.SONNET)
-        self.assertEqual(dispatched(state_of(code_reds=2), self.CFG), quota.SONNET, "counted by an earlier REIN")
-
-    def test_a_start_that_never_happened_keeps_the_brake(self):
-        state, _ = self.twice(self.CFG)
-        state, _ = sd.decide(state, sd.Tick(10_000.0, OK), self.CFG)
-        state.tasks["1"].status = "pending"  # the driver found no host slot
-        hot = {"claude": {"session": 95.0, "weekly": 10.0}, "codex": OK["codex"]}
-        new, actions = sd.decide(state, sd.Tick(10_001.0, hot), self.CFG)
-        self.assertEqual((new.tasks["1"].status, actions[-1].kind), ("failed", "retry_exhausted"))
-        for auto, kept in ((True, True), (False, False)):  # Rein's own dialog probe, the owner's retry
-            state.tasks["1"].status, state.tasks["1"].dispatch_id = "gated", ""
-            state.gates = {"g": {"task_id": "1", "kind": "setup", "auto": auto}}
-            new, _ = sd.decide(state, sd.GateResolved("g", "retry"), self.CFG)
-            self.assertEqual(new.tasks["1"].needs_stronger, kept)
-
-    def test_a_start_that_never_happened_does_not_hide_the_model_that_failed(self):
-        for failed in (("claude", "sonnet"), ("codex", "m")):
-            cfg = config(escalate=["/".join(failed), "claude/opus"])
-            state, _ = self.twice(cfg)
-            state.tasks["1"].failed_on = list(failed)
-            for now in (1.0, 2.0, 3.0):
-                state, actions = sd.decide(state, sd.Tick(now, OK), cfg)
-                self.assertEqual([(a.agent, a.model) for a in actions if isinstance(a, sd.Dispatch)], [quota.OPUS])
-                state.tasks["1"].status = "pending"
-
-    def test_what_is_not_a_proven_defect_never_escalates(self):
-        for checks in (("unproven",), ("timeout",), ("policy", "code")):
-            state, actions = self.twice(self.CFG, checks)
-            self.assertEqual((state.tasks["1"].code_reds, actions[-1].kind), (0, "retry_exhausted"), checks)
 
 
 class Identity(unittest.TestCase):
@@ -440,38 +315,6 @@ class AuditPolicy(unittest.TestCase):
         for basis in ("risky:preferred", "risky:alternative", "risky:pending"):
             self.assertIn("high-risk", ship.audit_words(basis))
         self.assertIn("not recorded", ship.audit_words(""))
-
-
-class EscalationOfALostStart(unittest.TestCase):
-    def test_the_adopted_worker_is_what_failed_not_a_later_decision(self):
-        cfg = config(implement=["codex/m"], escalate=["codex/m", "claude/opus"])
-        hot = {"claude": {"session": 95.0, "weekly": 10.0}, "codex": OK["codex"]}
-        first, second = (triage.defect_ids("test", ["FAILED t.py::a - assert 1 == %d" % n]) for n in (2, 3))
-        state = state_of(agent="codex", model="m", failed_on=["codex", "m"], code_reds=2, failing=first)
-        driver = ship._Driver.__new__(ship._Driver)
-        driver.cfg, driver.say = cfg, lambda text: None
-        driver.save = driver.open_pending = lambda: None
-        driver.client = mock.Mock()
-        driver.client.worker_show.return_value = {"worker": {"startOptions": {"launch": {"effective": {
-            "agent": "codex", "model": "m"}}}}}
-        driver.rows = lambda: [{"taskId": "t1", "dispatchId": "d1"}]
-        state, [lost] = sd.decide(state, sd.Tick(1.0, hot), cfg)
-        task = state.tasks["1"]
-        self.assertEqual((lost.model, lost.escalated), ("m", False))
-        task.starting, task.requested, task.status = "t1", "codex/m", "pending"  # saved, then its answer was lost
-        state, [retry] = sd.decide(state, sd.Tick(2.0, OK), cfg)
-        self.assertEqual((retry.model, retry.escalated), ("opus", True))
-        driver.state = state
-        driver.dispatch(retry)
-        driver.client.worker_start.assert_not_called()
-        state.tasks["1"].status = "gating"
-        state, _ = sd.decide(state, verdict("again", "code", defects=second), cfg)
-        self.assertEqual((state.tasks["1"].failed_on, state.tasks["1"].failed_escalated), (["codex", "m"], False))
-        self.assertEqual(dispatched(state, cfg), quota.OPUS)
-
-    def test_an_unknown_model_rules_out_its_whole_agent(self):
-        cfg = config(escalate=["codex/m", "claude/opus"])
-        self.assertEqual(dispatched(state_of(code_reds=2, failing=["x"], failed_on=["codex", ""]), cfg), quota.OPUS)
 
 
 class AuditorCredit(unittest.TestCase):
