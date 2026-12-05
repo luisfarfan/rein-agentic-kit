@@ -915,9 +915,8 @@ configuration: ...` (JSON: `report.configErrors`) and exits 126 before running a
 Every record REIN writes names its version, additively: `reinVersion` in the ship state
 (`.rein/ship/<change>.json`, the REIN that last saved it), each gate-log line and `.rein/quick.json`;
 `rein_version` in a review episode (`.rein/reviews/*/episode.json`, whose other keys are unchanged).
-A record without the field (written before) loads as always, and an older REIN ignores it.
-`ship_state.load` only reads: an unreadable state raises `ShipStateCorrupt` and stays where it is
-(the driver refuses to start a second Run over it; move it aside to start over).
+`ship_state.load` only reads: a state it cannot read, including one with a field this REIN does not know, raises
+`ShipStateCorrupt` and stays where it is (the driver refuses to start a second Run over it; move it aside to start over).
 
 ## Review coverage
 

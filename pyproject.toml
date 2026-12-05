@@ -1,9 +1,7 @@
 # The SECOND distribution channel, and the reason there are two:
 #
 # A Claude Code plugin cannot put anything on the user's shell PATH -- its
-# `bin/` is only on the path of Claude Code's own sessions. Every tool this
-# kit integrates (serena, graphify via uv; codegraph, openspec via npm) ships
-# its binary through a package registry for exactly that reason.
+# `bin/` is only on the path of Claude Code's own sessions.
 #
 # So: the plugin ships the skills and the commands; PyPI ships
 # the `rein` CLI for a terminal. Same repository, same code, same version --
@@ -16,7 +14,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rein-agentic-kit"
 version = "3.0.0.dev0"
-description = "Rein — keep your Claude Code agents lean and in control. Token-lean, stack-aware agentic dev flow."
+description = "Rein — keep your Claude Code agents lean and in control. Stack-aware agentic dev flow."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

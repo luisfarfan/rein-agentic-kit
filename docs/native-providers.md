@@ -126,24 +126,6 @@ Static validation and discovery do not establish behavioral correctness of a
 model session or live Orca delegation. Record each separately. Do not override
 quota brakes just to finish this checklist.
 
-On 2026-11-01, the real Codex initiating session completed Discover, Plan, Ship,
-Answer and watcher delivery in an isolated Orca fixture. A separate Antigravity
-auditor approved the result, and editing a reviewed file invalidated that verdict.
-Claude remained above the quota brake, so Claude initiation and explicit
-Claude↔Codex Quick are still pending. See the
-[live evidence and fixes](research/2026-11-01-evolution/P0-LIVE.md).
-
-The follow-up [acceptance matrix](research/2026-11-01-evolution/ACCEPTANCE.md)
-records fresh Codex-generated `Repo:` and installed resource checks as PASS, while
-keeping P0 **PARTIALLY ACCEPTED**. Discover supports bounded natural-language
-investigation. See the [P1/P2 results](research/2026-11-01-evolution/P1-P2-RESULTS.md)
-for live examples, automated contracts and consumption limitations.
-
-The [entry-policy validation](research/2026-11-01-entry/RESULTS.md) uses the actual
-installed wheel and unchanged adoption template. It demonstrates native execution
-and selective deepening in bounded Codex cases; it does not establish universal
-compliance, token savings or Claude behavioral acceptance.
-
 Project governance owns adoption: select a kit revision, enable its entry guidance
 through the project's existing instructions, and expose the desired skills. REIN
 does not own the consumer catalog, installation lifecycle, or organization policy.

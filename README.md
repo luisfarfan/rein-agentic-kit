@@ -281,6 +281,7 @@ Historical studies are linked from the research documentation.
 
 - [Installation, providers, and project adoption](docs/native-providers.md).
 - [CLI, configuration, and delegated execution reference](docs/reference.md).
+- [Moving from 2.5.2 to 3.0](docs/migration-3.0.md).
 - [Shared core structure](plugins/rein/README.md).
 - [Project decisions](docs/decisions.md).
 - [Evolution and evidence record](docs/research/2026-11-01-evolution/README.md).

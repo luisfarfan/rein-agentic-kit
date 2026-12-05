@@ -289,6 +289,7 @@ Los estudios históricos están enlazados en la documentación de investigación
 
 - [Instalación, proveedores y adopción por proyecto](docs/native-providers.md).
 - [Referencia de CLI, configuración y ejecución delegada](docs/reference.md).
+- [Migración de 2.5.2 a 3.0](docs/migration-3.0.md) (en inglés).
 - [Estructura del núcleo compartido](plugins/rein/README.md).
 - [Decisiones del proyecto](docs/decisions.md).
 - [Evolución y registro de evidencia](docs/research/2026-11-01-evolution/README.md).

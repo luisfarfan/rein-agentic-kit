@@ -1,6 +1,6 @@
 {
   "name": "rein",
-  "description": "Rein \u2014 keep your Claude Code agents lean and in control. A deterministic plan / ship / audit method on top of Orca: fresh workers, gated tasks, independent review, and real per-model token measurement.",
+  "description": "Rein \u2014 keep your Claude Code agents lean and in control. A deterministic plan / ship / audit method on top of Orca: fresh workers, gated tasks, and independent review.",
   "version": "3.0.0.dev0",
   "author": {
     "name": "Luis Farfan"

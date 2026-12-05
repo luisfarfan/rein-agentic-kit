@@ -25,7 +25,6 @@ plugins/rein/
 ├── lib/ship_state.py             .rein/ship/<change>.json: plan tasks -> Orca task / dispatch ids
 ├── lib/orca_client.py            the only module that shells out to `orca`
 ├── lib/quota.py                  reads `orca account list`: implementer choice, brakes, usage delta
-├── lib/migrate_config.py         v1 -> v2 flow.config.json rewrite
 ├── bin/rein                      the CLI (see docs/reference.md for every subcommand)
 ├── settings.json                 empty by default (see note)
 ├── ENTRY.md                      small project-adoption template; not auto-injected by the plugin
@@ -54,20 +53,9 @@ A missing export or another `bd` command leaves the hook unchecked, even when it
 ignores the failure. Symlink snapshots fail closed. The adapter handles unqualified `bd`
 calls, not arbitrary hook code or absolute executable paths; it is not a sandbox.
 
-## Upgrading from 2.5
+## Upgrading
 
-New optional keys (`gate.integrationBranch`, `gate.alwaysRun`, `gate.areas`, `gate.taskTest`,
-`gate.heavy`) and `rein status` are documented in the [reference](../../docs/reference.md); the
-[example config](flow.config.example.json) annotates each. Nothing changes unless declared, except:
-
-- A repo that integrates on `develop` while its host's default branch is another must declare
-  `gate.integrationBranch`. Without it Rein no longer assumes `develop`: it uses the remote's default
-  branch (else the checked-out one) and refuses to guess when `origin/develop` also exists.
-- An `APPROVED` review must be recorded with `--base <ref>` (`rein review record --base`). One recorded
-  without it never approves, and a 2.5 episode (no `rein_version`) is `unverified`, which `rein status`
-  does not call standing. Re-record both.
-- A corrupt `.rein/ship/<change>.json` is no longer renamed for you: `rein ship` refuses until you move
-  it aside.
+See [Moving from 2.5.2 to 3.0](../../docs/migration-3.0.md).
 
 ## Local development
 
@@ -84,7 +72,7 @@ Add the marketplace by local path so iterating does not require a push:
 Check the wiring from inside a consuming project:
 
 ```bash
-"$CLAUDE_PLUGIN_ROOT"/bin/rein context
+"$CLAUDE_PLUGIN_ROOT"/bin/rein context .
 ```
 
 Run the tests with `python3 -m unittest discover -s tests -q`.

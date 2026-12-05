@@ -12,7 +12,7 @@
     {
       "name": "rein",
       "source": "./plugins/rein",
-      "description": "Token-lean agentic dev flow on Orca: fresh workers, gated tasks, independent audit, and per-model token measurement.",
+      "description": "Agentic dev flow on Orca: fresh workers, gated tasks and independent audit.",
       "version": "3.0.0.dev0",
       "category": "workflow",
       "keywords": [
