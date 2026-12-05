@@ -382,7 +382,7 @@ def start_quick(
     else:
         explicit = bool(base)
         if not explicit:
-            decided = _ready.resolve_branch(repo_path, git=git)
+            decided = _ready.resolve_branch(repo_path, git=git, with_ref=False)
             if not decided["name"]:
                 say("no sé cuál es la rama de integración de %s: %s; dime la base con --base <rama>"
                     % (repo_name, decided["reason"]))
@@ -698,7 +698,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     baseline = ship._episode_stamp(_gate.latest_episode(workspace, change))
     # The auditor is a reviewer: it must not write outside its worktree or edit protected config.
     # Looked at now, compared when it ends (an APPROVED recorded after a breach is never green).
-    guard_before = _audit_snapshot(workspace, record, _detect.resolve(workspace))
+    guard_before = _audit_snapshot(workspace, record, _detect.resolve(workspace, facts=False))
     client.run_create("rein quick %s" % name)
     task_id = oc.task_id_of(client.task_create(
         spec, "rein quick audit %s round %d" % (name, rounds + 1), []))
@@ -919,7 +919,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     # 3. Light gate: lint, typecheck and the tests the change reaches (gate_run's task tier,
     # the same as a ship task), cheap first and stopping at the first that fails. A change
     # that goes to the audit runs the full suite instead of the affected tests.
-    resolved = _detect.resolve(workspace)
+    resolved = _detect.resolve(workspace, facts=False)
     cfg = ship_decide.ShipConfig.from_flow_config(resolved)
     # Who may audit is the launching checkout's policy: an untracked config is not in this worktree.
     saved = record.get("policy_root")

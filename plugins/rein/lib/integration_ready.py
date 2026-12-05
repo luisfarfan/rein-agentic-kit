@@ -63,7 +63,7 @@ def _unresolved(source, reason):
     return {"name": "", "source": source, "reason": reason, "ref": ""}
 
 
-def resolve_branch(root, config=None, git=None):
+def resolve_branch(root, config=None, git=None, with_ref=True):
     """Which branch is the project's integration branch, and how that was decided:
     `{"name", "source", "reason", "ref"}`. The one rule every caller shares; it never guesses.
 
@@ -76,7 +76,8 @@ def resolve_branch(root, config=None, git=None):
     with the reason. Likewise a malformed declaration, or nothing to decide from (`unresolved`).
     `name` "" means no caller may proceed on a branch. `ref` is what to compare against: origin/<name>
     when the remote has it, else the local branch ("" when `name` is). Read-only: git is only asked.
-    `git(root, *args) -> (code, stdout)` is for callers that already have one."""
+    `git(root, *args) -> (code, stdout)` is for callers that already have one. `with_ref` False skips the
+    one git call that finds `ref`, for a caller that only needs the name."""
     git = git or _run_git
     if config is None:
         config = _read_config(root)
@@ -101,14 +102,15 @@ def resolve_branch(root, config=None, git=None):
         if name != AMBIGUITY_WITNESS and _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS):
             return _unresolved("ambiguous", "both %s and %s exist on the remote; declare gate.integrationBranch"
                                % (name, AMBIGUITY_WITNESS))
-    remote = "refs/remotes/origin/" + name
-    ref = "origin/" + name if _ref_exists(git, root, remote) else name
+    ref = ""
+    if with_ref:
+        ref = "origin/" + name if _ref_exists(git, root, "refs/remotes/origin/" + name) else name
     return {"name": name, "source": source, "reason": "", "ref": ref}
 
 
 def integration_branch(config, root="", git=None):
     """The integration branch's name by `resolve_branch`; "" when it cannot be decided."""
-    return resolve_branch(root, config, git)["name"]
+    return resolve_branch(root, config, git, with_ref=False)["name"]
 
 
 def remote_tip(root, branch):
@@ -182,7 +184,7 @@ def _handoff(root, base):
         return (), "", sha, "flow.config.json at the base does not parse: %s" % exc
     command = (parsed.get("gate") or {}).get("integrationReady") if isinstance(parsed, dict) else None
     # The base's own declaration; the remote's default and the checked-out branch come from `root`.
-    decided = resolve_branch(root, parsed if isinstance(parsed, dict) else {})
+    decided = resolve_branch(root, parsed if isinstance(parsed, dict) else {}, with_ref=False)
     branch = decided["name"]
     if command is None:
         return (), branch, sha, "gate.integrationReady is not configured"

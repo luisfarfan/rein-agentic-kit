@@ -532,7 +532,7 @@ def fix_verification(task, plan: dict, state, path: str, resolved: dict, default
 def gate_outer_bound(path: str, unit_only: bool, timeout: float, repo: str = "", tier: str = "") -> float:
     """What one `rein gate` may take at most: the sum of the budgets of the slots it will run
     (gate_run.slot_budget), never less than one `timeout`."""
-    resolved = _detect.resolve(path)
+    resolved = _detect.resolve(path, facts=False)
     commands = resolved.get("commands") or {}
     execution = _execution.settings(resolved)
     repo = repo or _gate_env.repo_name_of(path)
@@ -694,7 +694,7 @@ def gate_scope(task, path: str, base: str) -> tuple:
         full_why = "unrecognised `Gate: %s` in the plan: the full gate runs rather than a smaller one" % value
     elif verification:
         command, why_not = task_verification_command(task.verification or "")
-        resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
+        resolved = _detect.resolve(path, facts=False) if path and os.path.isdir(path) else {}
         if not command:
             # Nothing of the criterion's own would run: the task tier alone proves too little.
             full_why = "its Verification will not run (%s): the full gate runs instead" % (why_not or "none")
@@ -918,7 +918,7 @@ def recheck_alone(tests, path: str, timeout: float, env: dict = None, cancel=Non
     """Run each failing test alone with the project's `testOne`: `(0, "")` when every one passes,
     `(1, the ones that still fail)`, `(126, why)` when there is no testOne to run them with, or one
     gave no verdict (the environment) and none failed on the code."""
-    resolved = _detect.resolve(path)
+    resolved = _detect.resolve(path, facts=False)
     template = str(((resolved or {}).get("commands") or {}).get("testOne") or "")
     execution = _execution.settings(resolved)
     if "{target}" not in template:
@@ -993,7 +993,7 @@ def run_deferred(commands, path: str, timeout: float, env: dict, gate_out: str, 
     reused), 1 red, 126 could not run (`waiting` when the execution queue did not admit it); `ran` is
     `["exit N $ command"]`, `reused` what stood in for a run."""
     done = {"code": 0, "reason": "", "checks": None, "waiting": False, "ran": [], "reused": []}
-    resolved = _detect.resolve(path)
+    resolved = _detect.resolve(path, facts=False)
     execution = _execution.settings(resolved)
     digest, seen = _gate_cache.env_digest(env), set()
     for command in commands:
@@ -1050,13 +1050,13 @@ def launch_config(root: str) -> sd.ShipConfig:
             return sd.ShipConfig(models_errors=["%s must be an object" % path])
         if raw.get("ship") is not None and not isinstance(raw["ship"], dict):
             return sd.ShipConfig(models_errors=["%s: ship must be an object" % path])
-    return sd.ShipConfig.from_flow_config(_detect.resolve(root))
+    return sd.ShipConfig.from_flow_config(_detect.resolve(root, facts=False))
 
 
 # --- preflight -----------------------------------------------------------------
 
 def _load_plan(root: str, change: str) -> dict:
-    plan_cfg = _detect.resolve(root).get("plan") or {}
+    plan_cfg = _detect.resolve(root, facts=False).get("plan") or {}
     return _plan.read_plan(root, source=plan_cfg.get("source", ""), change=change,
                            configured=plan_cfg.get("path", ""))
 
@@ -1619,7 +1619,7 @@ class _Driver:
         if not root or not os.path.isdir(root):
             return []
         try:
-            return _guard.declared_protected(_detect.resolve(root))
+            return _guard.declared_protected(_detect.resolve(root, facts=False))
         except Exception:  # noqa: BLE001 -- an unreadable root config protects nothing extra; the repo's own still applies
             return []
 
@@ -1640,7 +1640,7 @@ class _Driver:
             if not base:
                 return {"error": "guard could not run: no integration base for %s: %s" % (r, why)}
             try:
-                config[path] = _guard.config_snapshot(path, base, _detect.resolve(path), inherited)
+                config[path] = _guard.config_snapshot(path, base, _detect.resolve(path, facts=False), inherited)
             except Exception as exc:  # noqa: BLE001 -- a look it cannot take is a guard that could not run, never "clean"
                 return {"error": "guard could not run: %s: %s" % (type(exc).__name__, exc)}
             bases[path] = base
@@ -1653,7 +1653,7 @@ class _Driver:
         # Each with the ignores its task froze at launch (its repo's and the root's then), never the config
         # now in that worktree, which the worker may have edited. One never launched has only the root's.
         root = getattr(self, "root", "")
-        globs = _guard.outside_ignore_globs(_detect.resolve(root)) if root and os.path.isdir(root) else []
+        globs = _guard.outside_ignore_globs(_detect.resolve(root, facts=False)) if root and os.path.isdir(root) else []
         by_path = {os.path.realpath(p): r for r, p in self.state.worktree_paths.items() if p}
         frozen = {}
         for real, owner in by_path.items():
@@ -1729,7 +1729,7 @@ class _Driver:
         mine = os.path.realpath(self.state.worktree_paths.get(repo, "") or "/nonexistent")
         ctx = getattr(self, "ctx", None) or {}
         root = getattr(self, "root", "")
-        resolved = _detect.resolve(root) if root and os.path.isdir(root) else {}
+        resolved = _detect.resolve(root, facts=False) if root and os.path.isdir(root) else {}
         repos = ctx.get("repos") or {}
         names = {t.get("repo") or ctx.get("default_repo", "")
                  for t in ((getattr(self, "plan", None) or ctx.get("plan") or {}).get("tasks") or [])}
@@ -1750,7 +1750,7 @@ class _Driver:
         root = getattr(self, "root", "")
         checkout = str(((getattr(self, "ctx", None) or {}).get("repos") or {}).get(repo, {}).get("path") or "")
         own = _guard._repo_outside_ignore(checkout) if checkout and os.path.isdir(checkout) else []
-        top = _guard.outside_ignore_globs(_detect.resolve(root)) if root and os.path.isdir(root) else []
+        top = _guard.outside_ignore_globs(_detect.resolve(root, facts=False)) if root and os.path.isdir(root) else []
         return list(dict.fromkeys(own + top))
 
     def frozen_ignores(self) -> dict:
@@ -1821,7 +1821,7 @@ class _Driver:
     def create_task(self, task):
         if sd._is_synthetic(task) and not task.verification:
             path = self.state.worktree_paths.get(task.repo, "")
-            resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
+            resolved = _detect.resolve(path, facts=False) if path and os.path.isdir(path) else {}
             task.verification = fix_verification(task, self.plan, self.state, path, resolved,
                                                  (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         spec = build_task_spec(task, self.plan, self.env_lines(task.repo), self.task_allowed_config(task))
@@ -2681,7 +2681,7 @@ class _Driver:
             deferred = []
             if runnable and command:
                 # The candidate's own commands (the full suite, the build) run once per repo, not per task.
-                resolved = _detect.resolve(path)
+                resolved = _detect.resolve(path, facts=False)
                 command, deferred = _vscope.split(command, resolved)
                 if deferred:
                     entry["verificationDeferred"] = deferred
@@ -2766,7 +2766,7 @@ class _Driver:
             if code != 126:
                 agreed = _guard.load_accepts(getattr(self, "root", "")) if getattr(self, "root", "") else {}
                 unchecked, hook_ok = [], []
-                problems, broken = _guard.run_guard(_guard.check, path, guard_base, _detect.resolve(path), allowed,
+                problems, broken = _guard.run_guard(_guard.check, path, guard_base, _detect.resolve(path, facts=False), allowed,
                                                     inherited=inherited, accept_hooks=agreed.get("hooks") or (),
                                                     unchecked=unchecked, hook_accepted=hook_ok)
                 # A pre-commit hook Rein could not re-run reliably is neither red nor green: the owner

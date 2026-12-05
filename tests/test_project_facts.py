@@ -351,5 +351,24 @@ class TestTheOutputKeepsItsShape(ProjectFactsCase):
         json.dumps(facts)
 
 
+class TestTheDriverLookIsCheap(ProjectFactsCase):
+    """A driver resolves the same tree many times a minute and reads only commands and config."""
+
+    def test_without_facts_nothing_is_spawned_and_the_facts_are_absent(self):
+        repo = self.repo({"Cargo.toml": CARGO_PACKAGE})
+        with mock.patch("subprocess.run", side_effect=AssertionError("spawned a process")):
+            lean = detect.resolve(repo.root, facts=False)
+            strict = detect.resolve_strict(repo.root)
+        for result in (lean, strict):
+            self.assertEqual(result["commands"]["test"], "cargo test")
+            for key in ("boundary", "agentFiles", "integrationBranch", "verified", "unknown"):
+                self.assertNotIn(key, result)
+            self.assertIn("capabilityScope", result)
+
+    def test_the_default_carries_the_facts(self):
+        repo = self.repo({"Cargo.toml": CARGO_PACKAGE})
+        self.assertIn("integrationBranch", detect.resolve(repo.root))
+
+
 if __name__ == "__main__":
     unittest.main()

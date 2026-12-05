@@ -85,8 +85,8 @@ def for_worktree(root: str, repo: str = "", env_root: str = "", resolved: dict =
     repo = repo or repo_name_of(root)
     declared = {}
     if env_root and os.path.abspath(env_root) != root:
-        declared.update(_declared(_detect.resolve(env_root)))
-    declared.update(_declared(resolved if resolved is not None else _detect.resolve(root)))
+        declared.update(_declared(_detect.resolve(env_root, facts=False)))
+    declared.update(_declared(resolved if resolved is not None else _detect.resolve(root, facts=False)))
     return expand(declared, root, repo)
 
 
@@ -117,7 +117,7 @@ def cleanup_command(root: str, repo: str = "", env_root: str = "") -> str:
     for where in (root, env_root):
         if not where:
             continue
-        block = _detect.resolve(where).get("gate")
+        block = _detect.resolve(where, facts=False).get("gate")
         command = block.get("cleanup") if isinstance(block, dict) else None
         if isinstance(command, str) and command.strip():
             return expand_command(command.strip(), root, repo)

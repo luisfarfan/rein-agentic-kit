@@ -48,7 +48,7 @@ def _integration_name(path: str, git: Callable[..., tuple]) -> tuple:
     """`(branch, why)`: the project's integration branch as `integration_ready.resolve_branch` decides it,
     for a worktree being closed. The branch checked out in a worktree is its own, never the project's, so
     that rule is not used here ("" with the reason)."""
-    decided = _ready.resolve_branch(path, git=git)
+    decided = _ready.resolve_branch(path, git=git, with_ref=False)
     if decided["name"] and decided["source"] == "current":
         return "", ("the project declares no integration branch and the remote names none; "
                     "declare gate.integrationBranch")
@@ -135,7 +135,7 @@ def regenerable_patterns(*roots: str) -> list:
     for root in roots:
         if not root or not os.path.isdir(root):
             continue
-        declared = (_detect.resolve(root).get("gate") or {}).get("regenerable")
+        declared = (_detect.resolve(root, facts=False).get("gate") or {}).get("regenerable")
         if isinstance(declared, list):
             out += [p.strip() for p in declared if isinstance(p, str) and p.strip()]
     return out

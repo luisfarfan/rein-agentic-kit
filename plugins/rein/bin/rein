@@ -405,7 +405,7 @@ def cmd_gate(argv: list[str]) -> int:
     _install_command_stop_handlers()
 
     root = _positional(argv) or "."
-    resolved = _detect.resolve(root)
+    resolved = _detect.resolve(root, facts=False)
     # No --timeout: the project's own per-command budget (ship.gateTimeoutSeconds, 900 s by
     # default), never verify's 120 s -- that made every auditor's run of a 6-10 minute suite
     # "time out" into a SETUP finding.

@@ -587,7 +587,7 @@ def _agent_files(root: str) -> list[str]:
 def _integration_branch(root: str, cfg: dict) -> dict:
     """`{"name", "source"}` (+ `reason` when no branch could be decided) by `integration_ready.resolve_branch`,
     the rule every caller that needs the integration branch shares."""
-    decided = _ready.resolve_branch(root, cfg)
+    decided = _ready.resolve_branch(root, cfg, with_ref=False)
     out = {"name": decided["name"], "source": decided["source"]}
     if decided["reason"]:
         out["reason"] = decided["reason"]
@@ -1127,13 +1127,18 @@ def resolve_strict(root: str = ".") -> dict:
     previous = _strict_mode()
     _STRICT.on = True
     try:
-        return resolve(root)
+        return resolve(root, facts=False)
     finally:
         _STRICT.on = previous
 
 
-def resolve(root: str = ".") -> dict:
-    """Full resolution with precedence applied. Never raises."""
+def resolve(root: str = ".", facts: bool = True) -> dict:
+    """Full resolution with precedence applied. Never raises.
+
+    `facts` adds what REIN knows about the project around itself (`boundary`, `agentFiles`,
+    `integrationBranch`, `verified`, `unknown`). Those ask git and read the duration history -- a handful
+    of subprocesses -- which is nothing for one `rein detect`, and too much for a driver that resolves the
+    same tree many times a minute and reads only commands and config: it passes `facts=False`."""
     root = os.path.abspath(root)
     auto = _autodetect(root)
     runner, targets = _task_runner(root)
@@ -1261,8 +1266,6 @@ def resolve(root: str = ".") -> dict:
         missing_commands.append("serve")
 
     capabilities = _capabilities(root)
-    gate_cfg = cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {}
-    boundary = _boundary(root, gate_cfg)
     result = {
         "schema": 1,
         "root": root,
@@ -1288,12 +1291,16 @@ def resolve(root: str = ".") -> dict:
         "capabilities": capabilities,
         "capabilityScope": _capability_scope(capabilities),
         "verifyPolicy": verify_policy,
-        "boundary": boundary,
-        "agentFiles": _agent_files(root),
-        "integrationBranch": _integration_branch(root, cfg),
-        "verified": _verified(root, commands),
     }
-    result["unknown"] = _unknown(root, result, boundary)
+    if facts:
+        boundary = _boundary(root, result["gate"])
+        result.update({
+            "boundary": boundary,
+            "agentFiles": _agent_files(root),
+            "integrationBranch": _integration_branch(root, cfg),
+            "verified": _verified(root, commands),
+        })
+        result["unknown"] = _unknown(root, result, boundary)
     if subprojects:
         result["subprojects"] = subprojects
     if serve is not None:
