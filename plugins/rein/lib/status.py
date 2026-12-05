@@ -18,8 +18,8 @@ but `task`) whose `test` slot ran. A task-tier pass is `partial` ("task-tier onl
 slot was skipped is `no_tests` ("no tests ran"); neither stands, and a later task gate on the same tree
 does not hide an earlier full pass. What a declared certifier covers is `deferred`, never standing.
 
-The review is required per `review.required` (review_required): by default only when the plan declares
-`Risk`. A review that exists must be current whether or not it was required.
+The review is required per `review.required` (review_required): by default when the plan declares `Risk`,
+or when no plan was read (a risk is declared only in a plan: with none it is unknown, not absent). A review that exists must be current whether or not it was required.
 
 Exit: 0 the evidence stands, 1 something is missing or stale, 126 it cannot be determined (a missing
 test command and a malformed `review.required` included).
@@ -114,7 +114,7 @@ def _verification(root: str, change: str, tree: str) -> dict:
         out.update(state="partial", reason="task-tier only: the tests the change reaches ran, not the project's "
                    "full suite (run `rein gate --tier full`)")
     elif level == "no_tests":
-        out.update(state="no_tests", reason="no tests ran: the gate passed with its test slot skipped or absent")
+        out.update(state="no_tests", reason="no tests ran: the gate passed with its test slot skipped, absent or running no test")
     elif chosen["exit"] == _gate.EXIT_SETUP:
         out.update(state="undeterminable", reason="the last gate on this tree could not run (a setup problem)")
     else:
@@ -133,7 +133,7 @@ def _level(entry: dict) -> str:
     if _deferred(entry):
         return "deferred"
     if not any(isinstance(s, dict) and s.get("slot") == "test" and s.get("outcome") == "ok"
-               for s in entry.get("slots") or []):
+               and not s.get("zeroTests") for s in entry.get("slots") or []):
         return "no_tests"
     return "partial" if entry.get("tier") == "task" else "full"
 
@@ -213,7 +213,11 @@ def _requirement(root: str, change: str, cfg: dict) -> dict:
     risky, read = _declared_risk(root, change, cfg)
     if risky:
         return {"required": True, "requirement": mode, "why": "the plan declares Risk on %s" % ", ".join(risky[:5])}
-    return {"required": False, "requirement": mode, "why": "no declared risk", "planRead": read}
+    if not read:
+        # Risk is declared only in a plan: with none read it is unknown, not absent.
+        return {"required": True, "requirement": mode, "planRead": False,
+                "why": "no plan read: pass --change, or set review.required"}
+    return {"required": False, "requirement": mode, "why": "no declared risk", "planRead": True}
 
 
 def _review(root: str, change: str, base: str) -> dict:
@@ -345,8 +349,8 @@ def render(result: dict) -> str:
     for key in ("reason", "note"):
         if r.get(key):
             lines.append("    " + r[key])
-    if r["state"] == "missing" and r.get("required") is False and r.get("planRead") is False:
-        lines.append("    no plan was read: pass --change to read one")
+    if r["state"] == "missing" and r.get("required") and r.get("planRead") is False:
+        lines.append("    " + r["why"])
     lines.append("  pipeline    : %s" % result["pipeline"]["note"])
     lines.append("  guarantee   : %s" % result["guarantee"])
     verdict = {EXIT_STANDS: "evidence stands for this tree", EXIT_MISSING: "evidence is missing or stale",

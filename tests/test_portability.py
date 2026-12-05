@@ -121,6 +121,18 @@ class TestUnmappedStackNeverPassesSilently(unittest.TestCase):
     def test_python_files_in_an_unmapped_stack_keep_their_mapping(self):
         self.assertEqual(self.compute(["scripts/gen.py"])["mode"], "none")
 
+    def test_prose_and_media_inside_test_or_fixture_directories_are_unmappable(self):
+        for path in ("tests/fixtures/expected.txt", "crates/x/tests/data/golden.svg", "test/input.md",
+                     "src/testdata/case.txt", "web/__snapshots__/a.svg", "golden/out.txt", "golden_files/a.md",
+                     "spec/fixtures/note.rst"):
+            with self.subTest(path=path):
+                self.assertEqual(self.compute([path])["mode"], "full", path)
+        self.assertEqual(self.compute(["docs/guide.md", "assets/logo.svg"])["mode"], "none")
+
+    def test_the_same_files_stay_unselected_in_python_and_node(self):
+        for resolved in (PY, NODE):
+            self.assertEqual(self.compute(["tests/fixtures/expected.txt"], resolved)["mode"], "none")
+
     # What REIN already maps does not change by a byte: these are the answers it gave before F01.
     def test_python_and_node_keep_answering_none_for_files_outside_their_mapping(self):
         for path in ("config/x.yml", "scripts/run.sh", "Makefile", "data.json", "src/ext.c", "src/lib.rs"):
@@ -466,11 +478,30 @@ class TestReviewRequired(Project):
                + "  - Verification: `true`\n")
         _commit(self.root, "plan")
 
-    def test_no_plan_and_no_review_does_not_fail_status(self):
+    def test_no_plan_read_means_risk_is_unknown_so_the_review_is_still_required(self):
         self.log()
         result = self.collect()
-        self.assertEqual((result["review"]["state"], result["review"]["required"]), ("missing", False))
-        self.assertEqual((result["exit"], result["stands"]), (0, True))
+        self.assertEqual((result["review"]["state"], result["review"]["required"]), ("missing", True))
+        self.assertEqual((result["exit"], result["stands"]), (1, False))
+        text = status.render(result)
+        self.assertIn("no plan read: pass --change, or set review.required", text)
+        self.assertNotIn("not required", text)
+
+    def test_no_plan_read_with_a_current_approved_review_stands(self):
+        self.log()
+        self.review()
+        self.assertEqual(self.collect()["exit"], 0)
+
+    def test_no_plan_read_with_review_required_never_does_not_need_one(self):
+        self.with_config(required="never")
+        self.log()
+        self.assertEqual(self.collect()["exit"], 0)
+
+    def test_only_a_plan_that_was_read_and_declares_no_risk_relaxes_it(self):
+        self.plan()
+        self.log()
+        result = self.collect()
+        self.assertEqual((result["review"]["required"], result["exit"]), (False, 0))
         self.assertIn("not required (no declared risk)", status.render(result))
 
     def test_a_plan_without_risk_is_the_same(self):
@@ -497,8 +528,9 @@ class TestReviewRequired(Project):
         self.assertIn("review.required: never", status.render(result))
 
     def test_an_existing_stale_or_unapproved_review_fails_even_when_not_required(self):
+        self.plan()
         self.log()
-        self.review()
+        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "tasks.md"], [], "rev", base="main")
         _write(self.root, "b.py", "# changed after approval\n")
         _commit(self.root, "late")
         self.log()
@@ -506,8 +538,9 @@ class TestReviewRequired(Project):
         self.assertEqual(self.collect()["exit"], 1)
 
     def test_an_approved_review_still_stands_when_not_required(self):
+        self.plan()
         self.log()
-        self.review()
+        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "tasks.md"], [], "rev", base="main")
         self.assertEqual(self.collect()["exit"], 0)
 
     def test_a_bad_value_is_a_configuration_error_not_an_ignored_key(self):
@@ -568,15 +601,13 @@ class TestHelpNeverActs(Repo):
                     self.assertIn(name, res.stdout + res.stderr)
                     self.assertEqual(self.snap(), before)
 
-    def test_help_after_other_arguments_and_subcommands_is_still_help(self):
+    def test_help_as_the_first_argument_of_a_subcommand_is_help(self):
         before = self.snap()
-        for args in (("gate", self.root, "--tier", "task", "--help"), ("verify", "--plan", "-h"),
-                     ("review", "record", "--help"), ("quick", "done", "-h")):
+        for args in (("review", "--help"), ("quick", "-h"), ("gate", "--help"), ("verify", "-h")):
             with self.subTest(args=args):
                 res = self.rein(*args)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertEqual(self.snap(), before)
-        self.assertEqual(os.listdir(os.path.join(self.tmp, "logs")) if os.path.isdir(os.path.join(self.tmp, "logs")) else [], [])
 
     def test_a_command_prints_its_own_block_and_points_at_the_reference(self):
         out = self.rein("gate", "--help").stdout
@@ -584,6 +615,18 @@ class TestHelpNeverActs(Repo):
         self.assertIn("--tier task --base", out)
         self.assertNotIn("rein ship <change>", out)
         self.assertIn("docs/reference.md", out)
+
+    def test_help_is_recognised_only_as_the_first_argument_after_the_command(self):
+        before = self.snap()
+        for args in (("gate", "-h"), ("verify", "--help"), ("review", "--help")):
+            self.assertEqual(self.rein(*args).stdout.startswith("usage:"), True, args)
+        # free text that happens to contain the word is not a request for help: the command runs
+        # (the help block points at the reference; a command's own usage error does not)
+        res = self.rein("quick", "fix", "the", "-h", "flag", "--here")
+        self.assertNotIn("docs/reference.md", res.stdout)
+        res = self.rein("gate", self.root, "--only=test", "-h")
+        self.assertNotIn("docs/reference.md", res.stdout)
+        self.assertNotEqual(self.snap(), before)  # the gate ran and logged
 
     def test_the_global_help_and_a_real_run_are_unchanged(self):
         self.assertIn("Subcommands:", self.rein("--help").stdout)
@@ -797,6 +840,76 @@ class TestStatusRejectsUnknownOptions(Project):
                      ("--base", "main")):
             with self.subTest(args=args):
                 self.assertIn(self.run_status(*args).returncode, (0, 1), args)
+
+
+class TestGateAndStatusSeeZeroTests(Repo):
+    """R1: the gate's test slot and `rein status` must not count a run that ran no test as a pass."""
+
+    def project(self, sample):
+        self.write("out.txt", sample)
+        self.config(commands={"test": "cat out.txt"})
+        self.commit("base")
+
+    def gate(self, *extra):
+        res = self.rein("gate", self.root, "--only=test", "--no-cache", "--json", *extra)
+        return res.returncode, json.loads(res.stdout)
+
+    def test_a_cargo_run_with_no_test_is_not_a_pass(self):
+        self.project(CARGO_ZERO)
+        code, payload = self.gate()
+        slot = payload["report"]["results"]["test"]
+        self.assertEqual((code, slot["outcome"], slot["zeroTests"]), (1, "proves_nothing", "cargo"), payload)
+        self.assertIn("the test command ran no tests", payload["decision"]["reason"])
+        text = self.rein("gate", self.root, "--only=test", "--no-cache").stdout
+        self.assertIn("the test command ran no tests", text)
+
+    def test_a_go_run_with_no_test_is_not_a_pass(self):
+        self.project(GO_ZERO)
+        code, payload = self.gate()
+        self.assertEqual((code, payload["report"]["results"]["test"]["zeroTests"]), (1, "go"))
+
+    def test_a_cargo_run_that_ran_a_test_still_passes(self):
+        self.project(CARGO_REAL)
+        code, payload = self.gate()
+        self.assertEqual(code, 0, payload)
+        self.assertNotIn("zeroTests", payload["report"]["results"]["test"])
+
+    def test_the_gate_exit_for_jest_and_pytest_style_zero_tests_is_unchanged_but_the_fact_is_recorded(self):
+        for sample in ("No tests found, exiting with code 0\n", "collected 0 items\n"):
+            with self.subTest(sample=sample):
+                self.project(sample)
+                code, payload = self.gate()
+                self.assertEqual(code, 0, payload)  # --passWithNoTests must not turn red
+                self.assertEqual(payload["report"]["results"]["test"]["zeroTests"], "other")
+
+    def test_an_unknown_runner_that_exits_zero_is_a_pass_with_no_fact(self):
+        self.project("all fine\n")
+        code, payload = self.gate()
+        self.assertEqual(code, 0)
+        self.assertNotIn("zeroTests", payload["report"]["results"]["test"])
+
+    def test_status_does_not_stand_on_a_green_gate_that_ran_no_tests(self):
+        self.project("No tests found, exiting with code 0\n")
+        self.assertEqual(self.gate()[0], 0)
+        res = self.rein("status", self.root, "--json")
+        result = json.loads(res.stdout)
+        self.assertEqual((result["verification"]["state"], res.returncode), ("no_tests", 1), result)
+        self.assertIn("no tests ran", self.rein("status", self.root).stdout)
+
+    def test_status_still_stands_on_a_gate_that_ran_tests(self):
+        self.project("all fine\n")
+        self.gate()
+        result = json.loads(self.rein("status", self.root, "--json").stdout)
+        self.assertEqual(result["verification"]["state"], "passed")
+
+
+class TestStatusLevelFromZeroTestsFact(Project):
+    def test_a_full_tier_entry_whose_test_slot_ran_no_tests_is_no_tests_ran_for_every_runner(self):
+        for runner in ("cargo", "go", "other"):
+            with self.subTest(runner=runner):
+                self.log(tier="full", slots=[slot(zeroTests=runner)], at=time.time())
+                self.assertEqual(self.collect()["verification"]["state"], "no_tests")
+                shutil.rmtree(self.logs, ignore_errors=True)
 
 
 if __name__ == "__main__":

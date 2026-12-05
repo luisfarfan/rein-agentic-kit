@@ -160,6 +160,22 @@ _GO_NOTHING = ("[no test files]", "[no tests to run]")
 _GO_FILTER_WARNING = "testing: warning: no tests to run"
 
 
+def _zero_runner(output) -> str:
+    """"cargo" or "go" when `output` is that runner's own zero-test summary, else ""."""
+    if not isinstance(output, str) or not output:
+        return ""
+    results = _CARGO_RESULT.findall(output)
+    if results:
+        return "cargo" if all(int(passed) + int(failed) == 0 for passed, failed in results) else ""
+    running = _CARGO_RUNNING.findall(output)
+    if running:
+        return "cargo" if all(int(n) == 0 for n in running) else ""
+    packages = _GO_PACKAGE.findall(output)
+    if packages:
+        return "go" if all(any(marker in line for marker in _GO_NOTHING) for line in packages) else ""
+    return "go" if _GO_FILTER_WARNING in output and "--- " not in output else ""
+
+
 def selected_no_tests(output) -> bool:
     """Whether a run that exited 0 selected no test at all, by what cargo (libtest) or go prints.
 
@@ -167,19 +183,19 @@ def selected_no_tests(output) -> bool:
     test (`0 passed; 0 failed`, a filter that matched nothing or only `#[ignore]`d tests); without a
     result line, every `running N tests`. go: every package line is `[no test files]` or
     `[no tests to run]` (a `-run` filter that matched nothing). Anything else, an unknown runner
-    included, is not judged here."""
-    if not isinstance(output, str) or not output:
-        return False
-    results = _CARGO_RESULT.findall(output)
-    if results:
-        return all(int(passed) + int(failed) == 0 for passed, failed in results)
-    running = _CARGO_RUNNING.findall(output)
-    if running:
-        return all(int(n) == 0 for n in running)
-    packages = _GO_PACKAGE.findall(output)
-    if packages:
-        return all(any(marker in line for marker in _GO_NOTHING) for line in packages)
-    return _GO_FILTER_WARNING in output and "--- " not in output
+    included, is not judged here. Chained commands (`pytest && cargo test`) are judged by the cargo
+    summary lines alone."""
+    return bool(_zero_runner(output))
+
+
+def zero_test_runner(output, head=()) -> str:
+    """Which signal says a run that exited 0 ran no test: "cargo" or "go" (line-anchored summaries over the
+    whole output), "other" (the phrases of jest, vitest and pytest in the first lines, as ever), or ""."""
+    runner = _zero_runner(output)
+    if runner:
+        return runner
+    return "other" if _looks_like_synthetic_target_noise("\n".join(head or ())) else ""
+
 
 # `serve` is a long-running dev server, not a run-to-completion command --
 # running it here would just burn the whole timeout every time. `rein

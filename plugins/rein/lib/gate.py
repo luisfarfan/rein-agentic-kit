@@ -630,7 +630,9 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
             # either way, so it neither passes nor blocks.
             ignored.append(f"{slot} [skipped]")
         else:
-            failed.append(f"{slot} [{outcome or 'unknown'}] exit={res.get('exitCode')}")
+            failed.append(f"{slot} [{outcome or 'unknown'}] exit={res.get('exitCode')}"
+                          + (" -- the test command ran no tests" if outcome == "proves_nothing"
+                             and res.get("zeroTests") else ""))
 
     if setup:
         return _verdict(GATE_SETUP, EXIT_SETUP,
