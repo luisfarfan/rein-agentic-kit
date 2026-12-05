@@ -24,19 +24,32 @@ def _commands_in(value) -> list:
     return [normalize(v) for v in value if isinstance(v, str) and v.strip()]
 
 
+def _concrete(commands: list) -> list:
+    """`commands` without a placeholder template (it selects a subset: never candidate-level), deduplicated."""
+    out = []
+    for command in commands:
+        if command and not any(p in command for p in PLACEHOLDERS) and command not in out:
+            out.append(command)
+    return out
+
+
+def heavy_commands(resolved: dict) -> list:
+    """The normalized commands the project declares heavy in `gate.heavy` (a string or a list of exact
+    commands). Only an exact match counts: there is no heuristic about what looks heavy."""
+    gate = (resolved or {}).get("gate")
+    return _concrete(_commands_in(gate.get("heavy") if isinstance(gate, dict) else None))
+
+
 def candidate_commands(resolved: dict) -> list:
     """The normalized commands that are the repo's own full verification: `gate.fullVerify`,
-    `commands.test` and `commands.build`. A template with a placeholder selects a subset: never one."""
+    `commands.test`, `commands.build` and the project's `gate.heavy`. A template with a placeholder
+    selects a subset: never one."""
     resolved = resolved or {}
     commands = resolved.get("commands") if isinstance(resolved.get("commands"), dict) else {}
     gate = resolved.get("gate") if isinstance(resolved.get("gate"), dict) else {}
     found = _commands_in(gate.get("fullVerify")) + _commands_in(commands.get("test")) \
         + _commands_in(commands.get("build"))
-    out = []
-    for command in found:
-        if command and not any(p in command for p in PLACEHOLDERS) and command not in out:
-            out.append(command)
-    return out
+    return _concrete(found + heavy_commands(resolved))
 
 
 def _parts(command: str) -> list:

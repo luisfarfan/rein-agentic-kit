@@ -52,6 +52,7 @@ non-zero exit -- so it stays a signal, not a new source of misdiagnosis.
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import json
 import math
@@ -65,6 +66,7 @@ import time
 from pathlib import Path
 
 import gate_execution as _execution
+import plan as _plan
 
 DEFAULT_TIMEOUT = 120.0
 
@@ -605,7 +607,34 @@ _TEST_MODULE_RE = re.compile(r"\btest_[a-z0-9_]+")
 _MODULE_DIRS = ("tests", "tests/unit", "tests/integration", "test", "")
 
 
-def unbacked_verifications(root: str, tasks: list) -> list:
+def _creation_planned(task: dict, path: str, by_id: dict) -> bool:
+    """Whether `path` falls under the `Paths:` globs of `task` or of a task it depends on (transitively):
+    the plan declares that this work writes it."""
+    seen, stack = set(), [task]
+    while stack:
+        t = stack.pop()
+        if t.get("id") in seen:
+            continue
+        seen.add(t.get("id"))
+        if any(_plan.glob_covers(g, path) for g in _plan.split_paths(t.get("paths"))):
+            return True
+        stack += [by_id[d] for d in t.get("dependsOn") or [] if d in by_id]
+    return False
+
+
+def _target_exists(root: str, path: str) -> bool:
+    full = os.path.join(root, path)
+    if re.search(r"[*?\[{]", path):
+        return bool(glob.glob(full, recursive=True))
+    if os.path.exists(full):
+        return True
+    stem, ext = os.path.splitext(os.path.basename(path))
+    # A bare `test_x.py`: the same places a bare module name has always been looked for.
+    return ext == ".py" and stem.startswith("test_") and any(
+        os.path.exists(os.path.join(root, d, f"{stem}.py")) for d in _MODULE_DIRS)
+
+
+def unbacked_verifications(root: str, tasks: list, plan_tasks: list = None) -> list:
     """Verifications naming a test module that neither EXISTS nor is PROMISED.
 
     Running a plan's verifications cannot gate a run: before the work exists,
@@ -623,28 +652,62 @@ def unbacked_verifications(root: str, tasks: list) -> list:
     verification named `tests/unit/test_tech_video_rubric.py`, a module that
     did not exist and that no criterion promised to create. That one cost
     three hours.
+
+    A Verification written as test targets (`kind: "target"`, no backticks) is checked by its path
+    instead: it also passes when the plan plans its creation, i.e. the path falls under the `Paths:` of
+    the task or of a task it depends on. `plan_tasks` is the whole plan (default: `tasks`), where those
+    dependencies are looked up.
     """
     root = os.path.abspath(root)
+    by_id = {t.get("id"): t for t in (plan_tasks if plan_tasks is not None else tasks) or []}
     out = []
     for task in tasks or []:
-        match = _TEST_MODULE_RE.search(task.get("verification") or "")
-        if not match:
-            continue
-        module = match.group(0)
-        exists = any(
-            os.path.exists(os.path.join(root, d, f"{module}.py")) for d in _MODULE_DIRS
-        )
-        promised = module in " ".join(task.get("acceptance") or [])
-        if not exists and not promised:
-            out.append({
-                "taskId": task.get("id") or "?",
-                "module": module,
-                "verification": (task.get("verification") or "").strip(),
-                "reason": (
-                    f"{module} does not exist and no criterion of this task says it will be "
-                    f"created -- this verification can never confirm anything"
-                ),
-            })
+        entries = task.get("verifications")
+        task_tier = [e for e in entries or [] if e.get("tier") != "full"]
+        # A last Verification that is a list of targets is judged by path below, not by module name.
+        by_path = bool(task_tier) and task_tier[-1].get("kind") == "target"
+        match = None if by_path else _TEST_MODULE_RE.search(task.get("verification") or "")
+        if match:
+            module = match.group(0)
+            exists = any(
+                os.path.exists(os.path.join(root, d, f"{module}.py")) for d in _MODULE_DIRS
+            )
+            promised = module in " ".join(task.get("acceptance") or [])
+            if not exists and not promised:
+                out.append({
+                    "taskId": task.get("id") or "?",
+                    "module": module,
+                    "verification": (task.get("verification") or "").strip(),
+                    "reason": (
+                        f"{module} does not exist and no criterion of this task says it will be "
+                        f"created -- this verification can never confirm anything"
+                    ),
+                })
+        criteria = " ".join(task.get("acceptance") or [])
+        seen = set()
+        for entry in entries or []:
+            if entry.get("kind") != "target":
+                continue
+            for token in entry.get("targets") or []:
+                path = _plan.target_path(token)
+                if not path or path in seen:
+                    continue
+                seen.add(path)
+                name = os.path.basename(path)
+                stem = os.path.splitext(name)[0]
+                promised = name in criteria or (_TEST_MODULE_RE.fullmatch(stem) and stem in criteria)
+                if _target_exists(root, path) or _creation_planned(task, path, by_id) or promised:
+                    continue
+                out.append({
+                    "taskId": task.get("id") or "?",
+                    "module": path,
+                    "verification": (entry.get("raw") or "").strip(),
+                    "reason": (
+                        f"{path}, which does not exist, is not under the Paths of this task or of a task "
+                        f"it depends on, and no criterion of this task says it will be created -- this "
+                        f"verification can never confirm anything"
+                    ),
+                })
     return out
 
 
