@@ -1,7 +1,6 @@
 """Advisory workflow policy. No LLM, dispatch, persistence, or implicit account query."""
 from __future__ import annotations
 import impact
-import quota
 
 AUDIT_RISKS = {'security', 'money', 'persistence', 'concurrency', 'contracts'}
 DELEGATION_REASONS = {'independent_work', 'multi_repo', 'capability', 'recovery'}
@@ -46,6 +45,7 @@ def recommend(report, current_agent, current_model='', limits=None, override=Non
     plan = override.get('plan', plan) or execution == 'ship'
     # An override changes routing, never silently waives an independent risk review.
     audit = override.get('audit', audit) or audit
+    import quota  # lazy: only a decision that weighs capacity needs the Orca-side quota module
     providers = []
     for provider in ('claude', 'codex'):
         providers.append({'provider': provider, 'quota': quota.availability(limits, provider)})
