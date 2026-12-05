@@ -586,5 +586,45 @@ class TestHelpNeverActs(Repo):
         self.assertEqual(self.rein("detect", self.root).returncode, 0)
 
 
+class TestSmallMessages(Repo):
+    """F09, F17, F19: the message says what is wrong and what to do."""
+
+    def test_a_gate_with_no_test_command_says_the_stack_is_unknown_and_what_to_set(self):
+        self.write("README.md", "x\n")
+        self.commit("base")
+        res = self.rein("gate", self.root)
+        self.assertEqual(res.returncode, 126, res.stdout)
+        self.assertIn("no test command", res.stdout)
+        self.assertIn("commands.test", res.stdout)
+        self.assertIn("flow.config.json", res.stdout)
+
+    def test_verify_plan_does_not_claim_every_verification_can_prove_something_when_one_was_skipped(self):
+        self.config(commands={"test": "true"})
+        self.write("tasks.md", "# Change: c\n## Why\nx\n---\n- [ ] T001 a\n  - Verification: prose only\n"
+                   "  - Acceptance:\n    - ok\n- [ ] T002 b\n  - Verification: `true`\n  - Acceptance:\n    - ok\n")
+        self.commit("base")
+        res = self.rein("verify", "--plan", self.root)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("every verification can prove something", res.stdout)
+        self.assertIn("T001", res.stdout.split("NOT RUN")[-1] if "NOT RUN" in res.stdout else "")
+
+    def test_verify_plan_keeps_the_claim_when_every_verification_ran(self):
+        self.config(commands={"test": "true"})
+        self.write("tasks.md", "# Change: c\n## Why\nx\n---\n- [ ] T002 b\n  - Verification: `true`\n"
+                   "  - Acceptance:\n    - ok\n")
+        self.commit("base")
+        res = self.rein("verify", "--plan", self.root)
+        self.assertIn("every verification can prove something", res.stdout)
+
+    def test_an_unresolvable_base_names_the_ref(self):
+        self.config(commands={"test": "true"})
+        self.write("a.py", "x\n")
+        self.commit("base")
+        with self.assertRaises(gate.Undeterminable) as caught:
+            gate.resolve_commit(self.root, "no-such-ref")
+        self.assertIn("'no-such-ref'", str(caught.exception))
+        self.assertNotIn("rev-parse", str(caught.exception))  # git's own (localized) words are not the message
+
+
 if __name__ == "__main__":
     unittest.main()

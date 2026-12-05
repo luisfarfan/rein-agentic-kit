@@ -376,7 +376,12 @@ def cmd_verify(argv: list[str]) -> int:
                 print(f"\n  UNUSABLE: {', '.join(report['unusable'])} — these cannot confirm their "
                       f"own criteria, so an implementer would 'pass' without proving anything")
             elif not report["waiting"]:
-                print("\n  every verification can prove something (failing is fine; proving nothing is not)")
+                skipped = [t for t, r in report["results"].items() if r["outcome"] == _verify.OUTCOME_SKIPPED]
+                if skipped:
+                    print(f"\n  NOT RUN: {', '.join(skipped)} -- no command ran for them, so nothing here shows "
+                          f"they can prove anything")
+                else:
+                    print("\n  every verification can prove something (failing is fine; proving nothing is not)")
             if report["waiting"]:
                 print(f"\n  WAITING FOR CAPACITY: {', '.join(report['waiting'])} — rerun when the scheduler has capacity")
         # A normal failing assertion is expected before implementation. Capacity
@@ -539,6 +544,10 @@ def cmd_gate(argv: list[str]) -> int:
     decision = _gate.decide_gate(report, review=review, require_review=require_review,
                                  verify_policy=policy, serve=serve, render=render,
                                  allow_empty=tier == "task" and "--keep-policy" not in argv)
+    if (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
+            and not ((resolved.get("commands") or {}).get("test") or "").strip()):
+        decision["reason"] = ("no test command resolves for this project (stack %s) -- set commands.test in "
+                              "flow.config.json; nothing was verified" % (resolved.get("stack") or "unknown"))
     unprepared = next((r.get("error") for r in report["results"].values()
                        if str(r.get("error") or "").startswith("gate.prepare failed")), "")
     if unprepared and decision["decision"] == _gate.GATE_SETUP:

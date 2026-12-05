@@ -217,7 +217,13 @@ def resolve_commit(root: str, ref: str) -> str:
     """The commit `ref` names, or Undeterminable."""
     if not ref or ref.startswith("-"):
         raise Undeterminable("no usable base ref %r" % ref)
-    sha = _git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+    try:
+        sha = _git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+    except Undeterminable as exc:
+        if "could not run" in str(exc):
+            raise
+        raise Undeterminable("base ref %r does not name a commit in this repository (check the ref; "
+                             "`git fetch` if it is remote)" % ref)
     if not sha:
         raise Undeterminable("%r does not name a commit" % ref)
     return sha
