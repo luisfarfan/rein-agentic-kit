@@ -15,6 +15,7 @@ import time
 from dataclasses import asdict, dataclass, field, fields
 from typing import Optional
 
+import gate_log as _gate_log
 from version import VERSION
 
 
@@ -271,10 +272,7 @@ def state_path(repo_root: str, change: str) -> str:
     A second change shipped from the same plan repo must never pick up (or
     overwrite) the first one's Run.
     """
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", change or "")
-    if name in ("", ".", ".."):
-        name = "_" + name
-    return os.path.join(repo_root, ".rein", "ship", name + ".json")
+    return _gate_log.ship_state_path(repo_root, change)
 
 
 # -- the owner's answers: `rein answer` from a terminal Orca fences queues them here ------------

@@ -192,23 +192,47 @@ import gate_env as _gate_env  # noqa: E402
 import gate_execution as _execution  # noqa: E402
 import gate_log as _gate_log  # noqa: E402
 import gate_run as _gate_run  # noqa: E402
-import guard as _guard  # noqa: E402
-import launch_profile as _profile  # noqa: E402
 import migrate_config as _migrate_config  # noqa: E402
 import plan as _plan  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
-import quick_driver as _quick  # noqa: E402
-import quick_inbox as _inbox  # noqa: E402
-import quota as _quota  # noqa: E402
-import roles as _roles  # noqa: E402
-import serve as _serve  # noqa: E402
-import ship as _ship  # noqa: E402
-import ship_answer as _answer  # noqa: E402
-import ship_done as _done  # noqa: E402
-import ship_watch as _watch  # noqa: E402
 import tmproot as _tmproot  # noqa: E402
-import token_report as _tr  # noqa: E402
 import verify as _verify  # noqa: E402
+
+
+class _Lazy:
+    """A driver module, imported on first use. The core commands (detect, gate, verify, plan-check,
+    tasks, review, context, env, gate-log, doctor) never touch one, so they never load the Orca side.
+    Reads and writes pass through, so call sites and tests that patch `cli._ship.x` are unchanged."""
+
+    def __init__(self, name: str):
+        object.__setattr__(self, "_name", name)
+
+    def _module(self):
+        import importlib
+        return importlib.import_module(object.__getattribute__(self, "_name"))
+
+    def __getattr__(self, attr):
+        return getattr(self._module(), attr)
+
+    def __setattr__(self, attr, value):
+        setattr(self._module(), attr, value)
+
+    def __delattr__(self, attr):
+        delattr(self._module(), attr)
+
+
+_guard = _Lazy("guard")
+_profile = _Lazy("launch_profile")
+_quick = _Lazy("quick_driver")
+_inbox = _Lazy("quick_inbox")
+_quota = _Lazy("quota")
+_roles = _Lazy("roles")
+_serve = _Lazy("serve")
+_ship = _Lazy("ship")
+_answer = _Lazy("ship_answer")
+_done = _Lazy("ship_done")
+_watch = _Lazy("ship_watch")
+_tr = _Lazy("token_report")
 
 USAGE = __doc__
 
@@ -408,7 +432,7 @@ def cmd_gate(argv: list[str]) -> int:
     # No --timeout: the project's own per-command budget (ship.gateTimeoutSeconds, 900 s by
     # default), never verify's 120 s -- that made every auditor's run of a 6-10 minute suite
     # "time out" into a SETUP finding.
-    default_timeout = _ship.sd.ShipConfig.from_flow_config(resolved).gate_timeout_seconds
+    default_timeout = _gate_run.gate_timeout_seconds(resolved)
     timeout_raw = _opt(argv, "timeout", "%g" % default_timeout)
     try:
         timeout = float(timeout_raw)
@@ -530,7 +554,7 @@ def cmd_gate_log(argv: list[str]) -> int:
         print(usage)
         return 2
     where = (_gate_log.root_log_path(path) if path else
-             _gate_log.ship_log_path(_ship.ss.state_path(os.path.abspath(_opt(argv, "root", ".")), change)))
+             _gate_log.ship_log_path(_gate_log.ship_state_path(os.path.abspath(_opt(argv, "root", ".")), change)))
     entries = _gate_log.read(where)
     if "--json" in argv:
         print(json.dumps({"path": where, "gates": entries}, indent=2))
@@ -616,8 +640,13 @@ def cmd_tasks(argv: list[str]) -> int:
 def _plan_root_of(path: str) -> str:
     """The checkout holding a plan file (its git toplevel), else the file's directory."""
     folder = os.path.dirname(os.path.abspath(path)) or "."
-    code, top = _quick.run_git(folder, "rev-parse", "--show-toplevel")
-    return top.strip() if code == 0 and top.strip() else folder
+    try:
+        proc = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"],
+                              capture_output=True, text=True)
+    except OSError:
+        return folder
+    top = proc.stdout.strip()
+    return top if proc.returncode == 0 and top else folder
 
 
 def _orca_repo_paths() -> dict:
@@ -970,6 +999,26 @@ def _annotated_verify_state(verify_state, resolved):
     return out
 
 
+def _ledger_facts() -> tuple:
+    """`(ledger path, its rows, newest workflow run dir or None)` for `rein doctor`, read without
+    loading token_report (a driver module). The same files and rules as
+    token_report.LEDGER_PATH / read_ledger / latest_workflow_dir; tests/test_core_boundary.py
+    pins that they agree."""
+    import glob
+    path = os.path.join(os.path.expanduser("~/.claude/rein"), "runs.jsonl")
+    rows = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    dirs = glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", "*", "subagents",
+                                  "workflows", "wf_*"))
+    return path, rows, (max(dirs, key=os.path.getmtime) if dirs else None)
+
+
 def cmd_doctor(argv: list[str]) -> int:
     root = argv[0] if argv and not argv[0].startswith("-") else "."
     resolved = _detect.resolve(root)
@@ -995,8 +1044,7 @@ def cmd_doctor(argv: list[str]) -> int:
     # verify` ran and persisted a report; nothing here re-derives it.
     verify_state = _verify.read_state(resolved["root"])
     verify_results = (verify_state or {}).get("results", {})
-    runs = _tr.read_ledger()
-    latest = _tr.latest_workflow_dir()
+    ledger_path, runs, latest = _ledger_facts()
 
     if "--json" in argv:
         report = {
@@ -1012,7 +1060,7 @@ def cmd_doctor(argv: list[str]) -> int:
             # TestChangedCommandIsStale exists to prevent for the text output.
             "verifyState": _annotated_verify_state(verify_state, resolved),
             "ledger": {
-                "path": _tr.LEDGER_PATH,
+                "path": ledger_path,
                 "runCount": len(runs),
                 "latestWorkflowRun": latest,
             },
@@ -1092,7 +1140,7 @@ def cmd_doctor(argv: list[str]) -> int:
             state = "absent (optional -- flow degrades, never breaks)"
         print(f"    {optional:<10} {state}")
     print()
-    print(f"  ledger : {_tr.LEDGER_PATH} ({len(runs)} run(s) recorded)")
+    print(f"  ledger : {ledger_path} ({len(runs)} run(s) recorded)")
     print(f"  latest workflow run : {latest or '(none found)'}")
     return 0
 

@@ -130,6 +130,20 @@ def plan(root: str, resolved: dict, tier: str = "", only=None, unit_only: bool =
     return {"steps": steps, "affected": info, "skipped": skipped}
 
 
+DEFAULT_GATE_TIMEOUT_SECONDS = 900.0
+
+
+def gate_timeout_seconds(cfg: dict) -> float:
+    """The per-command gate budget of a resolved config: `ship.gateTimeoutSeconds`, else 900 s.
+    A value that is not a positive finite number keeps the default rather than failing a gate."""
+    block = cfg.get("ship") if isinstance(cfg, dict) else None
+    value = block.get("gateTimeoutSeconds") if isinstance(block, dict) else None
+    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value == value and 0 < value < float("inf")):
+        return value
+    return DEFAULT_GATE_TIMEOUT_SECONDS
+
+
 def step_budget(repo: str, slot: str, configured: str, commands: dict, fallback: float) -> float:
     """`slot_budget` of one step. A `test` step that runs a subset (the affected tests) gets at
     least the full suite's budget: its own history may come from a much smaller subset."""

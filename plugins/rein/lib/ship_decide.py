@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 
 import failure_triage as triage
+import gate_run as _gate_run
 import quota
 import verification_scope as _vscope
 from ship_state import ShipState, TaskState
@@ -64,7 +65,7 @@ class ShipConfig:
     max_retries: int = 2
     max_audit_rounds: int = 2
     task_timeout_minutes: float = 45
-    gate_timeout_seconds: float = 900.0
+    gate_timeout_seconds: float = _gate_run.DEFAULT_GATE_TIMEOUT_SECONDS
     large_change_files: int = 25
     stall_minutes: float = 10  # no sign of work this long after a launch asks the owner; 0 = never
     # How long a gate the execution engine did not admit is re-run automatically before the owner is
@@ -116,7 +117,6 @@ class ShipConfig:
             "maxRetries": "max_retries",
             "maxAuditRounds": "max_audit_rounds",
             "taskTimeoutMinutes": "task_timeout_minutes",
-            "gateTimeoutSeconds": "gate_timeout_seconds",
             "largeChangeFiles": "large_change_files",
             "stallMinutes": "stall_minutes",
             "admissionWaitMinutes": "admission_wait_minutes",
@@ -128,7 +128,7 @@ class ShipConfig:
             "auditExclude": "audit_exclude",
             "lanesPerRepo": "lanes_per_repo",
         }
-        kwargs = {}
+        kwargs = {"gate_timeout_seconds": _gate_run.gate_timeout_seconds(cfg)}  # one rule, shared with `rein gate`
         kwargs["models"], kwargs["models_errors"] = quota.parse_models(block.get("models"))
         strict = block.get("requireReportedModel", False)
         if isinstance(strict, bool):
@@ -141,8 +141,6 @@ class ShipConfig:
                 continue
             if attr == "brake_percent" and not (_positive_number(value) and value <= 100):
                 continue
-            if attr == "gate_timeout_seconds" and not _positive_number(value):
-                continue  # a bad value keeps the default rather than crashing a run
             if attr in ("stall_minutes", "admission_wait_minutes") and not (
                     (value == 0 and not isinstance(value, bool)) or _positive_number(value)):
                 continue
