@@ -86,7 +86,8 @@ class Owed(Project):
         self.assertEqual(self.full()["state"], "owed")
 
     def test_a_declared_certifier_makes_it_deferred_not_covered(self):
-        write(self.root, "flow.config.json", json.dumps({"gate": {"integrationReady": ["scripts/ready"]}}))
+        write(self.root, "flow.config.json", json.dumps({"commands": {"test": "true"},
+                                                          "gate": {"integrationReady": ["scripts/ready"]}}))
         commit(self.root, "config")
         self.review()
         self.log()

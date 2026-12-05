@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,6 +21,9 @@ REIN = os.path.join(os.path.dirname(HERE), "plugins", "rein", "bin", "rein")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
 import affected  # noqa: E402
+import gate  # noqa: E402
+import gate_log  # noqa: E402
+import status  # noqa: E402
 import plan_check  # noqa: E402
 import verify  # noqa: E402
 
@@ -358,6 +362,165 @@ class TestBarePathNeedsPathSemantics(Repo):
         self.assertEqual(res.returncode, 0, res.stdout)
         severities = [(f["severity"], f["classId"]) for f in json.loads(res.stdout)["findings"]]
         self.assertIn(("IMPORTANT", "test target"), severities)
+
+
+sys.path.insert(0, HERE)
+from test_review_coverage import commit as _commit, write as _write  # noqa: E402
+from test_status import Project, slot  # noqa: E402
+
+
+class TestStatusNeedsTheRightLevel(Project):
+    """F04: a pass stands only if tests ran at the level the project requires."""
+
+    def verification(self):
+        return self.collect()["verification"]
+
+    def test_a_task_tier_pass_alone_is_partial_and_does_not_stand(self):
+        self.log(tier="task")
+        self.review()
+        result = self.collect()
+        self.assertEqual((result["verification"]["state"], result["verification"]["tier"]), ("partial", "task"))
+        self.assertEqual((result["exit"], result["stands"]), (1, False))
+        text = status.render(result)
+        self.assertIn("task-tier only", text)
+        self.assertIn("tier=task", text)
+
+    def test_a_pass_whose_test_slot_was_skipped_is_no_tests_ran(self):
+        self.log(tier="full", slots=[slot("skipped"), dict(slot(), slot="lint")])
+        self.review()
+        result = self.collect()
+        self.assertEqual(result["verification"]["state"], "no_tests")
+        self.assertEqual(result["exit"], 1)
+        self.assertIn("no tests ran", status.render(result))
+
+    def test_a_pass_with_no_test_slot_at_all_is_no_tests_ran(self):
+        self.log(tier="full", slots=[dict(slot(), slot="lint")])
+        self.assertEqual(self.verification()["state"], "no_tests")
+
+    def test_a_later_task_gate_does_not_hide_the_full_pass_on_the_same_tree(self):
+        now = time.time()
+        self.log(tier="full", at=now - 5)
+        self.log(tier="task", slots=[slot("skipped")], at=now)
+        self.review()
+        result = self.collect()
+        self.assertEqual((result["verification"]["state"], result["verification"]["tier"]), ("passed", "full"))
+        self.assertEqual(result["exit"], 0)
+
+    def test_a_task_pass_after_a_full_red_does_not_clear_it(self):
+        now = time.time()
+        self.log(tier="full", exit=1, slots=[slot("failed")], at=now - 5)
+        self.log(tier="task", at=now)
+        self.assertEqual(self.verification()["state"], "partial")
+
+    def test_a_task_red_after_a_full_pass_still_fails(self):
+        now = time.time()
+        self.log(tier="full", at=now - 5)
+        self.log(tier="task", exit=1, slots=[slot("failed")], at=now)
+        self.assertEqual(self.verification()["state"], "failed")
+
+    def test_every_non_task_tier_with_tests_run_stands(self):
+        for tier in ("full", "release", "integration", "default", "task+full-suite"):
+            with self.subTest(tier=tier):
+                self.log(tier=tier, at=time.time())
+                self.assertEqual(self.verification()["state"], "passed")
+                shutil.rmtree(self.logs, ignore_errors=True)
+
+    def test_a_deferred_task_pass_stays_deferred(self):
+        self.log(tier="task", slots=[slot("skipped")], certificationOwns=["pnpm test"])
+        self.assertEqual(self.verification()["state"], "deferred")
+
+
+class TestStatusWithoutATestCommand(Project):
+    """F06: nothing resolves as the test command: status cannot determine, exit 126 (what detect promises)."""
+
+    def test_126_and_the_reason_names_the_key(self):
+        os.remove(os.path.join(self.root, "flow.config.json"))
+        _commit(self.root, "no config")
+        self.log()
+        proc = self.rein("status", self.root, "--change", "demo")
+        self.assertEqual(proc.returncode, 126, proc.stdout)
+        self.assertIn("commands.test", proc.stdout)
+        self.assertIn("cannot determine", proc.stdout)
+
+    def rein(self, *args):
+        return subprocess.run([sys.executable, REIN, *args], capture_output=True, text=True,
+                              env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
+
+
+class TestReviewRequired(Project):
+    """F05: `review.required` (risk | always | never), read by `rein status` only."""
+
+    def with_config(self, **review):
+        cfg = {"commands": {"test": "true"}}
+        if review:
+            cfg["review"] = review
+        _write(self.root, "flow.config.json", json.dumps(cfg))
+        _commit(self.root, "config")
+
+    def plan(self, risk=""):
+        _write(self.root, "tasks.md", "# Change\n- [ ] T001 first\n" + ("  - Risk: %s\n" % risk if risk else "")
+               + "  - Verification: `true`\n")
+        _commit(self.root, "plan")
+
+    def test_no_plan_and_no_review_does_not_fail_status(self):
+        self.log()
+        result = self.collect()
+        self.assertEqual((result["review"]["state"], result["review"]["required"]), ("missing", False))
+        self.assertEqual((result["exit"], result["stands"]), (0, True))
+        self.assertIn("not required (no declared risk)", status.render(result))
+
+    def test_a_plan_without_risk_is_the_same(self):
+        self.plan()
+        self.log()
+        self.assertEqual(self.collect()["exit"], 0)
+
+    def test_a_declared_risk_requires_the_review(self):
+        self.plan(risk="contract")
+        self.log()
+        result = self.collect()
+        self.assertEqual((result["review"]["required"], result["exit"]), (True, 1))
+        self.assertNotIn("not required", status.render(result))
+
+    def test_always_requires_it_and_never_does_not(self):
+        self.with_config(required="always")
+        self.log()
+        self.assertEqual(self.collect()["exit"], 1)
+        self.with_config(required="never")
+        self.plan(risk="money")
+        self.log()
+        result = self.collect()
+        self.assertEqual(result["exit"], 0, result)
+        self.assertIn("review.required: never", status.render(result))
+
+    def test_an_existing_stale_or_unapproved_review_fails_even_when_not_required(self):
+        self.log()
+        self.review()
+        _write(self.root, "b.py", "# changed after approval\n")
+        _commit(self.root, "late")
+        self.log()
+        self.assertEqual(self.collect()["review"]["state"], "stale")
+        self.assertEqual(self.collect()["exit"], 1)
+
+    def test_an_approved_review_still_stands_when_not_required(self):
+        self.log()
+        self.review()
+        self.assertEqual(self.collect()["exit"], 0)
+
+    def test_a_bad_value_is_a_configuration_error_not_an_ignored_key(self):
+        self.with_config(required="sometimes")
+        self.log()
+        result = self.collect()
+        self.assertEqual(result["exit"], 126)
+        self.assertIn("review.required", status.render(result))
+        proc = subprocess.run([sys.executable, REIN, "doctor", self.root], capture_output=True, text=True,
+                              env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
+        self.assertIn("CONFIG ERROR: review.required", proc.stdout)
+
+    def test_gate_does_not_read_the_key(self):
+        self.with_config(required="sometimes")
+        proc = subprocess.run([sys.executable, REIN, "gate", self.root, "--only=test"], capture_output=True,
+                              text=True, env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
+        self.assertEqual(proc.returncode, 0, proc.stdout)
 
 
 if __name__ == "__main__":
