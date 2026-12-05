@@ -922,6 +922,19 @@ def cmd_review(argv: list[str]) -> int:
 
 def cmd_status(argv: list[str]) -> int:
     """What evidence stands for this tree. Read-only: it runs no check and writes nothing."""
+    # An option REIN does not know is a usage error, not a default report about something else.
+    usage = "usage: rein status [root] [--change <name>] [--base <ref>] [--json]"
+    for i, arg in enumerate(argv):
+        name, eq, inline = arg.partition("=")
+        if not arg.startswith("-") or (name == "--json" and not eq):
+            continue
+        if name not in ("--root", "--change", "--base"):
+            print(f"rein status: unknown option {arg}\n{usage}")
+            return 2
+        value = inline if eq else (argv[i + 1] if i + 1 < len(argv) else "")
+        if not value or value.startswith("-"):
+            print(f"rein status: {name} needs a value\n{usage}")
+            return 2
     root = _opt(argv, "root") or _positional(argv) or "."
     result = _status.collect(root, _opt(argv, "change"), _opt(argv, "base"))
     print(json.dumps(result, indent=2) if "--json" in argv else _status.render(result))

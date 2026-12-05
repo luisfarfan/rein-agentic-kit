@@ -21,6 +21,10 @@ REIN = os.path.join(os.path.dirname(HERE), "plugins", "rein", "bin", "rein")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
 import affected  # noqa: E402
+import delivery  # noqa: E402
+import gate_declared  # noqa: E402
+import integration_ready  # noqa: E402
+import project_brief  # noqa: E402
 import gate  # noqa: E402
 import gate_log  # noqa: E402
 import status  # noqa: E402
@@ -624,6 +628,175 @@ class TestSmallMessages(Repo):
             gate.resolve_commit(self.root, "no-such-ref")
         self.assertIn("'no-such-ref'", str(caught.exception))
         self.assertNotIn("rev-parse", str(caught.exception))  # git's own (localized) words are not the message
+
+
+class RemoteRepo(Repo):
+    """A repo with an origin that publishes main, and a helper that branches a change off it."""
+
+    def publish(self, *branches, head=""):
+        origin = os.path.join(self.tmp, "origin.git")
+        subprocess.run(["git", "init", "--bare", "-q", origin], check=True, capture_output=True)
+        self.git("remote", "add", "origin", origin)
+        for branch in branches:
+            self.git("push", "-q", "origin", "HEAD:refs/heads/" + branch)
+        if head:
+            self.git("remote", "set-head", "origin", head)
+
+    def change_branch(self):
+        self.write("a.txt", "base\n")
+        self.commit("base")
+        self.publish("main")
+        self.git("checkout", "-q", "-b", "ship/c1")
+        self.write("a.txt", "change\n")
+        self.commit("change")
+        self.git("push", "-q", "origin", "ship/c1")
+
+
+class TestTheChangesOwnBranchIsNeverTheIntegrationBranch(RemoteRepo):
+    """Audit A1: with a remote and no origin/HEAD, `current` made a change "integrated" against itself."""
+
+    def test_a_remote_without_a_default_head_is_unresolved_and_names_the_key(self):
+        self.change_branch()
+        decided = integration_ready.resolve_branch(self.root)
+        self.assertEqual((decided["name"], decided["source"], decided["ref"]), ("", "unresolved", ""))
+        self.assertIn("gate.integrationBranch", decided["reason"])
+
+    def test_the_audit_repro_does_not_report_the_change_integrated_against_itself(self):
+        self.change_branch()
+        head = self.git("rev-parse", "HEAD")
+        state, detail = delivery.repo_delivery(self.root, head, "", "c1", "implemented")
+        self.assertEqual(state, "implemented", detail)
+        self.assertIn("gate.integrationBranch", detail)
+
+    def test_ship_does_not_accept_it_as_the_base(self):
+        import ship  # noqa: PLC0415
+        self.change_branch()
+        ref, why = ship.default_base_ref(self.root)
+        self.assertEqual(ref, "")
+        self.assertIn("gate.integrationBranch", why)
+
+    def test_the_remote_default_the_declared_key_and_no_remote_are_unchanged(self):
+        self.write("a.txt", "base\n")
+        self.commit("base")
+        self.assertEqual(integration_ready.resolve_branch(self.root)["source"], "current")  # no remote at all
+        self.publish("main", head="main")
+        self.assertEqual(integration_ready.resolve_branch(self.root)["source"], "remote-default")
+        self.git("remote", "remove", "origin")
+        self.publish("main")
+        self.config(gate={"integrationBranch": "main"})
+        self.assertEqual(integration_ready.resolve_branch(self.root)["source"], "config")
+
+    def test_a_linked_worktree_never_uses_its_own_branch_even_without_a_remote(self):
+        self.write("a.txt", "base\n")
+        self.commit("base")
+        wt = os.path.join(self.tmp, "wt")
+        self.git("worktree", "add", "-q", "-b", "ship/c1", wt)
+        decided = integration_ready.resolve_branch(wt)
+        self.assertEqual((decided["name"], decided["source"]), ("", "unresolved"))
+        self.assertIn("gate.integrationBranch", decided["reason"])
+
+
+class TestBriefIntegrationBranch(RemoteRepo):
+    """Audit A3: with no branch from the caller the brief says what `resolve_branch` decides, or nothing."""
+
+    def test_the_brief_is_filled_from_the_resolved_branch(self):
+        self.write("a.txt", "x\n")
+        self.commit("base")
+        self.publish("main", head="main")
+        facts = project_brief.gather(self.root)
+        self.assertEqual(facts["integration"], "main")
+        self.assertIn("remote", facts["integrationSource"])
+        self.assertIn("Integration branch: main", project_brief.render(facts))
+
+    def test_a_declared_integration_branch_beats_the_checked_out_one(self):
+        self.write("a.txt", "x\n")
+        self.commit("base")
+        self.publish("main", "develop", head="main")
+        self.config(gate={"integrationBranch": "release"})
+        self.assertEqual(project_brief.gather(self.root)["integration"], "release")
+
+    def test_an_ambiguous_or_unresolved_branch_leaves_the_line_out(self):
+        self.change_branch()  # remote without a default head: unresolved
+        facts = project_brief.gather(self.root)
+        self.assertEqual(facts["integration"], "")
+        self.assertNotIn("Integration branch", "\n".join(project_brief.render(facts)))
+        self.git("remote", "set-head", "origin", "main")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
+        self.git("fetch", "-q", "origin")
+        self.assertEqual(integration_ready.resolve_branch(self.root)["source"], "ambiguous")
+        self.assertEqual(project_brief.gather(self.root)["integration"], "")
+
+    def test_the_callers_ref_still_wins(self):
+        self.change_branch()
+        facts = project_brief.gather(self.root, "origin/main", ref="origin/main", integration_source="Orca")
+        self.assertEqual((facts["integration"], facts["integrationSource"]), ("origin/main", "Orca"))
+
+    def test_the_worktree_base_branch_of_the_config_stays_the_last_resort(self):
+        self.change_branch()
+        self.config(worktree={"baseBranch": "main"})
+        self.assertEqual(project_brief.gather(self.root)["integration"], "main")
+
+
+class TestMalformedHeavyIsAConfigError(Repo):
+    """Audit A4: `gate.heavy: 5` was silently ignored."""
+
+    def test_the_value_is_validated_like_the_other_gate_keys(self):
+        for bad in (5, {"a": 1}, [1], [""], True):
+            with self.subTest(bad=bad):
+                errors = gate_declared.errors({"gate": {"heavy": bad}})
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("gate.heavy", errors[0])
+        for good in ("make verify", ["make verify", "pnpm e2e"], []):
+            with self.subTest(good=good):
+                self.assertEqual(gate_declared.errors({"gate": {"heavy": good}}), [])
+
+    def test_heavy_alone_does_not_turn_the_declared_machinery_on(self):
+        self.assertFalse(gate_declared.read({"gate": {"heavy": ["make verify"]}})["declared"])
+
+    def test_gate_refuses_with_126_and_names_the_key(self):
+        self.config(commands={"test": "true"}, gate={"heavy": 5})
+        self.commit("base")
+        res = self.rein("gate", self.root, "--only=test")
+        self.assertEqual(res.returncode, 126, res.stdout)
+        self.assertIn("gate.heavy", res.stdout)
+        doctor = self.rein("doctor", self.root)
+        self.assertIn("CONFIG ERROR: gate.heavy", doctor.stdout)
+
+    def test_a_valid_heavy_leaves_the_gate_as_it_was(self):
+        self.config(commands={"test": "true"}, gate={"heavy": ["make verify"]})
+        self.commit("base")
+        res = self.rein("gate", self.root, "--only=test")
+        self.assertEqual(res.returncode, 0, res.stdout)
+
+
+class TestStatusRejectsUnknownOptions(Project):
+    """Audit A5: `rein status --chnage demo` answered for the default change."""
+
+    def run_status(self, *args):
+        return subprocess.run([sys.executable, REIN, "status", self.root, *args], capture_output=True, text=True,
+                              env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
+
+    def test_a_misspelt_option_is_a_usage_error_and_nothing_else(self):
+        self.log()
+        before = self.snapshot()
+        res = self.run_status("--chnage", "demo")
+        self.assertEqual(res.returncode, 2, res.stdout)
+        self.assertIn("--chnage", res.stdout + res.stderr)
+        self.assertIn("usage", (res.stdout + res.stderr).lower())
+        self.assertNotIn("verification", res.stdout)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_known_option_without_its_value_is_a_usage_error(self):
+        for flag in ("--change", "--base", "--root"):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.run_status(flag).returncode, 2)
+
+    def test_the_documented_forms_still_work(self):
+        self.log()
+        for args in ((), ("--json",), ("--change", "demo"), ("--change=demo", "--base=main", "--json"),
+                     ("--base", "main")):
+            with self.subTest(args=args):
+                self.assertIn(self.run_status(*args).returncode, (0, 1), args)
 
 
 if __name__ == "__main__":
