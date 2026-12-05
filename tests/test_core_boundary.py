@@ -22,7 +22,7 @@ sys.path.insert(0, LIB)
 
 CORE = ("detect plan plan_check gate gate_run gate_cache gate_env gate_execution gate_log verify affected "
         "angular_impact failure_triage integration_ready evidence delivery verification_scope tmproot "
-        "migrate_config version status").split()
+        "migrate_config version status project_brief").split()
 DRIVER = ("ship ship_decide ship_done ship_state ship_answer ship_watch quick quick_driver quick_inbox "
           "orca_client quota lanes worker_leases startup_dialog launch_profile run_events guard serve routing "
           "roles impact token_report usage_report").split()
