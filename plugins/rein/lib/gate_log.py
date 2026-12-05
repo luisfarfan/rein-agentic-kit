@@ -28,7 +28,7 @@ from version import VERSION
 
 _LOCK = threading.Lock()
 SLOT_FIELDS = ("outcome", "exitCode", "elapsedMs", "budgetSeconds", "command",
-               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence")
+               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence", "deferred")
 
 
 def ship_state_path(repo_root: str, change: str) -> str:
@@ -75,7 +75,13 @@ def summarize(report) -> dict:
         slot.update({k: res.get(k) for k in SLOT_FIELDS if k in res})
         slots.append(slot)
     out = {"slots": slots}
-    for key in ("tier", "env", "affected"):
+    # A check a slot left to a named certifier is listed where `rein status` already reads it: under
+    # `certificationOwns` (the integration's) or `verificationDeferred` (the repo's full gate).
+    for slot in slots:
+        left = slot.get("deferred")
+        if isinstance(left, dict) and left.get("command"):
+            out.setdefault(left.get("key") or "verificationDeferred", []).append(left["command"])
+    for key in ("tier", "env", "affected", "declared"):
         if key in inner:
             out[key] = inner[key]
     if decision:

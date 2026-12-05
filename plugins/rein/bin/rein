@@ -192,6 +192,7 @@ from version import VERSION  # noqa: E402
 import detect as _detect  # noqa: E402
 import gate as _gate  # noqa: E402
 import gate_cache as _gate_cache  # noqa: E402
+import gate_declared as _gate_declared  # noqa: E402
 import gate_env as _gate_env  # noqa: E402
 import gate_execution as _execution  # noqa: E402
 import gate_log as _gate_log  # noqa: E402
@@ -368,6 +369,8 @@ def cmd_verify(argv: list[str]) -> int:
                 print(f"  {mark} {tid:<6} {r['outcome']:<15} {r['command'][:56]}")
                 if r.get("reason"):
                     print(f"           {r['reason'][:90]}")
+                for owed in r.get("full") or ():
+                    print(f"           [full] owed at the full gate, not run here: {owed[:60]}")
             if report["unusable"]:
                 print(f"\n  UNUSABLE: {', '.join(report['unusable'])} — these cannot confirm their "
                       f"own criteria, so an implementer would 'pass' without proving anything")
@@ -457,9 +460,24 @@ def cmd_gate(argv: list[str]) -> int:
                                  env_root=_opt(argv, "env-root"), resolved=resolved)
     # Only the gate slots, cheap first, stopping at the first that does not pass (gate_run).
     # --tier task: lint, typecheck and the tests the change since --base reaches.
-    planned = _gate_run.plan(resolved["root"], resolved, tier=tier, only=only,
-                             unit_only="--unit-only" in argv, base=_opt(argv, "base"),
-                             defer_full_test="--defer-full-test" in argv)
+    try:
+        planned = _gate_run.plan(resolved["root"], resolved, tier=tier, only=only,
+                                 unit_only="--unit-only" in argv, base=_opt(argv, "base"),
+                                 defer_full_test="--defer-full-test" in argv,
+                                 task_verification="--task-verification" in argv)
+    except _gate_declared.ConfigError as exc:
+        # A malformed gate.alwaysRun / gate.areas / gate.taskTest is a configuration error, never an
+        # ignored key: nothing ran, and it says nothing about the code.
+        reason = "%s -- a setup problem, not a code problem" % exc
+        if "--json" in argv:
+            decision = {"decision": _gate.GATE_SETUP, "exit": _gate.EXIT_SETUP, "reason": reason,
+                        "setup": ["gate configuration"], "failed": [], "passed": [], "ignored": []}
+            print(json.dumps({"decision": decision, "report": {"root": resolved["root"], "results": {},
+                                                               "configErrors": _gate_declared.errors(resolved)}},
+                             indent=2))
+        else:
+            print(f"gate: SETUP -- {reason}")
+        return _gate.EXIT_SETUP
     # Each slot's budget: 2x its slowest recent pass in this repo (within [2, 30] min), else
     # the timeout above. History needs a repo identity, so only a git checkout keeps one.
     history_repo = (_opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])) \
@@ -475,6 +493,8 @@ def cmd_gate(argv: list[str]) -> int:
     report["env"] = sorted(env)  # names only: the values are the repo's business
     report["envDigest"] = _gate_cache.env_digest(env)  # binds the report to them without writing them
     report["tier"] = tier or "default"
+    if "declared" in planned:
+        report["declared"] = planned["declared"]
     if planned["affected"] is not None:
         info = planned["affected"]
         report["affected"] = {"strategy": info.get("strategy", ""), "mode": info["mode"],
@@ -543,9 +563,15 @@ def cmd_gate(argv: list[str]) -> int:
             print(f"    {res['error']}")
         for line in res["outputHead"][:5]:
             print(f"    | {line}")
+        if res.get("deferred"):
+            left = res["deferred"]
+            print(f"    DEFERRED to {left.get('to')}, not run here and not passed: {left.get('command')}")
     if "affected" in report:
         a = report["affected"]
         print(f"  affected tests: {a['mode']} ({a['count']} file(s))" + (f" -- {a['reason']}" if a["reason"] else ""))
+    task_test = (report.get("declared") or {}).get("taskTest") or {}
+    if task_test.get("why"):
+        print(f"  gate.taskTest: {task_test['mode']} not applied -- {task_test['why']}")
     print(f"\n  {mark}: {decision['reason']}")
     if decision["decision"] == _gate.GATE_SETUP:
         print("  fix the environment and run again -- this is not a verdict on the code")
@@ -1153,6 +1179,8 @@ def cmd_doctor(argv: list[str]) -> int:
     if resolved.get("verifyWarnings"):
         for w in resolved["verifyWarnings"]:
             print(f"    WARNING: {w}")
+    for problem in resolved.get("gateErrors") or ():
+        print(f"    CONFIG ERROR: {problem} -- `rein gate` refuses to run until it is fixed")
     serve = resolved.get("serve")
     if serve is not None:
         serve_cmd = serve["command"] or miss

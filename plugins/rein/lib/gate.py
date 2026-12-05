@@ -564,6 +564,9 @@ EXIT_SETUP = 126
 # anything about a change, so neither can hold the gate open or shut.
 # testIntegration: an integration/e2e suite, run by a full gate only (`--unit-only` leaves it out).
 GATE_SLOTS = ("test", "lint", "typecheck", "build", "testIntegration")
+# Checks the project declared (`gate.alwaysRun`, `gate.areas`) count like a slot: a red one is a red gate.
+# gate_run names them `alwaysRun#<n>` and `areas:<glob>#<n>`.
+DECLARED_SLOT_PREFIXES = ("alwaysRun#", "areas:")
 
 # Outcomes that mean the environment failed, not the code. Kept as names rather
 # than imported from verify so this module stays free of that dependency (it is
@@ -594,7 +597,7 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
     for slot in sorted(results):
         res = results[slot] or {}
         outcome = res.get("outcome", "")
-        if slot not in GATE_SLOTS:
+        if slot not in GATE_SLOTS and not slot.startswith(DECLARED_SLOT_PREFIXES):
             ignored.append(f"{slot} [{outcome}]")
             continue
         if outcome in _SETUP_OUTCOMES or not res.get("invocable", True):
