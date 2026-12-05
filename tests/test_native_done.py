@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(__file__))
+from review_fixture import record_legacy
 from test_ship_done import Env, FakeOrca, CHANGE, commit_file, git
 import ship_done as done
 from orca_client import OrcaClient
@@ -52,7 +53,7 @@ class NativeDone(Env):
             with open(evidence, "w") as fh:
                 fh.write("existing gate + functional QA passed for " + head)
             review_root = os.path.join(self.tmp, "reviews", repo)
-            done._gate.record_review(review_root, CHANGE, "APPROVED", [os.path.join(wt, "README")], [], "independent-reviewer")
+            record_legacy(done._gate.record_review, review_root, CHANGE, "APPROVED", [os.path.join(wt, "README")], [], "independent-reviewer")
             targets.append(dict(repo=repo, repo_path=main, path=wt, branch="feature",
                                 integration="origin/develop", head=head, review_root=review_root,
                                 validation=[dict(path=evidence, sha256=done._digest(evidence),
@@ -112,7 +113,7 @@ class NativeDone(Env):
             t["head"] = git(wt, "rev-parse", "HEAD").strip()
             t["integration"] = "origin/" + base
             t["validation"][0]["head"] = t["head"]
-            done._gate.record_review(t["review_root"], CHANGE, "APPROVED",
+            record_legacy(done._gate.record_review, t["review_root"], CHANGE, "APPROVED",
                                      [os.path.join(wt, p) for p in ("README", "feature.txt")], [], "reviewer")
         extra = self.worktree("wt0-similar-name")
         self.assertEqual(self.close(), 0, self.text())
@@ -173,7 +174,7 @@ class NativeDone(Env):
 
     def test_unapproved_review(self):
         t, = self.setup_native()
-        done._gate.record_review(t["review_root"], CHANGE, "CHANGES_REQUESTED", [os.path.join(t["path"], "README")],
+        record_legacy(done._gate.record_review, t["review_root"], CHANGE, "CHANGES_REQUESTED", [os.path.join(t["path"], "README")],
                                 ["BLOCKING: README:1 expected: x observed: y evidence: z breaks: closure"], "reviewer")
         self.blocked("not current/approved")
 
@@ -386,7 +387,7 @@ class NativeDone(Env):
 
     def test_review_of_unrelated_files_is_not_approval_for_this_repo(self):
         t, = self.setup_native()
-        done._gate.record_review(t["review_root"], CHANGE, "APPROVED",
+        record_legacy(done._gate.record_review, t["review_root"], CHANGE, "APPROVED",
                                  [os.path.join(self.seed, "README")], [], "independent-reviewer")
         self.blocked("does not cover this worktree")
 
@@ -414,7 +415,7 @@ class NativeDone(Env):
         a, b = self.setup_native(2)
         def reject(path):
             if path == a["path"]:
-                done._gate.record_review(b["review_root"], CHANGE, "CHANGES_REQUESTED",
+                record_legacy(done._gate.record_review, b["review_root"], CHANGE, "CHANGES_REQUESTED",
                     [os.path.join(b["path"], "README")],
                     ["BLOCKING: README:1 expected: x observed: y evidence: test breaks: closure"], "reviewer")
         self.orca.after_remove = reject
@@ -438,7 +439,7 @@ class NativeDone(Env):
         a, b = self.setup_native(2)
         for t in (a, b):
             t["review_root"] = self.plan
-        done._gate.record_review(self.plan, CHANGE, "APPROVED",
+        record_legacy(done._gate.record_review, self.plan, CHANGE, "APPROVED",
             [os.path.join(t["path"], "README") for t in (a, b)], [], "reviewer")
         self.orca.fail_rm = (b["path"],)
         self.assertEqual(self.close(), 126, self.text())
