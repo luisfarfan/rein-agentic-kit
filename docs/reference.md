@@ -279,6 +279,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.integrationReady` · `gate.integrationBranch` | unset · `develop` | Hand an independently approved change to the project's integration queue (see "Integration handoff") |
 | `gate.execution.cache` · `gate.cacheInputs` | `false` · unset | Opt in to the gate cache in a repo with an admission runner, and declare the ignored inputs and version commands its key hashes (see `gate.execution`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
+| `gate.heavy` | unset | List of exact commands (whitespace-normalized) the project declares heavy. Like `gate.fullVerify`, a task-tier Verification equal to one is candidate-level; `rein plan-check` suggests `Verification [full]:` for it. No heuristic decides what is heavy |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate that is not answered from the cache (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
@@ -813,6 +814,34 @@ close it) where you answer it. Meanwhile Rein probes with a fresh start after `t
 doubling up to 16x); the first start that is no longer aborted carries on by itself, with no retry
 spent and no second bell. Rein never answers the dialog nor edits the agent's trust settings: the
 owner does. A quick agent gets the same `STALLED` notice from `rein quick watch`.
+
+### Plan fields (`tasks.md`)
+
+Beyond `Type`, `Repo`, `Depends on`, `Paths`, `Gate`, `Human review` and `Acceptance`, a task may carry:
+
+- **`Verification:` lines**, any number, in order. `rein tasks` lists each in `verifications`
+  (`{raw, kind, command, targets, tier}`). `kind` is `command` (the value begins with one backticked
+  command; prose after it is ignored), `target` (no backticks; test paths separated by commas or spaces,
+  each optionally `::test_id` or `:line`, e.g. `tests/cash/test_model.py`, `src/app/x.spec.ts`,
+  `tests/a.py::test_b`) or `none` (prose or empty). `verification` and `verificationRaw` are unchanged: the
+  last task-tier line.
+- **`Verification [full]:`** (also `Verify [full]:`): `tier: "full"` instead of `"task"`. It never sets
+  `verification`. It applies to commands.
+- **`Unit: U1`** (`unit`, `""` when absent): the execution unit the planner proposes. Without `Unit`, a
+  repo's tasks are one sequential unit.
+- **`Risk: money, persistence`** (`risk`, a list of lowercase tokens): `money`, `persistence`, `permissions`,
+  `concurrency`, `contract`, `irreversible`.
+
+A `Risk:`, `Unit:` or `Verification [full]:` line nested under `Acceptance:` stays a criterion.
+
+`rein plan-check` adds, BLOCKING: a `Risk` token outside that vocabulary; a unit whose tasks name different
+`Repo`s; a cycle in the unit graph (U to V when a task of V depends on a task of U); two units with no
+dependency path between them whose tasks of one repo declare overlapping `Paths` (same comparison as lanes;
+tasks without `Paths` are not compared); a `target` that does not exist in its `Repo`, is not under the
+`Paths` of its task or of a task it depends on (transitively: creation is planned), and is not named by a
+criterion. Unit checks run only when some pending task declares `Unit`; the others then each count as their
+repo's implicit unit. IMPORTANT: a `none` Verification (it never runs; not for `Human review` or
+`Type: manual` tasks), `[full]` on a target or prose, and a task-tier command in `gate.heavy`.
 
 ### Deferred verification
 
