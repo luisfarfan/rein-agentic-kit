@@ -188,13 +188,25 @@ def selected_no_tests(output) -> bool:
     return bool(_zero_runner(output))
 
 
+# The summary lines of jest, vitest and pytest for a run that selected nothing. Anchored to the start of a
+# line: a warning that merely says "not found" or "no tests found for module x" is not one. (`verify --plan`
+# keeps reading `_NO_REAL_TARGET_PATTERNS`, which is looser on purpose: it only looks at a synthetic target.)
+_SUMMARY_ZERO = (
+    re.compile(r"^\s*=*\s*collected 0 items\b", re.IGNORECASE | re.MULTILINE),     # pytest
+    re.compile(r"^\s*=+\s*no tests ran\b", re.IGNORECASE | re.MULTILINE),          # pytest, the closing banner
+    re.compile(r"^\s*No tests found, exiting with code\b", re.MULTILINE),           # jest
+    re.compile(r"^\s*No test files found\b", re.MULTILINE),                        # vitest
+)
+
+
 def zero_test_runner(output, head=()) -> str:
     """Which signal says a run that exited 0 ran no test: "cargo" or "go" (line-anchored summaries over the
-    whole output), "other" (the phrases of jest, vitest and pytest in the first lines, as ever), or ""."""
+    whole output), "other" (the summary lines of jest, vitest and pytest in the first lines), or ""."""
     runner = _zero_runner(output)
     if runner:
         return runner
-    return "other" if _looks_like_synthetic_target_noise("\n".join(head or ())) else ""
+    text = "\n".join(head or ())
+    return "other" if any(p.search(text) for p in _SUMMARY_ZERO) else ""
 
 
 # `serve` is a long-running dev server, not a run-to-completion command --

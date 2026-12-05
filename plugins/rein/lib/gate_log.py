@@ -28,7 +28,8 @@ from version import VERSION
 
 _LOCK = threading.Lock()
 SLOT_FIELDS = ("outcome", "exitCode", "elapsedMs", "budgetSeconds", "command",
-               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence", "deferred", "zeroTests")
+               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence", "deferred", "zeroTests",
+               "zeroRunner")
 
 
 def ship_state_path(repo_root: str, change: str) -> str:
