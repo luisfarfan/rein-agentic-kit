@@ -21,9 +21,8 @@ Usage: `/rein:rein-audit [change-name]`
 2. **Mechanical part.** Run `rein gate <worktree>` — under `rein ship`, the exact command your
    brief gives for each worktree — never the raw test, lint or typecheck commands, and never
    with a shorter `--timeout` (without one it uses the project's). A check that already passed
-   on this exact state is reused and printed `cached`, so this costs nothing after Rein's own
-   gate. A red slot is not a finding by itself. Run each failing test alone: one your change
-   causes is a `BLOCKING` finding with that test as its reproduction (and the verdict cannot be
+   on this exact state is reused and printed `cached`. A red slot is not a finding by itself. Run each failing test alone: one your
+   change causes is a `BLOCKING` finding with that test as its reproduction (and the verdict cannot be
    `APPROVED`); one that passes alone, or fails the same way on the base, is the environment or
    a flaky suite — say so in your report, never as a finding. A `SETUP` result is not a
    verdict on the code: say so rather than calling it red. If a slot is not configured, say it
@@ -73,7 +72,7 @@ Usage: `/rein:rein-audit [change-name]`
    `SUGGESTION` (never costs a round). `CHANGES_REQUESTED` requires at least one `BLOCKING`
    finding; `APPROVED` tolerates none (D2) — a verdict that violates this is refused, not
    recorded. It also refuses an empty file list, a missing reviewer, and `implementer` as the
-   actor. It stores a content hash per file plus a state hash over the set.
+   actor.
 8. Report the verdict and, if `CHANGES_REQUESTED`, the findings the implementer needs. Make
    them precise enough to act on without asking you anything: file, what is wrong, what is
    missing. **Stop.**
