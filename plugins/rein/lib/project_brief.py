@@ -217,7 +217,7 @@ def _source_label(source: str, key: str) -> str:
 
 
 def lookup(facts: dict, question: str) -> tuple:
-    """`(reply, source)` when `question` (class already removed) is exactly a canonical phrasing of a
+    """`(reply, source, fact)` when `question` (class already removed) is exactly a canonical phrasing of a
     declared fact, else None. Never a guess: a question with anything extra, or a fact the project
     does not declare (or cannot be shown whole), is None and goes to the owner."""
     key = _LOOKUP.get(_norm(question))
@@ -229,18 +229,18 @@ def lookup(facts: dict, question: str) -> tuple:
         if not branch:
             return None
         return ("From the project brief: the integration branch is `%s`." % branch,
-                str(facts.get("integrationSource") or "integration branch"))
+                str(facts.get("integrationSource") or "integration branch"), key)
     if key == "env":
         env = [e for e in facts.get("env") or () if isinstance(e, str) and e.strip()]
         if not env:
             return None
         return ("From the project brief: run `%s` in your shell before any test command (in the same command "
                 "when your shell does not keep variables); every test you run must use it." % " && ".join(env),
-                "gate.env")
+                "gate.env", key)
     entry = (facts.get("commands") or {}).get(key)
     cmd = _inline(entry.get("cmd")) if isinstance(entry, dict) else ""
     if not cmd:
         return None
     extra = " Put the test in place of {target}." if key == "testOne" and "{target}" in cmd else ""
     label = _source_label(str(entry.get("source") or ""), key)
-    return ("From the project brief (%s): the %s command is `%s`.%s" % (label, key, cmd, extra), label)
+    return ("From the project brief (%s): the %s command is `%s`.%s" % (label, key, cmd, extra), label, key)

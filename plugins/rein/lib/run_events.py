@@ -20,6 +20,7 @@ import quota as _quota
 
 VERSION = 1
 MODES = 0o600
+_FACTS = ("install", "test", "testOne", "lint", "typecheck", "build", "integration", "env")
 VERDICTS = ("APPROVED", "CHANGES_REQUESTED", "NO_VERDICT")  # the episode file may hold anything
 _CLAUDE = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-\d{1,2}){0,2}(?:-20\d{6})?")
 
@@ -148,6 +149,13 @@ def of(old, event, new, now: float) -> list:
             return []
         then = {"passed": "none", "running": "rerun", "waiting": "wait", "failed": "worker"}
         return [_check(event, "repo", event.repo, then.get(new.repo_gates.get(event.repo), "ask"))]
+    if name == "Question" and getattr(event, "auto_reply", ""):
+        # Answered from the project brief, so no gate opens and no `question` event is written when
+        # one would have been: this one stands for it. The fact is REIN's own vocabulary (`test`, `env`).
+        if any(t.dispatch_id == event.dispatch_id and t.status == "running" for t in old.tasks.values()):
+            return [{"event": "question", "kind": "question", "class": event.qclass, "auto": True,
+                     "fact": event.auto_fact if event.auto_fact in _FACTS else "other"}]
+        return []
     if name == "WorkerDone" and event.outcome != "succeeded":
         for tid, before in old.tasks.items():
             if before.dispatch_id == event.dispatch_id and before != new.tasks[tid]:

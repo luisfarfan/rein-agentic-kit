@@ -41,6 +41,7 @@ import launch_profile as _profile
 import orca_client as oc
 import plan as _plan
 import plan_check as _plan_check
+import project_brief as _brief
 import quota
 import run_events as _events
 import roles as _roles
@@ -82,7 +83,10 @@ WORKER_PREAMBLE = (
     "check, right after you finish: do not run it again in full when it is the whole suite or a slow "
     "run. Do not run the project's full test suite otherwise: after you, the driver runs lint, "
     "typecheck and the affected tests, and the full suite once per repo before the audit. "
-    "If you are blocked, ask the owner with `orca orchestration ask --question <text>`."
+    "If you are blocked, ask the owner with `orca orchestration ask --question \"<class>: <text>\"`, "
+    "where <class> is `operational` (environment, tooling, how to run something), `scope` (what is in "
+    "or out of this task) or `product` (a decision only the owner can make). The project brief below, "
+    "when this message has one, already says what the project declares: do not ask for that."
 )
 
 
@@ -162,9 +166,13 @@ def env_instruction(env_lines: list) -> str:
             "when your shell does not keep variables); every test you run must use it." % " && ".join(env_lines))
 
 
-def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowed_config: list = ()) -> str:
+def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowed_config: list = (),
+                    project_brief: list = ()) -> str:
+    """`project_brief` (project_brief.render) is the standing section every dispatch carries; empty
+    when the project declares nothing, and then the text is what it always was."""
     entry = next((t for t in plan.get("tasks") or [] if t.get("id") == task.id), {})
-    lines = [WORKER_PREAMBLE, "", "Task %s: %s" % (task.id, entry.get("title") or task.id)]
+    lines = [WORKER_PREAMBLE, ""] + (list(project_brief) + [""] if project_brief else [])
+    lines.append("Task %s: %s" % (task.id, entry.get("title") or task.id))
     if env_lines:
         lines = [env_instruction(list(env_lines)), ""] + lines
     if entry.get("acceptance"):
@@ -190,7 +198,7 @@ def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowe
                   "evidence (a failing test, or the interleaving it describes), then make the smallest change "
                   "that fixes its cause. Add no table, service or abstraction the finding does not require. "
                   "Spend at most three attempts confirming one: if you cannot, ask the owner with `orca "
-                  "orchestration ask --question <text>` instead of changing code. (A finding that is not "
+                  "orchestration ask --question \"<class>: <text>\"` instead of changing code. (A finding that is not "
                   "about the %s repository belongs to another repository's fix task.)" % task.repo, findings]
     if sd.is_gate_fix(task) and task.last_failure:
         lines += ["", "The full test suite of %s (run once every task was done, before the audit) failed, "
@@ -198,7 +206,7 @@ def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowe
                   "First run each failing test alone (the project's testOne command). "
                   "Fix only a failure the change causes. If a test passes alone, or fails the same way on "
                   "the change's base, do not edit tests, fixtures or test setup: ask the owner with "
-                  "`orca orchestration ask --question <text>`. The failure:" % task.repo,
+                  "`orca orchestration ask --question \"<class>: <text>\"`. The failure:" % task.repo,
                   task.last_failure]
     elif task.last_failure and task.last_failure != findings:
         # Also after the owner's "retry", which resets the attempts: a fresh worker must not start blind.
@@ -282,8 +290,10 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
                      audit_root: str = "", change: str = "", previous_blocking: list = (),
                      fix_commits: dict = None, env_lines: dict = None, gate_commands: dict = None,
                      owner_decisions: list = (), deferred_unrun: dict = None,
-                     certification_deferred: dict = None, audit_base: str = "") -> str:
+                     certification_deferred: dict = None, audit_base: str = "", project_briefs: dict = None) -> str:
     """The auditor's brief. The verdict is recorded in the audit worktree, never the plan repo.
+
+    `project_briefs` maps a checkout path to its standing project brief (project_brief.render).
 
     `audit_base` (a commit or ref the audit worktree's change started from) goes into the record
     command as `--base`, so the record covers every file that changed since it.
@@ -322,6 +332,7 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
         lines.append("Run the rein-audit skill on %s" % path)
         if (env_lines or {}).get(path):
             lines.append("  " + env_instruction(env_lines[path]))
+        lines += ["  " + line for line in (project_briefs or {}).get(path) or []]
         if (gate_commands or {}).get(path):
             lines.append("  Mechanical checks: run `%s` -- not the test, lint or typecheck commands "
                          "themselves, and never with a shorter --timeout. A check that passed on this "
@@ -1530,7 +1541,8 @@ class _Driver:
             if not handle:
                 self.say("%s: Orca lists no terminal for worker %s; resend the brief by hand" % (task.id, a.dispatch_id))
                 return
-            self.client.terminal_send(handle, build_task_spec(task, self.plan, self.env_lines(task.repo), self.task_allowed_config(task)))
+            self.client.terminal_send(handle, build_task_spec(task, self.plan, self.env_lines(task.repo), self.task_allowed_config(task),
+                                                              self.project_brief(task.repo)))
         except OrcaError as exc:
             self.say("%s: could not resend the brief to %s: %s" % (task.id, a.dispatch_id, exc))
             return
@@ -1779,13 +1791,49 @@ class _Driver:
         return ['eval "$(python3 %s env --repo %s --env-root %s)"'
                 % (shlex.quote(BIN), shlex.quote(repo), shlex.quote(self.root))]
 
+    def project_facts(self, repo: str) -> dict:
+        """What the project declares for `repo`, read once per run from its main checkout (the config
+        and rule files are committed, so a worker's worktree has the same) and without the environment
+        lines, which change when the worktree exists (`project_brief_for` adds them)."""
+        cache = self.__dict__.setdefault("_project_facts", {})
+        if repo not in cache:
+            info = (getattr(self, "ctx", None) or {}).get("repos", {}).get(repo) or {}
+            path = str(info.get("path") or getattr(self, "root", "") or "")
+            ref = str(info.get("worktreeBaseRef") or "")
+            try:
+                cache[repo] = _brief.gather(path, ref, (), ref, "the repo's worktreeBaseRef in Orca") if path else {}
+            except Exception as exc:  # noqa: BLE001 -- a brief is a help: a failure to build one never stops a dispatch
+                self.say("could not read the project facts of %s: %s" % (repo or "(plan root)", exc))
+                cache[repo] = {}
+        return cache[repo]
+
+    def project_brief_for(self, repo: str) -> dict:
+        return dict(self.project_facts(repo), env=list(self.env_lines(repo) or ()))
+
+    def project_brief(self, repo: str) -> list:
+        """The standing project brief every dispatch of `repo` carries; [] when it declares nothing."""
+        facts = self.project_brief_for(repo)
+        self.warn_local_rules(repo, facts)
+        return _brief.render(facts)
+
+    def warn_local_rules(self, repo: str, facts: dict) -> None:
+        """Say once per repo, in the dispatch log, which rule files exist only in the owner's checkout
+        (untracked or ignored): a worker's worktree is a checkout of the base ref and does not have them."""
+        said = self.__dict__.setdefault("_local_rules_said", set())
+        local = [r["path"] for r in facts.get("rules") or [] if r.get("reaches") is False]
+        if local and repo not in said:
+            said.add(repo)
+            self.say("%s: rule files that exist only in the main checkout, not committed at the base ref, "
+                     "will NOT reach workers: %s" % (repo or "(plan root)", ", ".join(local[:10])))
+
     def create_task(self, task):
         if sd._is_synthetic(task) and not task.verification:
             path = self.state.worktree_paths.get(task.repo, "")
             resolved = _detect.resolve(path) if path and os.path.isdir(path) else {}
             task.verification = fix_verification(task, self.plan, self.state, path, resolved,
                                                  (getattr(self, "ctx", None) or {}).get("default_repo", ""))
-        spec = build_task_spec(task, self.plan, self.env_lines(task.repo), self.task_allowed_config(task))
+        spec = build_task_spec(task, self.plan, self.env_lines(task.repo), self.task_allowed_config(task),
+                               self.project_brief(task.repo))
         entry = next((t for t in self.plan.get("tasks") or [] if t["id"] == task.id), {})
         deps = self.orca_deps(task)
         task.orca_task_id = oc.task_id_of(self.client.task_create(
@@ -2335,8 +2383,9 @@ class _Driver:
                                          "holder_task": entry["holder_task"], "opened_at": self.clock(),
                                          # kept for the auditor once the owner answers (owner_decisions)
                                          "question": str(entry.get("question") or "")[:DECISION_QUESTION_CAP]}
-            self.record([{"event": "question", "kind": kind}])
-            for extra in ("repo", "reason", "dispatch", "recheck"):  # a repo gate's repo, a red one's failure, a stall's worker
+            self.record([dict({"event": "question", "kind": kind},
+                              **({"class": entry.get("qclass") or "unclassified"} if kind == "question" else {}))])
+            for extra in ("repo", "reason", "dispatch", "recheck", "qclass"):  # a repo gate's repo, a red one's failure, a stall's worker
                 if entry.get(extra):
                     self.state.gates[gate_id][extra] = entry[extra]
             if entry.get("dialog"):  # an aborted start: probe it again after the (growing) interval
@@ -2887,7 +2936,8 @@ class _Driver:
                                 env_lines, gate_commands, owner_decisions=self.state.owner_decisions,
                                 deferred_unrun=getattr(self.state, "deferred_unrun", None),
                                 certification_deferred=getattr(self.state, "certification_deferred", None),
-                                audit_base=_ready.base_commit(audit_root, self.base_ref(repo)))
+                                audit_base=_ready.base_commit(audit_root, self.base_ref(repo)),
+                                project_briefs={p: self.project_brief(repo_of.get(p, "")) for p in self.changed_by_wt})
         try:
             task_id = oc.task_id_of(self.client.task_create(
                 spec, "%s audit round %d" % (self.change, self.state.audit_rounds + 1), []))
@@ -3068,10 +3118,29 @@ class _Driver:
                 did = did or next((str(r.get("dispatchId") or "") for r in self.rows()
                                    if r.get("agentTerminalHandle") == m.get("from_handle")), "")
                 if did:
-                    self.feed(sd.Question(did, str(m.get("id") or ""), str(m.get("body") or "")[:_TAIL]))
+                    self.feed(self.question_event(did, str(m.get("id") or ""), str(m.get("body") or "")[:_TAIL],
+                                                  m.get("type") == "question"))
         delivery = oc.delivery_id_of(res)
         if delivery:
             self.client.check(wait=False, ack=delivery)
+
+    def question_event(self, dispatch_id: str, message_id: str, text: str, answerable: bool = True):
+        """The `Question` event for a worker's message: its class (what it prefixed, else none), and,
+        for an operational question of a task worker that the project brief answers exactly, the
+        answer. An unclassified question, any other class, the auditor and an escalation are as they
+        always were: the owner is asked."""
+        qclass, rest = _brief.classify(text)
+        if qclass == "operational" and answerable and dispatch_id != self.state.audit_dispatch:
+            holder = sd._holder(self.state, dispatch_id)
+            if holder is not None and holder.status == "running":
+                try:
+                    found = _brief.lookup(self.project_brief_for(holder.repo), rest)
+                except Exception as exc:  # noqa: BLE001 -- a lookup that fails is a question for the owner
+                    self.say("project brief lookup failed (%s): the owner is asked instead" % exc)
+                    found = None
+                if found:
+                    return sd.Question(dispatch_id, message_id, text, qclass, *found)
+        return sd.Question(dispatch_id, message_id, text, qclass)
 
     def worker_done(self, dispatch_id, outcome):
         if not dispatch_id:

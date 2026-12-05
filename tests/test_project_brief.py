@@ -164,17 +164,17 @@ class TestLookup(Project):
         return pb.gather(self.root, "origin/develop", ["export A=1"], integration_source="orca worktreeBaseRef")
 
     def test_a_canonical_question_about_a_declared_command_is_answered_with_its_source(self):
-        reply, source = pb.lookup(self.facts(), "What is the test command?")
+        reply, source, fact = pb.lookup(self.facts(), "What is the test command?")
         self.assertIn("`make test`", reply)
-        self.assertEqual(source, "flow.config.json commands.test")
-        reply, _ = pb.lookup(self.facts(), "how do I run ONE test")
+        self.assertEqual((source, fact), ("flow.config.json commands.test", "test"))
+        reply, _, fact = pb.lookup(self.facts(), "how do I run ONE test")
         self.assertIn("`pytest {target}`", reply)
 
     def test_integration_branch_and_environment_are_answered_from_what_is_declared(self):
-        reply, source = pb.lookup(self.facts(), "which branch is the integration branch?")
+        reply, source, fact = pb.lookup(self.facts(), "which branch is the integration branch?")
         self.assertIn("`origin/develop`", reply)
         self.assertEqual(source, "orca worktreeBaseRef")
-        reply, source = pb.lookup(self.facts(), "How do I set the test environment?")
+        reply, source, fact = pb.lookup(self.facts(), "How do I set the test environment?")
         self.assertIn("export A=1", reply)
         self.assertEqual(source, "gate.env")
 
