@@ -879,6 +879,15 @@ integration's certification. So Ship splits each backticked Verification (`verif
    integrated worktrees and their records (`gate.cleanup` runs per worktree; a `--here` task only loses
    its record; lost gitignored files need `--yes`).
 
+## Which REIN wrote a record
+
+Every record REIN writes names its version, additively: `reinVersion` in the ship state
+(`.rein/ship/<change>.json`, the REIN that last saved it), each gate-log line and `.rein/quick.json`;
+`rein_version` in a review episode (`.rein/reviews/*/episode.json`, whose other keys are unchanged).
+A record without the field (written before) loads as always, and an older REIN ignores it.
+`ship_state.load` only reads: an unreadable state raises `ShipStateCorrupt` and stays where it is
+(the driver refuses to start a second Run over it; move it aside to start over).
+
 ## Supported stacks
 
 | Stack | Detected by | Verification |
