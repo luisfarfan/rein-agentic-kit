@@ -697,6 +697,8 @@ class TestResume(ShipCase):
         self.assertEqual(code, 126)
         self.assertEqual([c for c in fake.calls if c[1:2] == ["run-create"]], [])
         self.assertIn("kept at", self.out)
+        with open(self.state_file, encoding="utf-8") as fh:  # still there: a refusal is not a repair
+            self.assertEqual(fh.read(), "{not json")
 
 
 class TestLostDone(ShipCase):

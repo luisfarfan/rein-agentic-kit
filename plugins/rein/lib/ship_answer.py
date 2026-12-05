@@ -2,7 +2,7 @@
 
 Read-only on the ship state: the running driver notices a resolution by polling
 `gate-list`, so this module only asks Orca. It reads `<root>/.rein/ship/*.json`
-as plain JSON (never through `ship_state.load`, which quarantines files it
+as plain JSON (not through `ship_state.load`, which refuses a file it
 cannot parse) and resolves a gate as the run's coordinator terminal, which is
 what `gate-resolve --from` requires when the caller is another terminal.
 Orca fences a caller that is itself another attested terminal (`consumer_fenced`);

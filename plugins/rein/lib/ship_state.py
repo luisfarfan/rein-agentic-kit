@@ -19,7 +19,7 @@ from version import VERSION
 
 
 class ShipStateCorrupt(Exception):
-    """An existing ship-state file could not be read; it was moved aside, not discarded."""
+    """An existing ship-state file could not be read; it is left where it is, not discarded."""
 
 
 @dataclass
@@ -432,11 +432,12 @@ def _known(cls, data: dict) -> dict:
 
 
 def load(path: str) -> Optional[ShipState]:
-    """The saved state; None only when no file exists.
+    """The saved state; None only when no file exists. A pure read: it never touches the file.
 
-    An existing file that cannot be parsed is quarantined next to itself as
-    `<name>.corrupt-<epoch>` and `ShipStateCorrupt` is raised: silently starting
-    fresh would create a second Run and orphan live workers.
+    An existing file that cannot be parsed raises `ShipStateCorrupt` and stays where it is:
+    silently starting fresh would create a second Run and orphan live workers, so a driver
+    refuses until the owner repairs it. A read-only analysis once renamed sixteen state files
+    through this function; moving one aside is `quarantine`, which only a writer calls.
     """
     if not os.path.exists(path):
         return None
@@ -450,11 +451,18 @@ def load(path: str) -> Optional[ShipState]:
         data = _known(ShipState, {**data, "tasks": tasks})
         return ShipState(**data)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
-        quarantined = f"{path}.corrupt-{int(time.time())}"
-        try:
-            os.replace(path, quarantined)
-        except OSError:
-            quarantined = path
         raise ShipStateCorrupt(
-            f"ship state unreadable ({exc}); kept at {quarantined}"
+            f"ship state unreadable ({exc}); kept at {path} (move it aside to start the run over)"
         ) from exc
+
+
+def quarantine(path: str) -> str:
+    """Move an unreadable state next to itself as `<name>.corrupt-<epoch>`; returns where it is now
+    (`path` itself when it could not be moved). The explicit repair for `ShipStateCorrupt`:
+    never call it from a read."""
+    moved = f"{path}.corrupt-{int(time.time())}"
+    try:
+        os.replace(path, moved)
+    except OSError:
+        return path
+    return moved

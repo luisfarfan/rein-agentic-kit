@@ -119,20 +119,31 @@ class PersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(ship_state.load(os.path.join(d, "nope.json")))
 
-    def test_load_corrupt_quarantines_and_raises(self):
+    def test_load_corrupt_raises_and_leaves_the_file_alone(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "s.json")
             with open(p, "w") as fh:
                 fh.write("{broken")
-            with self.assertRaises(ship_state.ShipStateCorrupt) as cm:
-                ship_state.load(p)
+            for _ in range(2):  # reading twice changes nothing either
+                with self.assertRaises(ship_state.ShipStateCorrupt) as cm:
+                    ship_state.load(p)
+                self.assertIn(p, str(cm.exception))
+                self.assertEqual(os.listdir(d), ["s.json"])
+                with open(p, "rb") as fh:
+                    self.assertEqual(fh.read(), b"{broken")
+
+    def test_quarantine_is_the_explicit_repair(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.json")
+            with open(p, "w") as fh:
+                fh.write("{broken")
+            moved = ship_state.quarantine(p)
             self.assertFalse(os.path.exists(p))
-            moved = [n for n in os.listdir(d) if n.startswith("s.json.corrupt-")]
-            self.assertEqual(len(moved), 1)
-            self.assertIn(moved[0], str(cm.exception))
-            with open(os.path.join(d, moved[0])) as fh:
+            self.assertTrue(os.path.basename(moved).startswith("s.json.corrupt-"))
+            with open(moved) as fh:
                 self.assertEqual(fh.read(), "{broken")
             self.assertIsNone(ship_state.load(p))
+            self.assertEqual(ship_state.quarantine(p), p)  # nothing to move: reports the path, raises nothing
 
     def test_load_wrong_shape_is_corrupt(self):
         with tempfile.TemporaryDirectory() as d:
