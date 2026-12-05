@@ -99,8 +99,10 @@ would have turned that nightly gate red. It is counted as an **escaped defect** 
 **The full integration tier, against the base.** In this environment the base itself fails 200
 integration tests, so each candidate is compared with the base:
 - B: 233 failing, **33 new** (31 in commerce, 2 in invoicing), 0 base failures fixed.
-- [pending: D and A in the full tier]. In the touched-area run (commerce, invoicing, pos), A, D and
-  E have 0 new failures and B has 33.
+- D: 200 failing, **0 new**.
+- A: 201 failing. Its 1 "new" failure is an order-dependent test that also fails alone on the base,
+  so **0 are attributable** to A.
+- In the touched-area run (commerce, invoicing, pos), A, D and E have 0 new failures and B has 33.
 
 The touched-area integration tests (commerce, invoicing, pos) for all four candidates are in
 EXPERIMENTS L2-3, point 4.

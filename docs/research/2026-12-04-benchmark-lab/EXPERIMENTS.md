@@ -252,8 +252,8 @@ environment, so each candidate is reported as a difference from the base.
 | base | 29 / – | 200 / – |
 | B | 62 / **33** (31 commerce, 2 invoicing) | 233 / **33** |
 | E (post-arbitration) | 29 / **0** | not run |
-| A | 29 / **0** | [pending] |
-| D | 29 / **0** | [pending] |
+| A | 29 / **0** | 201 / **0 attributable** (1 "new": `clients/test_customer_portfolio_indirect_access::test_a_page_costs_the_same_statements_whatever_its_size`, a statement-count test that also fails when run alone on the base, D and E, so it depends on run order and is not attributable to A) |
+| D | 29 / **0** | 200 / **0** |
 
 - **B's 33 new failures** are in four files:
   - `commerce/test_cash_closing_certificate_pdf` (16);

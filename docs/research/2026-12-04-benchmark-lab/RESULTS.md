@@ -159,7 +159,8 @@ subagents wrote separate files. A conflict-heavy case was not tested.
 - **The certification reproduced the base's per-change CI, which runs `tests/integration` only
   nightly.** So it passed B.
   - The full integration tier, against the base: the base itself fails 200 tests in this
-    environment, and B fails 233, so **33 are new.** [pending: D and A]
+    environment. B fails 233, so **33 are new.** D fails 200, so 0 are new. A fails 201: its 1 "new"
+    failure is order-dependent, since it also fails alone on the base, D and E.
   - The touched-area run (commerce, invoicing, pos): the base fails 29, B 62 (33 new), and A, D and E
     29 each (**0 new**).
 - **REIN 2.5.2's static selection missed all the escapes** (replicated: two independent events, on
