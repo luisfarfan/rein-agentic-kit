@@ -22,6 +22,7 @@ from typing import Callable
 import detect as _detect
 import gate_env as _gate_env
 import orca_client as oc
+import project_brief as _brief
 import quick
 import quick_driver as qd
 import ship_decide as _sd
@@ -77,6 +78,17 @@ def targets(arg: str, client: OrcaClient, cwd: str = ".") -> list:
 
 # --- the agent's side ----------------------------------------------------------
 
+def _from_brief(workspace: str, question: str):
+    """`(reply, source, fact)` when the project brief states the answer exactly (project_brief.lookup),
+    else None. What the brief of this quick task declares: the repo's resolved commands and `gate.env`."""
+    try:
+        record = qd._load_record(workspace)[0] or {}
+        env = _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=str(record.get("repo") or "")))
+        return _brief.lookup(_brief.gather(workspace, "", env), question)
+    except Exception:  # noqa: BLE001 -- a lookup that fails is a question for the owner
+        return None
+
+
 def ask(cwd: str, text: str, *, now: Callable[[], float] = time.time,
         say: Callable[[str], None] = print, replaces=()) -> int:
     """`rein quick ask "<question>"`: 0 recorded, 2 no question or no quick task here."""
@@ -88,6 +100,8 @@ def ask(cwd: str, text: str, *, now: Callable[[], float] = time.time,
         say("not inside a git checkout")
         return 2
     added = {}
+    qclass, rest = _brief.classify(text.strip())
+    auto = _from_brief(workspace, rest) if qclass == "operational" else None
 
     def add(record):
         asked = questions(record)
@@ -99,8 +113,12 @@ def ask(cwd: str, text: str, *, now: Callable[[], float] = time.time,
         for q in asked:  # the agent says this question takes the place of those
             if q.get("id") in replaces and q.get("answer") is None:
                 q["replaced_by"] = added["id"]
-        record["questions"] = asked + [{"id": added["id"], "text": text.strip(), "asked_at": now(),
-                                        "answer": None, "answered_at": None}]
+        entry = {"id": added["id"], "text": text.strip(), "asked_at": now(), "answer": None, "answered_at": None}
+        if qclass:
+            entry["class"] = qclass  # additive; an unclassified question keeps the shape it always had
+        if auto:  # an exact declared fact: answered here, never typed to the owner. `auto` says it was not the owner
+            entry.update(answer=auto[0], answered_at=now(), auto={"source": auto[1], "fact": auto[2]})
+        record["questions"] = asked + [entry]
     record, why = qd.update_record(workspace, add)
     if record is None:
         say(why)
@@ -110,6 +128,10 @@ def ask(cwd: str, text: str, *, now: Callable[[], float] = time.time,
             % ", ".join(map(str, added["error"])))
         return 2
     qid = added["id"]
+    if auto:
+        say("pregunta %s respondida desde el brief del proyecto (%s); el dueño no fue consultado: %s"
+            % (qid, auto[1], auto[0]))
+        return 0
     say("pregunta %s registrada: el orquestador avisa al dueño. Detente y espera su respuesta, que llegará "
         "a esta terminal; no sigas con lo que dependa de ella." % qid)
     return 0
@@ -302,7 +324,8 @@ def _brief_of(workspace: str, record: dict) -> str:
     sentence = str(record.get("sentence") or "")
     env = _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=str(record.get("repo") or "")))
     return quick.build_brief(sentence, str(record.get("linear") or ""), quick.looks_like_bug(sentence),
-                             qd.ship.BIN, env, list(record.get("allow_config") or []))
+                             qd.ship.BIN, env, list(record.get("allow_config") or []),
+                             _brief.render(_brief.gather(workspace, "", env)))
 
 
 def _agent_terminal(workspace: str, record: dict, client: OrcaClient) -> tuple:

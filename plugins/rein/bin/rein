@@ -200,6 +200,7 @@ import gate_run as _gate_run  # noqa: E402
 import migrate_config as _migrate_config  # noqa: E402
 import plan as _plan  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
+import project_brief as _project_brief  # noqa: E402
 import status as _status  # noqa: E402
 import tmproot as _tmproot  # noqa: E402
 import verify as _verify  # noqa: E402
@@ -1140,6 +1141,14 @@ def cmd_doctor(argv: list[str]) -> int:
     print(f"  task runner : {resolved['taskRunner'] or '-'}")
     print(f"  plan source : {resolved['plan']['source']}   tracker: {resolved['tracker']['kind']}")
     print(f"  plan        : {plan_state}")
+    rule_files = _project_brief.rule_files(resolved["root"])
+    if rule_files:
+        shown = [r["path"] + ("" if r["reaches"] is not False else " (LOCAL ONLY)") for r in rule_files]
+        print(f"  rule files  : {', '.join(shown[:12])}")
+        local = [r["path"] for r in rule_files if r["reaches"] is False]
+        if local:
+            print(f"    WARNING: {', '.join(local[:12])} are only in this checkout (not committed): "
+                  "workers run in worktrees of the base ref and will not have them")
     print()
     print("  resolved commands:")
     if resolved["commands"]:

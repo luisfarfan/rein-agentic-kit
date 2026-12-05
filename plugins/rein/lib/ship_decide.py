@@ -239,6 +239,12 @@ class Question:
     dispatch_id: str
     message_id: str
     text: str
+    # The class the worker prefixed ("operational", "scope", "product"; "" = it gave none), and, for
+    # an operational question the project brief answers exactly, that answer and where it came from.
+    qclass: str = ""
+    auto_reply: str = ""
+    auto_source: str = ""
+    auto_fact: str = ""
 
 
 @dataclass
@@ -829,13 +835,16 @@ def _record_agent(state: ShipState, agent: str) -> None:
 
 
 def _open(state: ShipState, actions: list, task_id, question: str, options: list,
-          kind: str, message_id: str = "", audit: str = "") -> None:
+          kind: str, message_id: str = "", audit: str = "", qclass: str = "") -> None:
     """Ask the owner. The driver creates the gate in Orca; until it has, the
     request waits in `state.pending_gates`, so a failed or interrupted
     gate-create is retried instead of lost."""
     actions.append(OpenGate(task_id, question, options, kind, message_id))
-    state.pending_gates.append({"task_id": task_id, "question": question, "options": list(options),
-                                "kind": kind, "message_id": message_id, "audit": audit})
+    entry = {"task_id": task_id, "question": question, "options": list(options),
+             "kind": kind, "message_id": message_id, "audit": audit}
+    if qclass:
+        entry["qclass"] = qclass  # additive: only a question the worker classified carries it
+    state.pending_gates.append(entry)
 
 
 def _owner_gate_open(state: ShipState, *kinds: str) -> bool:
@@ -1608,7 +1617,7 @@ def check_blocked_question(task: TaskState) -> str:
 def _on_question(state: ShipState, event: Question, actions: list) -> None:
     if event.dispatch_id and event.dispatch_id == state.audit_dispatch:
         if not _owner_gate_open(state, "question"):  # the auditor asks; the owner answers
-            _open(state, actions, None, event.text, [], "question", event.message_id)
+            _open(state, actions, None, event.text, [], "question", event.message_id, qclass=event.qclass)
         return
     task = _holder(state, event.dispatch_id)
     if task is None or task.status != "running":
@@ -1618,8 +1627,14 @@ def _on_question(state: ShipState, event: Question, actions: list) -> None:
     if any(g.get("kind") == "question" and g.get("task_id") == task.id
            for g in list(state.gates.values()) + state.pending_gates):
         return
+    if event.auto_reply:
+        # The project brief states this exactly: the worker is answered and goes on; nobody is asked.
+        actions.append(Relay(event.message_id, event.auto_reply))
+        actions.append(Say("%s: answered an operational question from the project brief (%s: %s); the owner was "
+                           "not asked" % (task.id, event.auto_fact or "?", event.auto_source or "?")))
+        return
     task.status = "gated"
-    _open(state, actions, task.id, event.text, [], "question", event.message_id)
+    _open(state, actions, task.id, event.text, [], "question", event.message_id, qclass=event.qclass)
 
 
 _RESOLUTIONS = {
@@ -1662,8 +1677,11 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
         resolution = "retry"
     del state.gates[event.gate_id]
     if not gate.get("auto"):  # Rein's own probe retry is not a decision the owner made
-        state.owner_decisions.append({"gate": event.gate_id, "kind": kind, "task_id": gate.get("task_id"),
-                                      "question": str(gate.get("question") or ""), "answer": resolution})
+        decision = {"gate": event.gate_id, "kind": kind, "task_id": gate.get("task_id"),
+                    "question": str(gate.get("question") or ""), "answer": resolution}
+        if gate.get("qclass"):
+            decision["class"] = gate["qclass"]
+        state.owner_decisions.append(decision)
     task = state.tasks.get(gate.get("task_id"))
 
     if kind == "stalled":

@@ -106,7 +106,7 @@ class BriefTests(unittest.TestCase):
                 # three guardrails Rein enforces (outside the worktree, hooks, gate config), and
                 # the line that sends a question through `rein quick ask`, and the line that lets
                 # the repo's own git hooks run (every worker asked about them), and the line that
-                # asks for the final report through `rein quick report`.
+                # asks for the final report through `rein quick report`, and the question classes.
                 self.assertLessEqual(len(brief.split()), 330)
                 self.assertIn(sentence, brief)
 

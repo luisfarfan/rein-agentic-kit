@@ -58,12 +58,13 @@ GUARDRAILS = [
 
 
 def build_brief(sentence: str, linear: str = "", bug: bool = False, bin_path: str = "",
-                env_lines: list = (), allowed_config: list = ()) -> str:
+                env_lines: list = (), allowed_config: list = (), project_brief: list = ()) -> str:
     """The agent's first message, in Spanish (spec section 4).
 
     `bin_path` is this checkout's `bin/rein`, named as the fallback when `rein` is not on PATH.
     `env_lines` (the repo's `gate.env`) open it: Orca cannot pass an environment to the agent.
-    `allowed_config` (--allow-config) is named: the agent must not ask about files its task may change."""
+    `allowed_config` (--allow-config) is named: the agent must not ask about files its task may change.
+    `project_brief` (project_brief.render) is what the project declares; empty, and the text is unchanged."""
     lines = []
     if env_lines:
         lines.append("Entorno de tests: ejecuta `%s` antes de cualquier comando de test (en el mismo "
@@ -72,11 +73,13 @@ def build_brief(sentence: str, linear: str = "", bug: bool = False, bin_path: st
         sentence,
         "Iteramos juntos: propón, aplica, y espera mi visto bueno antes de seguir.",
     ]
+    lines += list(project_brief)
     if bug:
         lines.append("Primero escribe un test que lo reproduzca.")
     lines.append("Corre solo los tests afectados, no la suite completa.")
     lines.append("Si tienes una duda para mí, no la dejes solo en esta terminal: ejecuta "
-                 "`rein quick ask \"<pregunta>\"` y espera; mi respuesta llegará aquí.")
+                 "`rein quick ask \"<clase>: <pregunta>\"` (clase: operational = entorno/herramientas, "
+                 "scope = alcance, product = decisión mía) y espera; mi respuesta llegará aquí.")
     lines.append("Cuando diga *listo*, ejecuta `rein quick done` y muéstrame el resultado.")
     lines.append("Tu informe final viaja como texto, no por la pantalla: cuando termines, ejecuta "
                  "`rein quick report \"<texto o ruta de un archivo>\"` con lo que cambiaste y el resultado de "
@@ -143,7 +146,8 @@ def owner_decisions(record: dict) -> list:
     a quick audit's brief lists them as binding."""
     found = record.get("questions") if isinstance(record.get("questions"), list) else []
     return [{"gate": q.get("id"), "kind": "question", "task_id": None, "question": str(q.get("text") or ""),
-             "answer": q["answer"]} for q in found if isinstance(q, dict) and q.get("answer") is not None]
+             "answer": q["answer"]} for q in found
+            if isinstance(q, dict) and q.get("answer") is not None and not q.get("auto")]  # an auto answer is the brief's, not a decision of the owner
 
 
 # --- close: `rein quick done` ------------------------------------------------
