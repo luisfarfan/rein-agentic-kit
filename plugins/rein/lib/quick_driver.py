@@ -517,6 +517,7 @@ class _Slot:
         self.elapsed_ms = int(entry.get("elapsedMs") or 0)
         self.error = entry.get("error") or ""
         self.cached = bool(entry.get("cached"))
+        self.zero_tests = entry.get("zeroTests") is True and self.outcome == "proves_nothing"
 
 
 def _findings(workspace: str, change: str) -> list:
@@ -1031,7 +1032,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     if broken:
         say("%s (not a verdict on the code: fix the environment and run `rein quick done` again)" % broken)
     # Logged once the guard has spoken: the line keeps the verdict `done` actually gives.
-    if outcome == "red" or ((problems or pending or unchecked) and outcome != "setup"):
+    if outcome in ("red", "unproven") or ((problems or pending or unchecked) and outcome != "setup"):
         verdict_code = 1
     elif outcome == "setup" or broken:
         verdict_code = 126

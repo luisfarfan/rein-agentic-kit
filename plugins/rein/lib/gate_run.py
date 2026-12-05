@@ -342,6 +342,8 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         if not state or extra is None:
             return ""
         keyed = command + ("\n# gate.prepare: " + prepare if prepare else "")
+        if slot == "test":
+            keyed += "\n# zero-test rule: 1"  # a pass stored before that rule existed must miss, not be reused
         if extra:
             keyed += "\n# execution: " + extra
         return _cache.key(root, state, slot, keyed, env or {})
@@ -417,8 +419,10 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         # jest, vitest and pytest keep the gate's exit as it always was (`--passWithNoTests` stays green).
         zero = _verify.zero_test_runner(res.output, res.output_head) \
             if slot == "test" and res.outcome == _verify.OUTCOME_OK else ""
-        if zero:
-            entry["zeroTests"] = zero
+        if slot == "test":
+            entry["zeroTests"] = bool(zero)  # always written for a test slot that ran: `rein status` needs the key
+            if zero:
+                entry["zeroRunner"] = zero
         if zero in ("cargo", "go"):
             entry["outcome"] = _verify.OUTCOME_PROVES_NOTHING
             entry["error"] = "the test command ran no tests"

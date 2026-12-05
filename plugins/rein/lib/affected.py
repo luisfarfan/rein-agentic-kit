@@ -196,7 +196,7 @@ def _mappable(path: str) -> bool:
     if name.endswith(".py") or name.endswith(_JS_EXT):
         return True
     folders = posixpath.dirname(path).split("/")
-    if any(f in _TEST_DIRS or f.startswith("golden") for f in folders):
+    if any(f.lower() in _TEST_DIRS or f.lower().startswith("golden") for f in folders):
         return False  # a test's input or expected output: prose and media there are data a test reads
     stem = name.upper().split(".", 1)[0] if not name.startswith(".") else name.upper()
     return (posixpath.splitext(name)[1].lower() in _NON_CODE_EXT or stem in _NON_CODE_NAMES

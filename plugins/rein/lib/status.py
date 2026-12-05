@@ -113,6 +113,9 @@ def _verification(root: str, change: str, tree: str) -> dict:
     elif level == "partial":
         out.update(state="partial", reason="task-tier only: the tests the change reaches ran, not the project's "
                    "full suite (run `rein gate --tier full`)")
+    elif level == "not_attributable":
+        out.update(state="not_attributable", reason="not attributable: the gate entry was written before zero-test "
+                   "recording, so it cannot say that tests ran (run `rein gate --tier full` again)")
     elif level == "no_tests":
         out.update(state="no_tests", reason="no tests ran: the gate passed with its test slot skipped, absent or running no test")
     elif chosen["exit"] == _gate.EXIT_SETUP:
@@ -132,9 +135,12 @@ def _level(entry: dict) -> str:
     `partial` (the task tier: only the tests the change reaches) or `full`."""
     if _deferred(entry):
         return "deferred"
-    if not any(isinstance(s, dict) and s.get("slot") == "test" and s.get("outcome") == "ok"
-               and not s.get("zeroTests") for s in entry.get("slots") or []):
-        return "no_tests"
+    ran = [s for s in entry.get("slots") or [] if isinstance(s, dict) and s.get("slot") == "test"
+           and s.get("outcome") == "ok"]
+    if not any(s.get("zeroTests") is False for s in ran):
+        # a test slot with no `zeroTests` key is an entry from before the fact was recorded: it cannot say
+        # that a test ran, and it is never taken for a pass
+        return "not_attributable" if any("zeroTests" not in s for s in ran) else "no_tests"
     return "partial" if entry.get("tier") == "task" else "full"
 
 
@@ -319,7 +325,8 @@ def render(result: dict) -> str:
     lines = ["status: %s%s" % (result["root"], " (change %s)" % result["change"] if result["change"] else ""),
              "  tree     : %s  head %s" % ((result["tree"]["state"] or "unknown")[:12],
                                            (result["tree"]["head"] or "none")[:12])]
-    ver = "  verification: %s" % {"partial": "task-tier only", "no_tests": "no tests ran"}.get(v["state"], v["state"])
+    ver = "  verification: %s" % {"partial": "task-tier only", "no_tests": "no tests ran",
+                                          "not_attributable": "not attributable (written before zero-test recording)"}.get(v["state"], v["state"])
     if v.get("provenance"):
         ver += " [%s] tier=%s exit=%s" % (v["provenance"], v.get("tier"), v.get("exit"))
     lines.append(ver)

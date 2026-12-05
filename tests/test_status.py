@@ -24,7 +24,8 @@ from test_review_coverage import GIT_ENV, commit, git, make_legacy, write  # noq
 
 
 def slot(outcome="ok", **extra):
-    return dict({"slot": "test", "outcome": outcome, "exitCode": 0 if outcome == "ok" else 1}, **extra)
+    return dict({"slot": "test", "outcome": outcome, "exitCode": 0 if outcome == "ok" else 1,
+                 "zeroTests": False}, **extra)
 
 
 class Project(unittest.TestCase):

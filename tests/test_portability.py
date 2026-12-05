@@ -129,6 +129,12 @@ class TestUnmappedStackNeverPassesSilently(unittest.TestCase):
                 self.assertEqual(self.compute([path])["mode"], "full", path)
         self.assertEqual(self.compute(["docs/guide.md", "assets/logo.svg"])["mode"], "none")
 
+    def test_the_directory_names_are_compared_without_regard_to_case(self):
+        for path in ("Tests/README.md", "src/Fixtures/a.png", "TestData/x.txt", "web/__Snapshots__/a.svg",
+                     "Golden/out.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(self.compute([path])["mode"], "full", path)
+
     def test_the_same_files_stay_unselected_in_python_and_node(self):
         for resolved in (PY, NODE):
             self.assertEqual(self.compute(["tests/fixtures/expected.txt"], resolved)["mode"], "none")
@@ -858,7 +864,8 @@ class TestGateAndStatusSeeZeroTests(Repo):
         self.project(CARGO_ZERO)
         code, payload = self.gate()
         slot = payload["report"]["results"]["test"]
-        self.assertEqual((code, slot["outcome"], slot["zeroTests"]), (1, "proves_nothing", "cargo"), payload)
+        self.assertEqual((code, slot["outcome"], slot["zeroTests"], slot["zeroRunner"]),
+                         (1, "proves_nothing", True, "cargo"), payload)
         self.assertIn("the test command ran no tests", payload["decision"]["reason"])
         text = self.rein("gate", self.root, "--only=test", "--no-cache").stdout
         self.assertIn("the test command ran no tests", text)
@@ -866,13 +873,14 @@ class TestGateAndStatusSeeZeroTests(Repo):
     def test_a_go_run_with_no_test_is_not_a_pass(self):
         self.project(GO_ZERO)
         code, payload = self.gate()
-        self.assertEqual((code, payload["report"]["results"]["test"]["zeroTests"]), (1, "go"))
+        test = payload["report"]["results"]["test"]
+        self.assertEqual((code, test["zeroTests"], test["zeroRunner"]), (1, True, "go"))
 
     def test_a_cargo_run_that_ran_a_test_still_passes(self):
         self.project(CARGO_REAL)
         code, payload = self.gate()
         self.assertEqual(code, 0, payload)
-        self.assertNotIn("zeroTests", payload["report"]["results"]["test"])
+        self.assertIs(payload["report"]["results"]["test"]["zeroTests"], False)
 
     def test_the_gate_exit_for_jest_and_pytest_style_zero_tests_is_unchanged_but_the_fact_is_recorded(self):
         for sample in ("No tests found, exiting with code 0\n", "collected 0 items\n"):
@@ -880,13 +888,40 @@ class TestGateAndStatusSeeZeroTests(Repo):
                 self.project(sample)
                 code, payload = self.gate()
                 self.assertEqual(code, 0, payload)  # --passWithNoTests must not turn red
-                self.assertEqual(payload["report"]["results"]["test"]["zeroTests"], "other")
+                test = payload["report"]["results"]["test"]
+                self.assertEqual((test["zeroTests"], test["zeroRunner"]), (True, "other"))
 
-    def test_an_unknown_runner_that_exits_zero_is_a_pass_with_no_fact(self):
+    def test_an_unknown_runner_that_exits_zero_is_a_pass_and_the_fact_is_false(self):
         self.project("all fine\n")
         code, payload = self.gate()
         self.assertEqual(code, 0)
-        self.assertNotIn("zeroTests", payload["report"]["results"]["test"])
+        self.assertIs(payload["report"]["results"]["test"]["zeroTests"], False)
+
+    def test_a_warning_that_says_not_found_is_not_a_zero_test_run(self):
+        self.project("warning: optional plugin not found: foo\n12 passed\n")
+        code, payload = self.gate()
+        self.assertEqual(code, 0, payload)
+        self.assertIs(payload["report"]["results"]["test"]["zeroTests"], False)
+        result = json.loads(self.rein("status", self.root, "--json").stdout)
+        self.assertEqual(result["verification"]["state"], "passed")
+
+    def test_other_phrasings_in_a_real_run_are_not_a_zero_test_run(self):
+        for sample in ("note: no tests found for module x, skipping it\n3 passed\n",
+                       "no tests ran against the stale snapshot, rebuilt\n3 passed\n"):
+            with self.subTest(sample=sample):
+                self.project(sample)
+                self.assertIs(self.gate()[1]["report"]["results"]["test"]["zeroTests"], False)
+
+    def test_the_summary_lines_of_pytest_jest_and_vitest_are_still_read(self):
+        for sample in ("============ no tests ran in 0.01s ============\n", "No test files found, exiting with code 0\n",
+                       "collected 0 items\n"):
+            with self.subTest(sample=sample):
+                self.project(sample)
+                self.assertIs(self.gate()[1]["report"]["results"]["test"]["zeroTests"], True)
+
+    def test_verify_plan_keeps_its_own_phrase_reading(self):
+        import verify
+        self.assertTrue(verify._looks_like_synthetic_target_noise("ERROR: file or directory not found: x.py"))
 
     def test_status_does_not_stand_on_a_green_gate_that_ran_no_tests(self):
         self.project("No tests found, exiting with code 0\n")
@@ -907,9 +942,51 @@ class TestStatusLevelFromZeroTestsFact(Project):
     def test_a_full_tier_entry_whose_test_slot_ran_no_tests_is_no_tests_ran_for_every_runner(self):
         for runner in ("cargo", "go", "other"):
             with self.subTest(runner=runner):
-                self.log(tier="full", slots=[slot(zeroTests=runner)], at=time.time())
+                self.log(tier="full", slots=[slot(zeroTests=True, zeroRunner=runner)], at=time.time())
                 self.assertEqual(self.collect()["verification"]["state"], "no_tests")
                 shutil.rmtree(self.logs, ignore_errors=True)
+
+    def test_an_entry_written_before_zero_test_recording_is_not_attributable_and_never_exit_0(self):
+        old = {"slot": "test", "outcome": "ok", "exitCode": 0}  # no `zeroTests` key at all
+        self.log(tier="full", slots=[old], at=time.time())
+        result = self.collect()
+        self.assertNotEqual(result["verification"]["state"], "passed")
+        self.assertIn("not attributable", result["verification"]["reason"])
+        self.assertEqual(result["exit"], 1)
+
+    def test_an_entry_that_says_a_test_ran_stands(self):
+        self.log(tier="full", slots=[slot(zeroTests=False)], at=time.time())
+        self.assertEqual(self.collect()["verification"]["state"], "passed")
+
+
+class TestAZeroTestPassIsNeverServedFromTheCache(Repo):
+    """C1: a cargo/go zero-test "pass" cached by the code before the rule must miss."""
+
+    def test_an_entry_stored_under_the_old_key_is_not_reused(self):
+        import gate_cache
+        self.write("out.txt", CARGO_ZERO)
+        self.config(commands={"test": "cat out.txt"})
+        self.commit("base")
+        old_cache = os.environ.get("REIN_CACHE_DIR")
+        os.environ["REIN_CACHE_DIR"] = os.path.join(self.tmp, "cache")
+        self.addCleanup(lambda: os.environ.pop("REIN_CACHE_DIR", None) if old_cache is None
+                        else os.environ.__setitem__("REIN_CACHE_DIR", old_cache))
+        old_key = gate_cache.key(self.root, gate_cache.tree_state(self.root), "test", "cat out.txt", {})
+        gate_cache.put(self.root, old_key, {"slot": "test", "command": "cat out.txt", "invocable": True,
+                                            "outcome": "ok", "exitCode": 0, "outputHead": ["running 0 tests"],
+                                            "elapsedMs": 5, "error": ""})
+        res = self.rein("gate", self.root, "--only=test", "--json")
+        payload = json.loads(res.stdout)
+        self.assertNotIn("cached", payload["report"]["results"]["test"], payload)
+        self.assertEqual(res.returncode, 1, res.stdout)
+
+    def test_a_pass_stored_now_is_reused(self):
+        self.write("out.txt", CARGO_REAL)
+        self.config(commands={"test": "cat out.txt"})
+        self.commit("base")
+        self.rein("gate", self.root, "--only=test", "--json")
+        second = json.loads(self.rein("gate", self.root, "--only=test", "--json").stdout)
+        self.assertTrue(second["report"]["results"]["test"].get("cached"), second)
 
 
 if __name__ == "__main__":

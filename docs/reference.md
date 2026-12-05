@@ -1062,7 +1062,8 @@ slot carries the execution engine's state), `local` (REIN's own gate or driver r
 episode stamped with `rein_version`), `unknown` otherwise. Pipeline certification is not observed (that
 would run the project's command), so the guarantee is stated as "attested locally". Verification states:
 `passed` (tests ran at a full level: any tier but `task`, with the `test` slot `ok`), `partial` (a `task`-tier pass: shown as
-`task-tier only`, the tier is printed), `no_tests` (a pass whose `test` slot was skipped, absent or ran no test: shown as `no tests ran`; the slot carries `zeroTests`),
+`task-tier only`, the tier is printed), `no_tests` (a pass whose `test` slot was skipped, absent or ran no test: shown as `no tests ran`; every test slot that ran carries the boolean `zeroTests`, and `zeroRunner` names cargo, go or other),
+`not_attributable` (a green entry whose test slot has no `zeroTests`: written before it was recorded, exit 1, re-run the gate),
 `deferred` (left to a certifier), `failed`, `stale`, `missing`, `undeterminable`; only `passed` stands. A later task gate on the
 same tree does not hide an earlier full pass, and a later red always counts. With no resolvable `commands.test` the status
 is `undeterminable` (exit 126, what `rein detect` announces). `rein status` rejects an unknown option or a flag without its
@@ -1193,9 +1194,9 @@ to clear it), transcripts, gate caches, baselines or saved reports.
   answers for Python and JS/TS sources only; a changed `.rs` or `.go` file in such a project selects nothing, as
   before. Kept for compatibility: declare `gate.affected` or run `--tier full`.
 - **A zero-test run is judged per runner output.** The gate records a `test` slot that ran no test (`running 0 tests`
-  from cargo, `no test files` from go) as `zeroTests`: for cargo and go the gate is red (the exit code never says it), for jest, vitest and pytest it stays green; `rein status` does not stand on either. A chained
+  from cargo, `no test files` from go) as `zeroTests: true`: for cargo and go the gate is red (the exit code never says it), for jest, vitest and pytest (read only from their summary lines, at the start of a line) it stays green; `rein status` does not stand on either. A chained
   command (`pytest && cargo test`) is judged zero-test only if the cargo part reports zero; jest and pytest outputs are
-  unchanged.
+  unchanged. `rein quick done` labels such a run `verdict: unproven` (exit 1), not `setup`.
 - **A repo with a remote but no `origin/HEAD` has no integration branch.** It resolves `unresolved`: declare
   `gate.integrationBranch` or run `git remote set-head origin -a`.
 - **Help is incomplete.** `rein --help` omits flags the parsers accept (`gate --only/--timeout/--json/--render/

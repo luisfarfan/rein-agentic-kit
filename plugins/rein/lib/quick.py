@@ -162,9 +162,13 @@ def verdict(results: list) -> str:
     # Anything else but ok/failed (not_invocable, timeout, inconclusive,
     # proves_nothing, or an outcome this code does not know) is not a verdict
     # on the code.
-    if any(o not in ("ok", "failed") for o in outcomes):
+    others = [r for r in results if r.outcome not in ("ok", "failed", "skipped")]
+    if any(not getattr(r, "zero_tests", False) for r in others):
         return "setup"
-    return "red" if "failed" in outcomes else "green"
+    if "failed" in outcomes:
+        return "red"
+    # A test slot that exited 0 and ran no test (cargo, go): not a verdict on the code, but not green either.
+    return "unproven" if others else "green"
 
 
 def summary(results: list, outputs: dict, notes: list, audit_pending: bool = False) -> str:
