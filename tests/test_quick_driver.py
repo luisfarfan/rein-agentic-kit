@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 
 sys.path.insert(0, HERE)
 import gate  # noqa: E402
+import project_brief  # noqa: E402
 from review_fixture import record_legacy  # noqa: E402
 import quick  # noqa: E402
 import quick_driver  # noqa: E402
@@ -214,7 +215,10 @@ class StartTests(DriverCase):
         code, orca, git = self.run_quick("arregla el boton", linear="PPR-9")
         self.assertEqual(code, 0)
         [argv] = orca.launches()
-        brief = quick.build_brief("arregla el boton", "PPR-9", False, ship.BIN)
+        # The standing project brief: the branch it starts from is the one fact this repo declares.
+        brief = quick.build_brief("arregla el boton", "PPR-9", False, ship.BIN,
+                                  project_brief=project_brief.render(project_brief.gather(self.repo_path, "develop")))
+        self.assertIn("Integration branch: develop", brief)
         self.assertEqual(argv, [
             "ORCA", "worktree", "create", "--repo", "id:r1", "--name", "quick-arregla-el-boton",
             "--base-branch", "develop", "--agent", "claude", "--model", "sonnet",
@@ -636,7 +640,8 @@ class PlacementTests(DriverCase):
         code, orca, _ = self.run_quick(sentence)
         self.assertEqual(code, 0)
         [argv] = orca.launches()
-        brief = quick.build_brief(sentence, "", quick.looks_like_bug(sentence), ship.BIN)
+        brief = quick.build_brief(sentence, "", quick.looks_like_bug(sentence), ship.BIN,
+                                  project_brief=project_brief.render(project_brief.gather(self.repo_path, "develop")))
         self.assertEqual(argv[argv.index("--prompt") + 1], brief)
         self.assertEqual(argv.count(brief), 1)
 

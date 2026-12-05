@@ -41,6 +41,7 @@ import gate_run as _gate_run
 import integration_ready as _ready
 import guard as _guard
 import orca_client as oc
+import project_brief as _brief
 import quick
 import quota
 import roles as _roles
@@ -368,8 +369,16 @@ def start_quick(
         env_lines = _gate_env.export_lines(_gate_env.for_worktree(here_path, repo=repo_name))
     elif _gate_env.for_worktree(repo_path, repo=repo_name):
         env_lines = ['eval "$(python3 %s env --repo %s)"' % (shlex.quote(ship.BIN), shlex.quote(repo_name))]
-    brief = quick.build_brief(sentence, linear, quick.looks_like_bug(sentence), ship.BIN, env_lines,
-                              _guard.declared_paths(allow_config))
+    def compose(integration: str, ref: str, source: str) -> str:
+        """The agent's first message with the standing project brief of the checkout it will work in."""
+        facts = _brief.gather(here_path if here else repo_path, integration, env_lines, ref, source)
+        if here:  # the agent works in this very checkout: its uncommitted rule files are there
+            for found in facts["rules"]:
+                found["reaches"] = True
+        return quick.build_brief(sentence, linear, quick.looks_like_bug(sentence), ship.BIN, env_lines,
+                                 _guard.declared_paths(allow_config), _brief.render(facts))
+
+    brief = ""
     # The checkouts this task can be blamed for, BEFORE the agent exists: its repo's, plus the siblings
     # that repo's `gate.outsideWatch` declares (guard.watched_checkouts). Every other checkout Orca
     # knows belongs to someone else's session. `done` names what changed there (guard.outside_changes).
@@ -388,6 +397,7 @@ def start_quick(
             say("cannot read HEAD of %s: not a git checkout?" % workspace)
             return 126
         base_sha, base = sha.strip(), branch.strip()
+        brief = compose("", "", "")  # the checked-out branch is where it starts, not necessarily the integration branch
         try:
             launched = client.agent_launch("path:" + workspace, agent, model, brief)
         except OrcaError as error:
@@ -417,6 +427,7 @@ def start_quick(
             using = ("uso origin/%s tal como estaba (puede estar desactualizado)" % base
                      if remote_code == 0 else "uso %s local" % base)
             say("no pude actualizar origin/%s: %s; %s" % (base, reason, using))
+        brief = compose(base, start_point, "--base" if explicit else "the repo's default branch")
         try:
             created = client.worktree_create("id:" + repo_id, name, start_point, agent, model,
                                              brief, linear)
