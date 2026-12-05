@@ -99,11 +99,8 @@ in the background only when the host's shell tool promises to re-invoke the sess
 when it exits. Otherwise the run stays detached and its questions stay pending. See
 [Ship supervision](../plugins/rein/SHIP-WATCH.md).
 
-Native tasks, including multirepo work, close with
-`rein done <change> --root <plan repo> --native <manifest.json> --dry-run`, then the
-same command without `--dry-run`. Both providers use the same
-[explicit manifest and recovery procedure](native-closure.md); Quick/Ship state
-is not required or manufactured.
+Native tasks, including multirepo work, close with `rein gate`, `rein review record`
+and `rein status`; there is no closure command and no Quick/Ship state is manufactured.
 
 ```sh
 python3 -m unittest tests.test_native_skills tests.test_skill_budget tests.test_version_lock -q

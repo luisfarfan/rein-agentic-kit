@@ -248,8 +248,6 @@ rein gate .                              # Ejecutar comprobaciones y decidir si 
 rein plan-check tasks.md --root . --gate  # Validar mecánicamente un plan
 rein review check                        # Consultar si la revisión sigue vigente
 rein watch mi-cambio --root /repo/plan   # Espera sin gastar turnos hasta una pregunta o el final
-rein done mi-cambio --native cierre.json --root /repo/plan --dry-run
-                                         # Cierre nativo/multirrepo: docs/native-closure.md
 ```
 
 `rein gate` devuelve `0` si pasa, `1` si falla y `126` si no puede comprobarlo.

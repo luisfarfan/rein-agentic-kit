@@ -83,9 +83,7 @@ rein accept-outside [--root <plan repo>] (--path <abs path> | --commit <sha> | -
                  # ship: record, in <plan repo>/.rein/outside-accept.json, that a change in a watched
                  # checkout is another session's work, so no task of that plan is held for it.
                  # Verified when each task is judged, and logged (see "Writes outside the worktree")
-rein done <change> [--root <plan repo>] [--native <manifest.json>] [--dry-run] [--yes] [--push]
-                 # --native: explicit native/multirepo closure without Ship state. Reuses checks
-                 # and current registered review/evidence; no QA rerun. No --push. See native-closure.md.
+rein done <change> [--root <plan repo>] [--dry-run] [--yes] [--push]
                  # close a finished change: remove its Orca worktrees, close the "rein ship" tab,
                  # archive the openspec plan (local commit on the plan repo's current branch; its
                  # folder must be committed), archive the ship state. Removes NOTHING if any

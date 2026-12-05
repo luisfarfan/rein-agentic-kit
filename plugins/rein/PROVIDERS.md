@@ -19,11 +19,8 @@ scope, gates, guard checks, review independence, or authorization.
 - Ordinary implementation stays in the current session when sufficient.
   Quick and Ship explicitly delegate through Orca; either initiating provider
   can pass `--agent claude` or `--agent codex`, and an explicit `--model`.
-- Close native work with `rein done <change> --root <plan repo> --native <manifest.json>`:
-  preview with `--dry-run`, then execute the same explicit inputs. Read
-  `<plugin-root>/NATIVE-CLOSURE.md` for the manifest and recovery.
-  Identify each repo ID, worktree, branch and integration target explicitly; never
-  fabricate Ship state. An Orca completed card does not mean cleanup completed.
+- Native work closes with `rein gate`, `rein review record` and `rein status`; never
+  fabricate Ship state.
 - A background process is not a host wake subscription. Ship needs no supervising agent: use one
   untimed `rein watch <change> --root <root>` in the background only when your shell
   tool itself promises to re-invoke you on exit. Otherwise leave the run detached and
