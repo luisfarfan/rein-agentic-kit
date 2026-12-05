@@ -285,6 +285,14 @@ class TestBaseMoved(Repo):
         self.assertIn("ctx.py", result["changed"])
 
 
+class TestPathsRuleIsTheDriversRule(unittest.TestCase):
+    def test_the_core_reads_a_paths_field_like_ship_state(self):
+        import ship_state
+        for value in ("`src/a/**`, tests/a/**", "src/{a,b}/**  lib/x.py", "none", "", None, "-, n/a",
+                      ["x/**", "x/**", "`y`"]):
+            self.assertEqual(gate._parse_paths(value), ship_state.parse_paths(value), value)
+
+
 class TestUndeterminable(Repo):
     def episode_path(self):
         return gate.latest_episode(self.root, "demo")["path"]

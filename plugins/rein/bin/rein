@@ -59,6 +59,10 @@ Subcommands:
   rein context        detect + tasks in ONE call -- what the loop's first agent runs
   rein close <id>     tick a task's checkbox in the plan
   rein next           the DETERMINISTIC gate: is there a task to claim, and may it be
+  rein status         what evidence stands for the current tree, and where each piece comes
+                      from (local|engine|unknown); read-only, runs and writes nothing.
+                      [root] [--change <name>] [--base <ref>] [--json]. Exit 0 it stands,
+                      1 something is missing or stale, 126 it cannot be determined
   rein review         record / check a review episode (approval is state-bound; --base <ref> binds it to the files that changed)
   rein token-report   real per-model token accounting for the last agent run;
                       --sessions [--days N] aggregates local Claude transcripts (read-only)
@@ -195,6 +199,7 @@ import gate_run as _gate_run  # noqa: E402
 import migrate_config as _migrate_config  # noqa: E402
 import plan as _plan  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
+import status as _status  # noqa: E402
 import tmproot as _tmproot  # noqa: E402
 import verify as _verify  # noqa: E402
 
@@ -519,7 +524,8 @@ def cmd_gate(argv: list[str]) -> int:
     # Kept per checkout, readable afterwards with `rein gate-log --path <root>`.
     _gate_log.append(_gate_log.root_log_path(resolved["root"]), dict(
         _gate_log.summarize({"decision": decision, "report": report}), kind="gate", repo=history_repo,
-        base=_opt(argv, "base"), exit=decision["exit"]))
+        base=_opt(argv, "base"), exit=decision["exit"]),
+        root=resolved["root"])
 
     if "--json" in argv:
         print(json.dumps({"decision": decision, "report": report}, indent=2))
@@ -869,6 +875,14 @@ def cmd_review(argv: list[str]) -> int:
 
     print(f"unknown review subcommand: {sub}\n\nusage: rein review <record|check> [...]")
     return 2
+
+
+def cmd_status(argv: list[str]) -> int:
+    """What evidence stands for this tree. Read-only: it runs no check and writes nothing."""
+    root = _opt(argv, "root") or _positional(argv) or "."
+    result = _status.collect(root, _opt(argv, "change"), _opt(argv, "base"))
+    print(json.dumps(result, indent=2) if "--json" in argv else _status.render(result))
+    return result["exit"]
 
 
 def cmd_token_report(argv: list[str]) -> int:
@@ -1720,6 +1734,7 @@ COMMANDS = {
     "close": cmd_close,
     "next": cmd_next,
     "review": cmd_review,
+    "status": cmd_status,
     "token-report": cmd_token_report,
     "ledger": cmd_ledger,
     "baseline": cmd_baseline,

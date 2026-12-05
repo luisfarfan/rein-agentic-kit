@@ -2535,7 +2535,7 @@ class _Driver:
                     entry["deferredRun"] = ran["ran"]
                 if ran.get("reused"):
                     entry["deferredReused"] = ran["reused"]
-                _gate_log.append(log, entry)
+                _gate_log.append(log, entry, root=path)
             return sd.RepoGateVerdict(repo, code, reason, admission_waiting=waiting,
                                       inputs=wait_snapshot(path) if waiting else {},
                                       checks=checks, seconds=time.monotonic() - began,
@@ -2765,7 +2765,7 @@ class _Driver:
             if waiting:
                 entry["admission"] = detail[:300]
             if log:
-                _gate_log.append(log, dict(entry, exit=code))
+                _gate_log.append(log, dict(entry, exit=code), root=path)
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},

@@ -1039,7 +1039,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
                                    + ([broken] if broken else []))[:600]
     if accepted:
         entry["guardAccepted"] = "; ".join(accepted)[:600]  # the owner's explicit answer, kept for audit
-    _gate_log.append(_gate_log.root_log_path(workspace), entry)
+    _gate_log.append(_gate_log.root_log_path(workspace), entry, root=workspace)
     if verdict_code:
         return verdict_code
 

@@ -211,7 +211,14 @@ rein next        # ✅ the gate: is there a task to claim, and may it be
 rein close T001  # tick a checkbox deterministically — no agent hand-edits the plan
 rein review      # record / check a verdict bound to a code state (record|check); record refuses
                  # a BLOCKING that is not confirmed (file:line, expected, observed,
-                 # evidence, breaks): a suspicion is IMPORTANT; a red gate is no finding
+                 # evidence, breaks): a suspicion is IMPORTANT; a red gate is no finding.
+                 # `record --base <ref>` binds the verdict to the files that changed since <ref>
+                 # (see "Review coverage"); `check [--base <current base>]`: exit 0 current, 1 not,
+                 # 126 when the files that need review cannot be determined
+rein status [root] [--change <name>] [--base <ref>] [--json]
+                 # what evidence stands for the tree as it is now, and its provenance. Read-only: it
+                 # runs nothing and writes nothing (see "Evidence status"). Exit 0 it stands, 1 something
+                 # is missing or stale, 126 it cannot be determined
 rein token-report # what a run really cost, per agent and per model
 rein token-report --sessions [--days N | --since ISO] [--json] [--findings-only] [--save F] [--compare F] [--case ID]
                  # how REIN and native sessions were used, with findings (see "Usage measurement")
@@ -887,6 +894,41 @@ Every record REIN writes names its version, additively: `reinVersion` in the shi
 A record without the field (written before) loads as always, and an older REIN ignores it.
 `ship_state.load` only reads: an unreadable state raises `ShipStateCorrupt` and stays where it is
 (the driver refuses to start a second Run over it; move it aside to start over).
+
+## Review coverage
+
+A review episode binds two sets. REQUIRED: the files that changed between the base and the working
+tree, computed by REIN from git (deleted files included; `.rein/` and untracked agent-tool folders
+are not changes). REVIEWED: what the auditor declared in `reviewed_files`, changed files and context
+files alike (the contract the change consumes, the model it extends). REIN only compares them and never
+adds an entry to `reviewed_files`.
+
+`rein review record --base <ref>` adds `base` (the resolved sha), `head` and `deleted_files` to the
+episode, and refuses an `APPROVED` that leaves a changed file out, naming it. A deleted file is declared
+by name in `--files`; it is stored in `deleted_files`, never in `reviewed_files`. Every other key keeps
+its name, type and hash (`reviewed_state_hash` is over `reviewed_files` only), and `schema` stays 1.
+**`deleted_files` is provisional**: its name and shape are not yet agreed with the PROXIMA Engineering
+queue, which still rejects a change that deletes a file.
+
+`rein review check` recomputes REQUIRED every time (against `--base <ref>` when given, else the base the
+episode recorded) and reports `coverage`: `covered`, `incomplete` (a changed file nobody reviewed: stale),
+`unverified` (the episode has no base, so nothing was compared; the old check still applies) or
+`undeterminable` (missing ref, shallow history at the merge base, unrelated or ambiguous histories: exit
+126, never an approval). If the current base differs from the recorded one, the files that entered
+with it are crossed with the reviewed files and the plan's `Paths`: a hit makes the review stale, no hit
+leaves it standing with a note. Semantic interactions with code outside both are not detected here.
+
+## Evidence status
+
+`rein status` looks at the tree as it is now: verification = gate-log entries whose `treeState` equals
+`gate_cache.tree_state` of the checkout (entries now carry `treeState` and `head`; older entries are
+"not attributable" and never match); review = `check_review`. Each item reports provenance: `engine` (a
+slot carries the execution engine's state), `local` (REIN's own gate or driver ran it; for a review, an
+episode stamped with `rein_version`), `unknown` otherwise. Pipeline certification is not observed (that
+would run the project's command), so the guarantee is stated as "attested locally". Verification states:
+`passed`, `deferred` (left to a certifier), `failed`, `stale`, `missing`, `undeterminable`; review states:
+`approved`, `unverified`, `stale`, `not_approved`, `missing`, `undeterminable`. `--change` also reads the
+change's ship log under `<root>/.rein/ship/`.
 
 ## Supported stacks
 
