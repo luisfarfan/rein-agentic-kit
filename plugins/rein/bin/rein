@@ -737,6 +737,8 @@ def cmd_plan_check(argv: list[str]) -> int:
             findings += _plan_check.unbacked_findings(text, plan_root, repo_paths=repo_paths)
             # A Verification that is the repo's own full verification: Ship defers it (never BLOCKING).
             findings += _plan_check.candidate_findings(text, plan_root, repo_paths=repo_paths)
+            # A bare test path where testOne is not known to take one (cargo, go): write a command.
+            findings += _plan_check.target_findings(text, plan_root, repo_paths=repo_paths)
     # Scoped to the tasks this run will actually execute: a BLOCKING finding
     # pinned to a task nobody will touch cannot waste an implementer, and
     # stopping for it is the false stop the scoping exists to prevent. A

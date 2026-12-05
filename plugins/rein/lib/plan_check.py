@@ -540,6 +540,48 @@ def candidate_findings(text: str, root: str, repo_paths: dict = None) -> list[di
     return out
 
 
+TARGET_CLASS = "test target"
+
+
+def target_findings(text: str, root: str, repo_paths: dict = None) -> list[dict]:
+    """IMPORTANT (never BLOCKING) for a pending task whose Verification is a bare test path, in a repo
+    whose `commands.testOne` REIN cannot affirm takes a path (anything but Python and Node: cargo reads
+    `{target}` as a name filter, go as a package). The path composes into a command that can select no
+    test and still exit 0; the planner is told to write the command. A repo that cannot be found is
+    skipped: its stack is not knowable from another tree."""
+    import affected as _affected  # local: plan_check stays importable without them
+    import detect as _detect
+
+    root = os.path.abspath(root)
+    out, resolved_by_root = [], {}
+    for task in _plan.parse_tasks_md(text):
+        if task.get("checked"):
+            continue
+        targets = [v for v in task.get("verifications") or [] if v.get("kind") == "target" and v.get("tier") != "full"]
+        if not targets:
+            continue
+        where = repo_root(root, task.get("repo") or "", repo_paths)
+        if not where:
+            continue
+        if where not in resolved_by_root:
+            resolved_by_root[where] = _detect.resolve(where, facts=False)
+        resolved = resolved_by_root[where]
+        one = ((resolved.get("commands") or {}).get("testOne") or "").strip()
+        if not one or _affected.maps_stack(resolved):
+            continue  # no testOne is reported where it runs; Python and Node take a path
+        for v in targets:
+            out.append({
+                "taskId": task.get("id") or "?",
+                "severity": "IMPORTANT",
+                "classId": TARGET_CLASS,
+                "text": (f"{task.get('id')}: Verification `{(v.get('raw') or '').strip()}` is a bare test path, but "
+                         f"this repo's commands.testOne (`{one}`) is not known to take a path in its "
+                         f"{resolved.get('stack') or 'unknown'} stack, so the composed command can select no "
+                         f"test: write the Verification as a backticked command that runs the test."),
+            })
+    return out
+
+
 DECISION_STOP = "stop"
 DECISION_CONTINUE = "continue"
 

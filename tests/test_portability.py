@@ -20,6 +20,7 @@ REIN = os.path.join(os.path.dirname(HERE), "plugins", "rein", "bin", "rein")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
 import affected  # noqa: E402
+import plan_check  # noqa: E402
 import verify  # noqa: E402
 
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
@@ -308,6 +309,55 @@ class TestZeroTestsProveNothing(unittest.TestCase):
     def test_the_existing_pytest_signals_are_kept(self):
         self.assertEqual(self.plan("sh -c 'echo collected 0 items; exit 0'")["outcome"], "proves_nothing")
         self.assertEqual(self.plan("sh -c 'echo pytest; exit 5'")["outcome"], "proves_nothing")
+
+
+PLAN = """# Change: c
+
+- [ ] T001 reject blank chat
+  - Repo: proj
+  - Depends on: none
+  - Paths: crates/schema/src/validate.rs
+  - Verification: %s
+  - Acceptance:
+    - blank text is refused
+"""
+
+
+class TestBarePathNeedsPathSemantics(Repo):
+    """F03: `cargo test crates/x.rs::name` is a name filter that matches nothing: the plan must say a command."""
+
+    def findings(self, cfg, verification):
+        self.config(**cfg)
+        self.write("crates/schema/src/validate.rs", "fn f() {}\n")
+        self.commit("base")
+        return [f for f in plan_check.target_findings(PLAN % verification, self.root)]
+
+    def test_a_bare_path_where_testone_is_a_name_filter_is_an_important_finding(self):
+        found = self.findings({"stack": "rust", "commands": {"test": "cargo test", "testOne": "cargo test {target}"}},
+                              "crates/schema/src/validate.rs::rejects_blank")
+        self.assertEqual([(f["taskId"], f["severity"]) for f in found], [("T001", "IMPORTANT")], found)
+        self.assertIn("backticked command", found[0]["text"])
+        self.assertIn("cargo test {target}", found[0]["text"])
+
+    def test_a_backticked_command_is_fine_in_that_stack(self):
+        self.assertEqual(self.findings({"stack": "rust", "commands": {"test": "cargo test", "testOne": "cargo test {target}"}},
+                                       "`cargo test -p schema rejects_blank`"), [])
+
+    def test_python_and_node_keep_accepting_a_path(self):
+        for stack in ("python", "node"):
+            with self.subTest(stack=stack):
+                self.assertEqual(self.findings({"stack": stack, "commands": {"test": "t", "testOne": "t {target}"}},
+                                               "crates/schema/src/validate.rs"), [])
+
+    def test_the_cli_reports_it_and_stays_exit_zero_under_gate(self):
+        self.config(stack="rust", commands={"test": "cargo test", "testOne": "cargo test {target}"})
+        self.write("crates/schema/src/validate.rs", "fn f() {}\n")
+        self.write("tasks.md", PLAN % "crates/schema/src/validate.rs::rejects_blank")
+        self.commit("base")
+        res = self.rein("plan-check", "tasks.md", "--root", self.root, "--gate")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        severities = [(f["severity"], f["classId"]) for f in json.loads(res.stdout)["findings"]]
+        self.assertIn(("IMPORTANT", "test target"), severities)
 
 
 if __name__ == "__main__":
