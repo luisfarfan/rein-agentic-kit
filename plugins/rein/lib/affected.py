@@ -81,6 +81,7 @@ _NON_CODE_EXT = frozenset((".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", 
                            ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".mov", ".wav"))
 _NON_CODE_NAMES = frozenset(("LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTORS", "CODEOWNERS",
                              "README", "CHANGELOG", ".GITIGNORE", ".GITATTRIBUTES", ".EDITORCONFIG", ".GITKEEP"))
+_TEST_DIRS = frozenset(("tests", "test", "fixtures", "testdata", "__snapshots__"))
 _MAPPER_BASED = ("pytest", "testOne", "vitest", "jest")
 
 
@@ -189,10 +190,14 @@ def maps_stack(resolved: dict) -> bool:
 
 
 def _mappable(path: str) -> bool:
-    """A file the mapper can reason about: a Python or JS/TS source, or one that is plainly not code."""
+    """A file the mapper can reason about: a Python or JS/TS source, or one that is plainly not code (and
+    not inside a test, fixture or golden-file directory, where such a file is a test's own data)."""
     name = posixpath.basename(path)
     if name.endswith(".py") or name.endswith(_JS_EXT):
         return True
+    folders = posixpath.dirname(path).split("/")
+    if any(f in _TEST_DIRS or f.startswith("golden") for f in folders):
+        return False  # a test's input or expected output: prose and media there are data a test reads
     stem = name.upper().split(".", 1)[0] if not name.startswith(".") else name.upper()
     return (posixpath.splitext(name)[1].lower() in _NON_CODE_EXT or stem in _NON_CODE_NAMES
             or stem.startswith(("LICENSE", "LICENCE")))

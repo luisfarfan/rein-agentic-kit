@@ -121,6 +121,18 @@ class TestUnmappedStackNeverPassesSilently(unittest.TestCase):
     def test_python_files_in_an_unmapped_stack_keep_their_mapping(self):
         self.assertEqual(self.compute(["scripts/gen.py"])["mode"], "none")
 
+    def test_prose_and_media_inside_test_or_fixture_directories_are_unmappable(self):
+        for path in ("tests/fixtures/expected.txt", "crates/x/tests/data/golden.svg", "test/input.md",
+                     "src/testdata/case.txt", "web/__snapshots__/a.svg", "golden/out.txt", "golden_files/a.md",
+                     "spec/fixtures/note.rst"):
+            with self.subTest(path=path):
+                self.assertEqual(self.compute([path])["mode"], "full", path)
+        self.assertEqual(self.compute(["docs/guide.md", "assets/logo.svg"])["mode"], "none")
+
+    def test_the_same_files_stay_unselected_in_python_and_node(self):
+        for resolved in (PY, NODE):
+            self.assertEqual(self.compute(["tests/fixtures/expected.txt"], resolved)["mode"], "none")
+
     # What REIN already maps does not change by a byte: these are the answers it gave before F01.
     def test_python_and_node_keep_answering_none_for_files_outside_their_mapping(self):
         for path in ("config/x.yml", "scripts/run.sh", "Makefile", "data.json", "src/ext.c", "src/lib.rs"):
