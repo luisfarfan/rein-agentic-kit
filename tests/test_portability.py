@@ -466,11 +466,30 @@ class TestReviewRequired(Project):
                + "  - Verification: `true`\n")
         _commit(self.root, "plan")
 
-    def test_no_plan_and_no_review_does_not_fail_status(self):
+    def test_no_plan_read_means_risk_is_unknown_so_the_review_is_still_required(self):
         self.log()
         result = self.collect()
-        self.assertEqual((result["review"]["state"], result["review"]["required"]), ("missing", False))
-        self.assertEqual((result["exit"], result["stands"]), (0, True))
+        self.assertEqual((result["review"]["state"], result["review"]["required"]), ("missing", True))
+        self.assertEqual((result["exit"], result["stands"]), (1, False))
+        text = status.render(result)
+        self.assertIn("no plan read: pass --change, or set review.required", text)
+        self.assertNotIn("not required", text)
+
+    def test_no_plan_read_with_a_current_approved_review_stands(self):
+        self.log()
+        self.review()
+        self.assertEqual(self.collect()["exit"], 0)
+
+    def test_no_plan_read_with_review_required_never_does_not_need_one(self):
+        self.with_config(required="never")
+        self.log()
+        self.assertEqual(self.collect()["exit"], 0)
+
+    def test_only_a_plan_that_was_read_and_declares_no_risk_relaxes_it(self):
+        self.plan()
+        self.log()
+        result = self.collect()
+        self.assertEqual((result["review"]["required"], result["exit"]), (False, 0))
         self.assertIn("not required (no declared risk)", status.render(result))
 
     def test_a_plan_without_risk_is_the_same(self):
@@ -497,8 +516,9 @@ class TestReviewRequired(Project):
         self.assertIn("review.required: never", status.render(result))
 
     def test_an_existing_stale_or_unapproved_review_fails_even_when_not_required(self):
+        self.plan()
         self.log()
-        self.review()
+        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "tasks.md"], [], "rev", base="main")
         _write(self.root, "b.py", "# changed after approval\n")
         _commit(self.root, "late")
         self.log()
@@ -506,8 +526,9 @@ class TestReviewRequired(Project):
         self.assertEqual(self.collect()["exit"], 1)
 
     def test_an_approved_review_still_stands_when_not_required(self):
+        self.plan()
         self.log()
-        self.review()
+        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "tasks.md"], [], "rev", base="main")
         self.assertEqual(self.collect()["exit"], 0)
 
     def test_a_bad_value_is_a_configuration_error_not_an_ignored_key(self):
