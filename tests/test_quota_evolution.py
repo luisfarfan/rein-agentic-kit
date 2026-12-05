@@ -35,15 +35,6 @@ class QuotaEvolutionTest(unittest.TestCase):
     def test_reset_is_not_negative_consumption(self):
         self.assertIsNone(quota.usage_delta({'codex': {'weekly': 95}}, {'codex': {'weekly': 1}})['codex']['weekly'])
 
-    def test_plan_changes_are_not_cached_and_resets_are_preserved(self):
-        raw = envelope(codex={'status': 'ok', 'weekly': {'usedPercent': 5, 'resetsAt': 123, 'windowMinutes': 10080}})
-        before = quota.snapshot(raw, {'codex': 'Pro'})
-        after = quota.snapshot(raw, {'codex': 'Plus'})
-        self.assertEqual(before['codex']['plan'], 'Pro')
-        self.assertEqual(after['codex']['plan'], 'Plus')
-        self.assertEqual(after['codex']['windows']['weekly']['resetsAt'], 123)
-        self.assertIsNone(after['claude']['plan'])
-
     def test_unknown_ship_capacity_cannot_launch_a_parallel_burst(self):
         from ship_state import ShipState, TaskState
         from ship_decide import decide, Tick, ShipConfig, Dispatch

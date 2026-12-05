@@ -20,7 +20,6 @@ class NativeSkillsTest(unittest.TestCase):
             self.assertTrue(link.is_symlink())
             resolved = (link / 'SKILL.md').resolve(strict=True)
             self.assertEqual(resolved, skill)
-            self.assertEqual((link / 'IMPACT.md').read_text(), (PLUGIN / 'IMPACT.md').read_text())
             relative = re.search(r'\[provider setup\]\(([^)]+)\)', (link / 'SKILL.md').read_text()).group(1)
             # Hosts may normalize a Markdown reference before following symlinks.
             literal_target = Path(os.path.normpath(str(link / relative)))

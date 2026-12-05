@@ -10,8 +10,7 @@ Open the project's actual checkout/worktree in Orca, start your usual Claude or
 Codex session, and describe the task. The current agent inspects the relevant path
 and normally implements natively. It deepens unresolved questions with Discover,
 reusing what it already inspected; planning, independent audit and delegation are
-selected for their actual need. `rein route` and JSON are optional. There is no
-`rein-impact` skill or mandatory sequence of commands.
+selected for their actual need. There is no mandatory sequence of commands.
 
 This behavior needs **one-time project adoption**, not a special prompt on every
 task. Installing the plugin alone exposes capabilities; it does not install a
@@ -36,7 +35,7 @@ instructions so normal checkouts/worktrees inherit them. Do not put only an
 
 The policy presumes the existing skills are discoverable through a supported local
 plugin installation or the repository links described below. Load only a selected
-skill's body/provider guide; never import every SKILL.md or IMPACT.md into startup
+skill's body/provider guide; never import every SKILL.md into startup
 instructions. If a required capability is unavailable, report that limitation;
 do not invent an execution, waive review or bypass quota controls.
 
@@ -140,11 +139,9 @@ Claude↔Codex Quick are still pending. See the
 
 The follow-up [acceptance matrix](research/2026-11-01-evolution/ACCEPTANCE.md)
 records fresh Codex-generated `Repo:` and installed resource checks as PASS, while
-keeping P0 **PARTIALLY ACCEPTED**. Discover now supports bounded natural-language
-investigation and optional v2 evidence reports; `discover-check` checks cited file
-freshness, and `route` produces combined advice without starting execution. See
-the [P1/P2 results](research/2026-11-01-evolution/P1-P2-RESULTS.md) for live examples,
-automated contracts and consumption limitations.
+keeping P0 **PARTIALLY ACCEPTED**. Discover supports bounded natural-language
+investigation. See the [P1/P2 results](research/2026-11-01-evolution/P1-P2-RESULTS.md)
+for live examples, automated contracts and consumption limitations.
 
 The [entry-policy validation](research/2026-11-01-entry/RESULTS.md) uses the actual
 installed wheel and unchanged adoption template. It demonstrates native execution

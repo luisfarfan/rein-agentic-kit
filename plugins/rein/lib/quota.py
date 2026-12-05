@@ -276,32 +276,3 @@ def availability(limits: dict, provider: str, max_pct: float = 90.0) -> str:
         return 'unknown'
     return "available" if any(_percent(block.get(w)) is not None for w in WINDOWS) else "unknown"
 
-
-def snapshot(account_list: dict, plans=None) -> dict:
-    """Sanitized metadata for evidence, with explicit plans when not reported.
-
-    No account IDs, auth, prices, inferred token balances, or private endpoints.
-    Re-read each event; this function holds no plan cache across runs.
-    """
-    limits = checked_limits(account_list)
-    result = account_list.get("result", {}) if isinstance(account_list, dict) else {}
-    raw = result.get("rateLimits", {}) if isinstance(result, dict) else {}
-    raw = raw if isinstance(raw, dict) else {}
-    plans = plans or {}
-    out = {}
-    for provider, usage in limits.items():
-        block = raw.get(provider)
-        block = block if isinstance(block, dict) else {}
-        windows = {}
-        for w in WINDOWS:
-            win = block.get(w)
-            win = win if isinstance(win, dict) else {}
-            windows[w] = {"usedPercent": usage[w], "resetsAt": win.get("resetsAt"),
-                          "windowMinutes": win.get("windowMinutes")}
-        out[provider] = {"status": availability(limits, provider), "windows": windows,
-                         "plan": block.get("planType") or plans.get(provider),
-                         "plan_source": "provider" if block.get("planType") else "configured" if plans.get(provider) else "unknown",
-                         "updatedAt": block.get("updatedAt"), "source": "orca account list"}
-        out[provider]['observation_age_seconds'] = usage.get('_observation_age_seconds')
-        out[provider]['unusable_reason'] = usage.get('_quota_unusable', '')
-    return out

@@ -80,11 +80,9 @@ class TestTheWheelInstallsAndRuns(unittest.TestCase):
                        # cleanly and then has no roles at all -- the whole point of the
                        # command is that it works where Claude Code is not.
                        "rein_kit/skills/rein-role/SKILL.md",
-                       "rein_kit/PROVIDERS.md", "rein_kit/IMPACT.md", "rein_kit/ENTRY.md",
+                       "rein_kit/PROVIDERS.md", "rein_kit/ENTRY.md",
                        "rein_kit/skills/rein-discover/PROVIDERS.md",
-                       "rein_kit/skills/rein-discover/IMPACT.md",
-                       "rein_kit/lib/impact.py", "rein_kit/lib/routing.py",
-                       "rein_kit/lib/evidence.py", "rein_kit/SHIP-WATCH.md",
+                       "rein_kit/SHIP-WATCH.md",
                        "rein_kit/.codex-plugin/plugin.json"):
             self.assertIn(needed, names, f"the wheel is missing {needed}")
 
@@ -112,8 +110,6 @@ for skill in sorted((root / 'skills').glob('*/SKILL.md')):
     link = re.search(r'\\[provider setup\\]\\(([^)]+)\\)', skill.read_text()).group(1)
     provider = skill.parent / link
     assert provider.read_text() == (root / 'PROVIDERS.md').read_text()
-    impact_link = re.search(r'\\[impact routing\\]\\(([^)]+)\\)', provider.read_text()).group(1)
-    assert (provider.parent / impact_link).read_text() == (root / 'IMPACT.md').read_text()
     plugin = next(p for p in skill.resolve().parents if (p / 'bin/rein').is_file())
     run = subprocess.run([sys.executable, str(plugin / 'bin/rein'), 'role', 'reviewer'], capture_output=True, text=True)
     assert run.returncode == 0 and 'never review your own implementation' in run.stdout
@@ -125,30 +121,6 @@ print(json.dumps(checked))
                               cwd=self.tmp, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(len(json.loads(proc.stdout)), 7)
-
-    def test_packaged_router_runs_with_unknown_evidence(self):
-        path = os.path.join(self.tmp, "assessment.json")
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump({}, fh)
-        proc = subprocess.run([os.path.join(self.bin, "rein"), "route", path,
-                               "--agent", "codex"], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        decision = json.loads(proc.stdout)
-        self.assertEqual(decision["status"], "investigate")
-        self.assertEqual(decision["execution"], "native")
-        self.assertEqual(decision["quota_snapshot"]["codex"]["status"], "unknown")
-
-    def test_packaged_discovery_checks_real_file_evidence(self):
-        from tests.test_discovery_v2 import case, FIXTURES
-        path = os.path.join(self.tmp, 'discovery.json')
-        with open(path, 'w') as fh:
-            json.dump(case('easy'), fh)
-        proc = subprocess.run([os.path.join(self.bin, 'rein'), 'discover-check', path,
-                               '--root', str(FIXTURES / 'easy')], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        report = json.loads(proc.stdout)
-        self.assertEqual(report['discovery'], 'sufficient')
-        self.assertEqual(report['classification']['risk']['level'], 'low')
 
     def test_it_declares_no_runtime_dependencies(self):
         """A tool that runs inside other people's projects must not fight

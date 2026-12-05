@@ -15,7 +15,7 @@ scope, gates, guard checks, review independence, or authorization.
   precedence. This plugin does not install or replace project instructions. The
   packaged ENTRY.md is a small, optional project-adoption template; plugin
   installation alone does not activate it. Keep one body in AGENTS.md, imported
-  by CLAUDE.md when needed; do not import all skills or IMPACT.md at startup.
+  by CLAUDE.md when needed; do not import all skills at startup.
 - Ordinary implementation stays in the current session when sufficient.
   Quick and Ship explicitly delegate through Orca; either initiating provider
   can pass `--agent claude` or `--agent codex`, and an explicit `--model`.
@@ -40,7 +40,6 @@ scope, gates, guard checks, review independence, or authorization.
 - `rein status` (read-only; exit 0 the evidence stands, 1 missing or stale, 126 undeterminable)
   says what evidence stands for the current tree and where each piece comes from.
 
-Before implementation, reuse or inspect relevant code and impact in this session. For
-routing that benefits from a reusable record, optionally use [impact routing](IMPACT.md) and `rein route` to explain the
-choice. Keep ordinary work native; an explicit Quick/Ship request selects its
-existing delegated contract. Reconsider when evidence changes.
+Before implementation, reuse or inspect relevant code and impact in this session. Keep
+ordinary work native; an explicit Quick/Ship request selects its existing delegated
+contract. Reconsider when evidence changes.

@@ -163,8 +163,6 @@ rein detect      # resolved stack + commands as JSON (config > task runner > aut
                  # `capabilityScope` separates tools on this machine from what this repo has. No `graphify`,
                  # `serena` or `codegraph` probes.
 rein tasks       # the plan, parsed (--change <name> for openspec, --source, --path)
-rein route assessment.json --agent codex  # evidence-backed advice; no dispatch
-rein discover-check report.json --root .  # check cited evidence; read-only
 rein context     # detect + plan in ONE round-trip
 rein verify      # actually RUN each resolved command and report the truth — an inference is not a fact
                  # exit 0 when every command could be INVOKED, even if a suite ran and failed
@@ -335,8 +333,7 @@ Eligibility on a reported window does not guarantee capacity for a whole task.
 When no candidate is eligible, Ship asks the owner to retry or pause. Retry can
 resume after a new usable observation; retrying the same stale data grants no
 capacity. `orca account list` can return cached observations and is not a verified
-force-refresh mechanism. See the [quota guidance](../plugins/rein/IMPACT.md) and
-[observed limits](research/2026-11-01-followup/RESULTS.md).
+force-refresh mechanism. See the [observed limits](research/2026-11-01-followup/RESULTS.md).
 
 ### Per-worktree environment (`gate.env`)
 
