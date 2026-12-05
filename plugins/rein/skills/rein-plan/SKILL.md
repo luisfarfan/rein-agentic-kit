@@ -86,10 +86,10 @@ Usage: `/rein:rein-plan <change-name> [description]`
 ## What makes a task good
 
 - **Runnable** `Verification:` lines (all run, in order), or `Human review: true`. Prefer a **test
-  target** (a path, optionally `::test_id`) to a command or prose: Rein composes it with
-  `commands.testOne`. A target the task will create must lie inside its `Paths`
-  or a dependency's, so list its tests there; plan-check blocks one neither on disk nor promised,
-  and one that runs no test proves nothing.
+  target** (a path, optionally `::test_id`) where `testOne` takes files (Python, JS/TS); elsewhere
+  (cargo, go) write a backticked command: a bare path is a plan-check finding. A target the task
+  will create must lie inside its `Paths` or a dependency's; plan-check blocks one neither on disk
+  nor promised; one that runs no test proves nothing.
 - `Verification [full]:` only for what a task-tier check cannot show (build, e2e, whole suite):
   `rein status` exits 1 until a gate passed that exact command.
 - `Unit:` groups tasks of one repo that share context: one native implementer, one gate after its

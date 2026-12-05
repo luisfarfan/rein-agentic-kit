@@ -922,7 +922,8 @@ def run_task_verification(command: str, path: str, timeout: float, env: dict = N
     if res.execution.get("executionState") == "queue_timeout":
         return _execution.QUEUE_EXIT, res.error
     if res.outcome == _verify.OUTCOME_OK:
-        if _verify._looks_like_synthetic_target_noise("\n".join(res.output_head)):
+        if (_verify._looks_like_synthetic_target_noise("\n".join(res.output_head))
+                or _verify.selected_no_tests(res.output)):
             if result is not None:
                 result["outcome"] = "proves_nothing"
             return 1, "the verification selected no tests"

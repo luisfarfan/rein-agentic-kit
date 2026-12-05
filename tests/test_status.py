@@ -39,6 +39,7 @@ class Project(unittest.TestCase):
         git(self.root, "init", "-q", "-b", "main")
         write(self.root, "a.py", "# a\n")
         write(self.root, "b.py", "# b\n")
+        write(self.root, "flow.config.json", json.dumps({"commands": {"test": "true"}}))  # status needs one (F06)
         self.base = commit(self.root, "base")
         git(self.root, "checkout", "-q", "-b", "feature")
         write(self.root, "a.py", "# a changed\n")
@@ -136,10 +137,10 @@ class TestVerification(Project):
 
     def test_the_ship_log_of_a_change_is_read_too(self):
         path = gate_log.ship_log_path(gate_log.ship_state_path(self.root, "demo"))
-        gate_log.append(path, {"kind": "task", "exit": 0, "tier": "task", "slots": [slot()]}, root=self.root)
+        gate_log.append(path, {"kind": "task", "exit": 0, "tier": "full", "slots": [slot()]}, root=self.root)
         shutil.rmtree(self.logs, ignore_errors=True)
         v = self.collect()["verification"]
-        self.assertEqual((v["state"], v["tier"]), ("passed", "task"))
+        self.assertEqual((v["state"], v["tier"]), ("passed", "full"))
 
     def test_a_checkout_git_cannot_read_cannot_be_determined(self):
         plain = os.path.join(self.tmp, "plain")
@@ -214,6 +215,8 @@ class TestExitCodes(Project):
         self.assertIn("attested locally", proc.stdout)
 
     def test_1_when_something_is_missing(self):
+        write(self.root, "flow.config.json", json.dumps({"commands": {"test": "true"}, "review": {"required": "always"}}))
+        commit(self.root, "review is required")
         self.log()
         proc = self.run_cli()
         self.assertEqual(proc.returncode, 1, proc.stdout)

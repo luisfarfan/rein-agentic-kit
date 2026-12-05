@@ -20,6 +20,7 @@ import subprocess
 import unicodedata
 
 import detect as _detect
+import integration_ready as _ready
 
 MAX_LINES = 40         # the whole section, header included
 INLINE_CAP = 300       # a command longer than this is named, never cut: a half command misleads
@@ -109,11 +110,21 @@ def gather(root: str, integration: str = "", env_lines=(), ref: str = "", integr
         if isinstance(raw, str) and raw.strip():
             facts["commands"][slot] = {"cmd": raw.strip(), "source": str(sources.get(slot) or "")}
     worktree = resolved.get("worktree") if isinstance(resolved.get("worktree"), dict) else {}
-    branch = integration or worktree.get("baseBranch") or ""
+    branch, how = integration or "", integration_source
+    if not branch:
+        # The one rule every caller shares; a branch it cannot decide (or finds ambiguous) is left out.
+        try:
+            decided = _ready.resolve_branch(root, resolved.get("gate") and {"gate": resolved["gate"]} or {},
+                                            with_ref=False)
+        except Exception:  # noqa: BLE001
+            decided = {}
+        branch = decided.get("name") or ""
+        how = "integration_ready.resolve_branch (%s)" % decided.get("source") if branch else ""
+        if not branch and decided.get("source") != "ambiguous":
+            branch, how = worktree.get("baseBranch") or "", "flow.config.json worktree.baseBranch"
     facts["integration"] = branch.strip() if isinstance(branch, str) else ""
     if facts["integration"]:
-        facts["integrationSource"] = (integration_source if integration
-                                      else "flow.config.json worktree.baseBranch")
+        facts["integrationSource"] = how
     facts["env"] = [str(x) for x in env_lines or () if str(x).strip()]
     try:
         facts["rules"] = rule_files(root, ref)

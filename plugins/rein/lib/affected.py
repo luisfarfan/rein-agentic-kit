@@ -27,6 +27,11 @@ from flow.config.json, per language, or is detected:
 Nothing selected runs nothing at task level (lint and typecheck still run).
 More than `affectedMax` files, a change to dependencies or test configuration,
 or a strategy that cannot be applied runs the full `test` slot instead.
+
+"Nothing selected" is an answer only about files the mapper can reason about: Python and JS/TS
+sources, and files that are plainly not code (prose, media). In a stack other than Python or Node
+a changed file outside those (a Rust or Go source, a manifest, a script) runs the full `test` slot:
+the sibling-file convention does not describe where such a stack keeps its tests.
 """
 
 from __future__ import annotations
@@ -68,6 +73,15 @@ _ALIASES = {"node": ("node", "typescript", "javascript", "ts", "js"), "python": 
 _EXEC = {"pnpm": "pnpm exec", "yarn": "yarn", "bun": "bunx", "npm": "npx"}
 
 STRATEGIES = ("pytest", "vitest", "jest", "testOne", "angular", "full")
+
+# Files that plainly are not code: no test can depend on them through the mapper's reasoning. Nothing
+# else outside Python/JS sources qualifies (a manifest, a script or a data file can be a test's input).
+_NON_CODE_EXT = frozenset((".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".org", ".pdf",
+                           ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg",
+                           ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".mov", ".wav"))
+_NON_CODE_NAMES = frozenset(("LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTORS", "CODEOWNERS",
+                             "README", "CHANGELOG", ".GITIGNORE", ".GITATTRIBUTES", ".EDITORCONFIG", ".GITKEEP"))
+_MAPPER_BASED = ("pytest", "testOne", "vitest", "jest")
 
 
 def settings(resolved: dict) -> dict:
@@ -166,6 +180,50 @@ def strategy(resolved: dict, base: str = "") -> str:
     if "{target}" in (commands.get("testOne") or ""):
         return "testOne"  # any runner: the mapped test files through its own testOne
     return "full"
+
+
+def maps_stack(resolved: dict) -> bool:
+    """Whether this project's tests are the kind the mapper reasons about (Python, Node): there the
+    mapper's answer for any changed file stands as it always has."""
+    return _language(resolved) in _ALIASES
+
+
+def _mappable(path: str) -> bool:
+    """A file the mapper can reason about: a Python or JS/TS source, or one that is plainly not code."""
+    name = posixpath.basename(path)
+    if name.endswith(".py") or name.endswith(_JS_EXT):
+        return True
+    stem = name.upper().split(".", 1)[0] if not name.startswith(".") else name.upper()
+    return (posixpath.splitext(name)[1].lower() in _NON_CODE_EXT or stem in _NON_CODE_NAMES
+            or stem.startswith(("LICENSE", "LICENCE")))
+
+
+def unmapped(resolved: dict, changed: list) -> list:
+    """The changed files the mapper cannot reason about, for a project whose stack it does not map.
+    Always empty for Python and Node, whose behaviour is unchanged."""
+    if maps_stack(resolved):
+        return []
+    return sorted(p for p in changed if not _mappable(p))
+
+
+def describe(resolved: dict, base: str = "") -> dict:
+    """What the task gate does for this project, from the same decision `compute` makes:
+    `{"strategy", "unmapped": "full" | "selection", "text"}`. `unmapped` is what happens to a changed
+    file the mapper cannot reason about: the whole `test` slot runs ("full"), or the strategy's own
+    selection stands ("selection"). The text is what `rein detect` announces."""
+    how = strategy(resolved, base)
+    if how == "full":
+        return {"strategy": how, "unmapped": "full", "text": "the task gate runs the whole suite"}
+    if how in _MAPPER_BASED or "{tests}" in how:
+        if maps_stack(resolved):
+            return {"strategy": how, "unmapped": "selection",
+                    "text": "the task gate runs only the tests the change reaches (%s); "
+                            "a change that reaches none runs none" % how}
+        return {"strategy": how, "unmapped": "full",
+                "text": "the task gate runs the whole suite unless every changed file is Python/JS source or "
+                        "plainly not code (those select only the tests they reach)"}
+    return {"strategy": how, "unmapped": "selection",
+            "text": "the task gate runs the tests the declared strategy selects (%s)" % how}
 
 
 # -- file helpers -------------------------------------------------------------
@@ -542,6 +600,12 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
                 one = broad
                 out["reason"] += "; using the larger affected-test command (over %d specs)" % limit
         return run(targets, expand_target(one, targets), one)
+    if how in _MAPPER_BASED or "{tests}" in how:
+        odd = unmapped(resolved, rel)
+        if odd:
+            return full("%d changed file(s) the affected-test mapper cannot map to a test (%s%s): "
+                        "the whole test command runs" % (len(odd), ", ".join(odd[:5]),
+                                                         ", ..." if len(odd) > 5 else ""))
     if how in ("pytest", "testOne"):
         one = commands.get("testOne") or ""
         if "{target}" not in one:

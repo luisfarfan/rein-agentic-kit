@@ -376,7 +376,12 @@ def cmd_verify(argv: list[str]) -> int:
                 print(f"\n  UNUSABLE: {', '.join(report['unusable'])} — these cannot confirm their "
                       f"own criteria, so an implementer would 'pass' without proving anything")
             elif not report["waiting"]:
-                print("\n  every verification can prove something (failing is fine; proving nothing is not)")
+                skipped = [t for t, r in report["results"].items() if r["outcome"] == _verify.OUTCOME_SKIPPED]
+                if skipped:
+                    print(f"\n  NOT RUN: {', '.join(skipped)} -- no command ran for them, so nothing here shows "
+                          f"they can prove anything")
+                else:
+                    print("\n  every verification can prove something (failing is fine; proving nothing is not)")
             if report["waiting"]:
                 print(f"\n  WAITING FOR CAPACITY: {', '.join(report['waiting'])} — rerun when the scheduler has capacity")
         # A normal failing assertion is expected before implementation. Capacity
@@ -539,6 +544,10 @@ def cmd_gate(argv: list[str]) -> int:
     decision = _gate.decide_gate(report, review=review, require_review=require_review,
                                  verify_policy=policy, serve=serve, render=render,
                                  allow_empty=tier == "task" and "--keep-policy" not in argv)
+    if (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
+            and not ((resolved.get("commands") or {}).get("test") or "").strip()):
+        decision["reason"] = ("no test command resolves for this project (stack %s) -- set commands.test in "
+                              "flow.config.json; nothing was verified, so nothing is proven" % (resolved.get("stack") or "unknown"))
     unprepared = next((r.get("error") for r in report["results"].values()
                        if str(r.get("error") or "").startswith("gate.prepare failed")), "")
     if unprepared and decision["decision"] == _gate.GATE_SETUP:
@@ -737,6 +746,8 @@ def cmd_plan_check(argv: list[str]) -> int:
             findings += _plan_check.unbacked_findings(text, plan_root, repo_paths=repo_paths)
             # A Verification that is the repo's own full verification: Ship defers it (never BLOCKING).
             findings += _plan_check.candidate_findings(text, plan_root, repo_paths=repo_paths)
+            # A bare test path where testOne is not known to take one (cargo, go): write a command.
+            findings += _plan_check.target_findings(text, plan_root, repo_paths=repo_paths)
     # Scoped to the tasks this run will actually execute: a BLOCKING finding
     # pinned to a task nobody will touch cannot waste an implementer, and
     # stopping for it is the false stop the scoping exists to prevent. A
@@ -911,6 +922,19 @@ def cmd_review(argv: list[str]) -> int:
 
 def cmd_status(argv: list[str]) -> int:
     """What evidence stands for this tree. Read-only: it runs no check and writes nothing."""
+    # An option REIN does not know is a usage error, not a default report about something else.
+    usage = "usage: rein status [root] [--change <name>] [--base <ref>] [--json]"
+    for i, arg in enumerate(argv):
+        name, eq, inline = arg.partition("=")
+        if not arg.startswith("-") or (name == "--json" and not eq):
+            continue
+        if name not in ("--root", "--change", "--base"):
+            print(f"rein status: unknown option {arg}\n{usage}")
+            return 2
+        value = inline if eq else (argv[i + 1] if i + 1 < len(argv) else "")
+        if not value or value.startswith("-"):
+            print(f"rein status: {name} needs a value\n{usage}")
+            return 2
     root = _opt(argv, "root") or _positional(argv) or "."
     result = _status.collect(root, _opt(argv, "change"), _opt(argv, "base"))
     print(json.dumps(result, indent=2) if "--json" in argv else _status.render(result))
@@ -1195,6 +1219,8 @@ def cmd_doctor(argv: list[str]) -> int:
             print(f"    WARNING: {w}")
     for problem in resolved.get("gateErrors") or ():
         print(f"    CONFIG ERROR: {problem} -- `rein gate` refuses to run until it is fixed")
+    for problem in resolved.get("reviewErrors") or ():
+        print(f"    CONFIG ERROR: {problem} -- `rein status` exits 126 until it is fixed")
     serve = resolved.get("serve")
     if serve is not None:
         serve_cmd = serve["command"] or miss
@@ -1799,6 +1825,34 @@ COMMANDS = {
 }
 
 
+# argparse prints their own help and exits before anything is read or run.
+_OWN_HELP = ("discover-check", "route", "token-report")
+
+
+def _command_usage(name: str) -> str:
+    """The USAGE paragraph(s) of `rein <name>`, or a one-line usage, and where the rest is documented."""
+    lines, keep = [], False
+    for line in USAGE.splitlines():
+        if line.startswith("  rein "):
+            keep = line.split()[1] == name
+        elif line and not line.startswith(" "):
+            keep = False
+        if keep:
+            lines.append(line)
+    text = "\n".join(lines).rstrip() or f"  rein {name} [options]"
+    return f"usage:\n{text}\n\nSee docs/reference.md for the full contract of `rein {name}`."
+
+
+def _wants_help(args: list[str]) -> bool:
+    """`--help` or `-h` among the arguments (before a literal `--`): no command acts on them."""
+    for arg in args:
+        if arg == "--":
+            return False
+        if arg in ("--help", "-h"):
+            return True
+    return False
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE)
@@ -1811,6 +1865,9 @@ def main(argv: list[str]) -> int:
         print(f"unknown subcommand: {argv[0]}\n")
         print(USAGE)
         return 2
+    if argv[0] not in _OWN_HELP and _wants_help(argv[1:]):
+        print(_command_usage(argv[0]))  # before dispatch: help must never run the command or log a gate
+        return 0
     return handler(argv[1:])
 
 

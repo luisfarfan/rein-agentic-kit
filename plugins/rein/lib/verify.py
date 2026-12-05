@@ -149,6 +149,38 @@ _NO_REAL_TARGET_PATTERNS = (
 def _looks_like_synthetic_target_noise(text: str) -> bool:
     return any(p.search(text) for p in _NO_REAL_TARGET_PATTERNS)
 
+
+# Zero-test outcomes of runners whose exit code stays 0. Read over the WHOLE output (cargo prints
+# `running 0 tests` after pages of `Compiling` lines), and only through line-anchored runner
+# summaries, which a test's own name or output cannot imitate by accident.
+_CARGO_RUNNING = re.compile(r"^running (\d+) tests?\s*$", re.MULTILINE)
+_CARGO_RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed;", re.MULTILINE)
+_GO_PACKAGE = re.compile(r"^(?:ok|FAIL|\?)[ \t]+\S+[ \t]+.*$", re.MULTILINE)
+_GO_NOTHING = ("[no test files]", "[no tests to run]")
+_GO_FILTER_WARNING = "testing: warning: no tests to run"
+
+
+def selected_no_tests(output) -> bool:
+    """Whether a run that exited 0 selected no test at all, by what cargo (libtest) or go prints.
+
+    cargo: every `test result:` line (one per test binary and doctest run) counts no passed or failed
+    test (`0 passed; 0 failed`, a filter that matched nothing or only `#[ignore]`d tests); without a
+    result line, every `running N tests`. go: every package line is `[no test files]` or
+    `[no tests to run]` (a `-run` filter that matched nothing). Anything else, an unknown runner
+    included, is not judged here."""
+    if not isinstance(output, str) or not output:
+        return False
+    results = _CARGO_RESULT.findall(output)
+    if results:
+        return all(int(passed) + int(failed) == 0 for passed, failed in results)
+    running = _CARGO_RUNNING.findall(output)
+    if running:
+        return all(int(n) == 0 for n in running)
+    packages = _GO_PACKAGE.findall(output)
+    if packages:
+        return all(any(marker in line for marker in _GO_NOTHING) for line in packages)
+    return _GO_FILTER_WARNING in output and "--- " not in output
+
 # `serve` is a long-running dev server, not a run-to-completion command --
 # running it here would just burn the whole timeout every time. `rein
 # serve-probe` already verifies it (TCP-ready polling), so `verify` reports it
@@ -548,10 +580,11 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
                 actual_cmd = cmd.replace("{target}", shlex.quote(tmp_target))
             result = run_one(slot, actual_cmd, root, timeout, configured=cmd, env=env, execution=execution,
                              fresh=used_synthetic_target)
-            if (
-                used_synthetic_target
-                and result.outcome == OUTCOME_FAILED
-                and _looks_like_synthetic_target_noise("\n".join(result.output_head))
+            if used_synthetic_target and (
+                (result.outcome == OUTCOME_FAILED
+                 and _looks_like_synthetic_target_noise("\n".join(result.output_head)))
+                # cargo and go exit 0 for a target that selects nothing: that is no pass either.
+                or (result.outcome == OUTCOME_OK and selected_no_tests(result.output))
             ):
                 # The runner ran fine and reported, in its own well-known
                 # words, that the SYNTHETIC target had nothing to run -- that
@@ -868,6 +901,8 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
         proves_nothing = res.outcome != OUTCOME_NOT_INVOCABLE and (
             _looks_like_synthetic_target_noise(text)
             or (looks_like_pytest and res.exit_code == 5)
+            # cargo and go exit 0 when nothing was selected: read the whole capture, passes only.
+            or (res.outcome == OUTCOME_OK and selected_no_tests(res.output))
         )
         outcome = OUTCOME_PROVES_NOTHING if proves_nothing else res.outcome
         return {

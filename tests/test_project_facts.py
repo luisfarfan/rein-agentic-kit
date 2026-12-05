@@ -112,9 +112,9 @@ class TestTheMotiveShape(ProjectFactsCase):
         self.assertEqual(ci, [{"what": "CI and integration queue",
                                "consequence": "certification is local and nothing enforces it"}])
 
-    def test_no_affected_strategy_says_the_whole_suite_runs(self):
+    def test_an_unmapped_stack_says_the_whole_suite_runs_for_what_it_cannot_map(self):
         [item] = [u for u in self.facts["unknown"] if u["what"] == "gate.affected strategy"]
-        self.assertEqual(item["consequence"], "the task gate runs the whole suite")
+        self.assertEqual(item["consequence"], "the task gate runs the whole suite unless every changed file is Python/JS source or plainly not code (those select only the tests they reach)")
 
     def test_detection_wrote_nothing(self):
         before = sorted(self.repo_.git("status", "--porcelain", "--ignored").splitlines())
@@ -326,7 +326,7 @@ class TestVerified(ProjectFactsCase):
         repo = self.repo({"Cargo.toml": CARGO_PACKAGE})
         gate_cache.record_pass("app", "test", "cargo test", 230.0)
         [item] = [u for u in repo.facts()["unknown"] if u["what"] == "gate.affected strategy"]
-        self.assertEqual(item["consequence"], "the task gate runs the whole suite (median 230s over its last 1 pass(es))")
+        self.assertEqual(item["consequence"], "the task gate runs the whole suite unless every changed file is Python/JS source or plainly not code (those select only the tests they reach) (median 230s over its last 1 pass(es))")
 
     def test_a_pass_of_another_command_is_not_this_ones(self):
         repo = self.repo({"Cargo.toml": CARGO_PACKAGE})
