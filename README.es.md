@@ -208,13 +208,13 @@ Para instalarla desde este checkout en un entorno aislado:
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install .
-.venv/bin/rein doctor .
+.venv/bin/rein context .
 ```
 
 También puedes ejecutar el código directamente:
 
 ```sh
-python3 plugins/rein/bin/rein doctor .
+python3 plugins/rein/bin/rein context .
 ```
 
 La CLI instalada está disponible para terminales normales con
@@ -226,7 +226,7 @@ Ship no necesita un agente supervisor: `rein watch <cambio> --root <root>` esper
 gastar turnos y las preguntas quedan pendientes hasta que respondas. Si la sesión se
 reactiva sola depende del host: consulta la [supervisión](plugins/rein/SHIP-WATCH.md).
 Ship se ejecuta dentro de un terminal de Orca; `rein ship <change> --detach` abre
-ese terminal. Las comprobaciones locales, como `doctor`, `detect` y `gate`, pueden
+ese terminal. Las comprobaciones locales, como `context`, `plan` y `gate`, pueden
 usarse sin Orca.
 
 ## Configuración y comprobaciones
@@ -241,9 +241,9 @@ La [configuración de ejemplo](plugins/rein/flow.config.example.json) y la
 el entorno por worktree, los límites de ejecución y las protecciones.
 
 ```sh
-rein doctor .                            # Examinar stack, comandos y configuración
+rein context .                           # Qué sabe REIN del proyecto, y cómo
 rein gate .                              # Ejecutar comprobaciones y decidir si pasan
-rein plan-check tasks.md --root . --gate  # Validar mecánicamente un plan
+rein plan --plan tasks.md --gate         # Validar mecánicamente un plan
 rein review check                        # Consultar si la revisión sigue vigente
 rein watch mi-cambio --root /repo/plan   # Espera sin gastar turnos hasta una pregunta o el final
 ```

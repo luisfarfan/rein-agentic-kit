@@ -205,13 +205,13 @@ To install from this checkout in an isolated environment:
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install .
-.venv/bin/rein doctor .
+.venv/bin/rein context .
 ```
 
 You can also run the source directly:
 
 ```sh
-python3 plugins/rein/bin/rein doctor .
+python3 plugins/rein/bin/rein context .
 ```
 
 For ordinary terminals, install the CLI with `uv tool install rein-agentic-kit`
@@ -223,7 +223,7 @@ Ship needs no supervising agent. `rein watch <change> --root <root>` waits witho
 model turns, and questions stay pending until you answer them. Whether a session
 wakes up by itself depends on the host: see [supervision](plugins/rein/SHIP-WATCH.md).
 Ship runs inside an Orca terminal; `rein ship <change> --detach` opens that
-terminal. Local checks such as `doctor`, `detect`, and `gate` work without Orca.
+terminal. Local checks such as `context`, `plan`, and `gate` work without Orca.
 
 ## Configuration and checks
 
@@ -237,9 +237,9 @@ The [example configuration](plugins/rein/flow.config.example.json) and
 per-worktree environments, execution limits, and protections.
 
 ```sh
-rein doctor .                            # Inspect stack, commands, and configuration
+rein context .                           # What REIN knows about the project, and how
 rein gate .                              # Run checks and decide whether they pass
-rein plan-check tasks.md --root . --gate  # Check a plan mechanically
+rein plan --plan tasks.md --gate         # Check a plan mechanically
 rein review check                        # Check whether the review is still current
 ```
 

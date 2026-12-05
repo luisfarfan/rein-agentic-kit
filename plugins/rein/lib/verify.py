@@ -640,7 +640,7 @@ def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[
 
 
 # ------------------------------------------------------------------- state --
-# Persisted OUTSIDE the repo (under ~/.claude/rein/) so `rein doctor` can report the last-known verification
+# Persisted OUTSIDE the repo (under ~/.claude/rein/) so `rein context` can report the last-known verification
 # state without running anything itself -- and so `verify` writing this file
 # is never mistaken for "this module never touches `root` itself" (D2):
 # nothing in THIS module ever writes under `root` -- the resolved commands it

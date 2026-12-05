@@ -94,9 +94,9 @@ class TestCoreCommandsLoadNoDriver(unittest.TestCase):
 
     def test_core_commands_never_import_a_driver_module(self):
         plan = os.path.join(self.root, "tasks.md")
-        for argv in (("detect", self.root), ("doctor", self.root), ("doctor", self.root, "--json"),
+        for argv in (("context", self.root), ("context", self.root, "--json"),
                      ("env", self.root),
-                     ("tasks", self.root), ("plan-check", self.root), ("plan-check", plan),
+                     ("plan", self.root), ("plan", "--plan", plan, "--check"), ("plan", "--plan", plan, "--gate"),
                      ("review", self.root), ("verify", self.root),
                      ("gate", self.root), ("status", self.root), ("status", self.root, "--json")):
             with self.subTest(argv=argv[0] + " " + " ".join(a for a in argv[1:] if a != self.root)):

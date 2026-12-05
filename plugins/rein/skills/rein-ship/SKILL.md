@@ -18,7 +18,7 @@ Pass `--model` only if named.
 
 ## Steps
 
-1. Check `rein tasks <root> --change <change>` (default root `.`).
+1. Check `rein plan <root> --change <change>` (default root `.`).
    No plan: stop, suggest `/rein:rein-plan`.
 2. Run `rein ship <change> --root <root> --detach` with the mapped flags. On refusal,
    show the output; never retry, never run the loop in this session. Only the owner may

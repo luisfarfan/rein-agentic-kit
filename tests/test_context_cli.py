@@ -1,6 +1,6 @@
-"""Subprocess-level tests for `rein doctor`'s per-command verification line
+"""Subprocess-level tests for `rein context`'s per-command verification line
 (finding 1, round-1 review of T002/T004): a persisted `rein verify` report
-must only be trusted when it was recorded against the SAME command `doctor`
+must only be trusted when it was recorded against the SAME command `context`
 is currently printing -- a `flow.config.json` edit, a lockfile-driven
 autodetect change, or a newly-set `subproject` key can all rewrite the
 resolved command out from under an already-persisted report.
@@ -26,7 +26,7 @@ REIN_BIN = os.path.join(REPO_ROOT, "plugins", "rein", "bin", "rein")
 REIN_PLUGIN_DIR = os.path.join(REPO_ROOT, "plugins", "rein")
 
 
-class DoctorCliFixture(unittest.TestCase):
+class ContextCliFixture(unittest.TestCase):
     """A tmp HOME (own ~/.claude/rein/verify) and a throwaway project root."""
 
     def setUp(self):
@@ -62,26 +62,26 @@ class DoctorCliFixture(unittest.TestCase):
             timeout=30,
         )
 
-    def _doctor_line_for(self, stdout: str, slot: str) -> str:
+    def _line_for(self, stdout: str, slot: str) -> str:
         for line in stdout.splitlines():
             if re.match(rf"^\s*{re.escape(slot)}\s", line):
                 return line
-        self.fail(f"no doctor line for slot {slot!r} in:\n{stdout}")
+        self.fail(f"no context line for slot {slot!r} in:\n{stdout}")
 
 
-class TestFreshVerificationIsShown(DoctorCliFixture):
+class TestFreshVerificationIsShown(ContextCliFixture):
     def test_outcome_shown_right_after_verify(self):
         verify = self._run("verify", self.root)
         self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
 
-        doctor = self._run("doctor", self.root)
+        doctor = self._run("context", self.root)
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
-        line = self._doctor_line_for(doctor.stdout, "test")
-        self.assertIn("verified: ok (exit=0)", line)
+        line = self._line_for(doctor.stdout, "test")
+        self.assertIn("rein verify: ok (exit=0)", line)
         self.assertNotIn("stale", line)
 
 
-class TestChangedCommandIsStale(DoctorCliFixture):
+class TestChangedCommandIsStale(ContextCliFixture):
     def test_command_changed_underneath_reports_stale_not_the_old_outcome(self):
         verify = self._run("verify", self.root)
         self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
@@ -92,22 +92,23 @@ class TestChangedCommandIsStale(DoctorCliFixture):
         self._write_script("other.sh", "#!/bin/sh\nexit 0\n")
         self._write_config({"commands": {"test": "./other.sh"}})
 
-        doctor = self._run("doctor", self.root)
-        line = self._doctor_line_for(doctor.stdout, "test")
-        self.assertIn("verified: stale", line)
-        self.assertIn("`rein verify` last ran", line)
+        doctor = self._run("context", self.root)
+        line = self._line_for(doctor.stdout, "test")
+        self.assertIn("rein verify: stale", line)
+        self.assertIn("the command changed", line)
         # Must NOT assert the old (now-stale) outcome as if it still applied.
-        self.assertNotIn("verified: ok (exit=0)", line)
+        self.assertNotIn("rein verify: ok (exit=0)", line)
 
 
-class TestNeverVerifiedIsUnknown(DoctorCliFixture):
-    def test_no_prior_verify_reports_unknown(self):
-        doctor = self._run("doctor", self.root)
-        line = self._doctor_line_for(doctor.stdout, "test")
-        self.assertIn("verified: unknown -- run `rein verify`", line)
+class TestNeverVerifiedSaysNothingAboutIt(ContextCliFixture):
+    def test_no_prior_verify_reports_only_where_the_command_came_from(self):
+        doctor = self._run("context", self.root)
+        line = self._line_for(doctor.stdout, "test")
+        self.assertNotIn("rein verify", line)
+        self.assertIn("declared", line)
 
 
-class TestTestOneStaysCurrentDespiteSyntheticTargetPath(DoctorCliFixture):
+class TestTestOneStaysCurrentDespiteSyntheticTargetPath(ContextCliFixture):
     """The regression this fix specifically has to avoid: comparing against
     the EXECUTED command (which embeds a fresh temp path every run) would
     make every `testOne` verification report stale forever, even when
@@ -119,7 +120,7 @@ class TestTestOneStaysCurrentDespiteSyntheticTargetPath(DoctorCliFixture):
         verify = self._run("verify", self.root)
         self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
 
-        doctor = self._run("doctor", self.root)
-        line = self._doctor_line_for(doctor.stdout, "testOne")
-        self.assertIn("verified: ok (exit=0)", line)
+        doctor = self._run("context", self.root)
+        line = self._line_for(doctor.stdout, "testOne")
+        self.assertIn("rein verify: ok (exit=0)", line)
         self.assertNotIn("stale", line)

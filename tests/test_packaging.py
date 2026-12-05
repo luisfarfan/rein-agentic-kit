@@ -85,7 +85,7 @@ class TestTheWheelInstallsAndRuns(unittest.TestCase):
     def test_the_packaged_cli_is_the_same_code_as_the_plugins(self):
         """The whole reason the entry point loads bin/rein instead of reimplementing
         it: two channels that drift are worse than one channel."""
-        args = ["detect", REPO, "--json"]
+        args = ["context", REPO, "--json"]
         packaged = subprocess.run([os.path.join(self.bin, "rein"), *args],
                                   capture_output=True, text=True)
         plugin = subprocess.run(
@@ -93,7 +93,10 @@ class TestTheWheelInstallsAndRuns(unittest.TestCase):
             capture_output=True, text=True,
         )
         self.assertEqual(packaged.returncode, 0, packaged.stderr)
-        self.assertEqual(json.loads(packaged.stdout), json.loads(plugin.stdout))
+        # Where each installation lives is the one thing that legitimately differs.
+        packaged_json, plugin_json = json.loads(packaged.stdout), json.loads(plugin.stdout)
+        packaged_json.pop("rein"), plugin_json.pop("rein")
+        self.assertEqual(packaged_json, plugin_json)
 
     def test_installed_skills_resolve_resources_and_cli_without_source_tree(self):
         # Follow actual Markdown links from the installed wheel, not source symlinks.

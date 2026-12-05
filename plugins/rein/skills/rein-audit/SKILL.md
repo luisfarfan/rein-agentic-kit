@@ -16,7 +16,7 @@ Usage: `/rein:rein-audit [change-name]`
 
 ## Steps
 
-1. Load the plan (`rein tasks <root> --change <name>`) and the real diff:
+1. Load the plan (`rein plan <root> --change <name>`) and the real diff:
    `git diff <base>...<branch>`.
 2. **Mechanical part.** Run `rein gate <worktree>` — under `rein ship`, the exact command your
    brief gives for each worktree — never the raw test, lint or typecheck commands, and never

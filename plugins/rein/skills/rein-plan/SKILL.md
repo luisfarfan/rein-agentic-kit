@@ -14,7 +14,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
 
 ## Steps
 
-1. Resolve: `rein detect .` (project), `rein tasks .` (plan).
+1. Resolve: `rein context .` (project), `rein plan .` (plan).
 2. Understand the request with bounded searches; if scope, an interface or a trade-off is
    ambiguous, **ask now**.
 3. **`Repo:` is the registered Orca name, never a path.** One repo: write to the plan file
@@ -61,7 +61,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
    `Gate config: <path>`. Decisions only where a worker could reverse a choice unnoticed.
 5. **Critique the draft before it is shown or written.** UNCONDITIONAL: every invocation, never
    behind a flag, never only when the user asks for it.
-   a. Save the draft to a scratch file (`mktemp`) and run `rein plan-check --gate <file> --root <plan root>`.
+   a. Save the draft to a scratch file (`mktemp`) and run `rein plan --gate --plan <file> --root <plan root>`.
       Exit 1 means a BLOCKING finding; show `IMPORTANT` ones and any `warnings` to the owner.
    b. Critique every task yourself against the two classes no command can decide:
       a criterion no command can check; a criterion that contradicts a stated decision.
@@ -75,7 +75,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
 6. **Dry run.** Tasks in dependency order with `Repo:`, verification, review gate, target path.
 7. **Ask for explicit confirmation** unless already given. Never write without it.
 8. On confirmation, write it to the step 3 location, then re-parse it from the plan's repo:
-   `rein tasks <root> --change <c>`; fix any cycle (`unresolvableDeps`).
+   `rein plan <root> --change <c>`; fix any cycle (`unresolvableDeps`).
 9. Stop. Recommend native work, or `/rein-ship <change>` (`/rein:rein-ship` namespaced) if
    coordination pays.
 
@@ -83,8 +83,8 @@ Usage: `/rein:rein-plan <change-name> [description]`
 
 - **Runnable** `Verification:` lines (all run, in order), or `Human review: true`. Prefer a **test
   target** (a path, optionally `::test_id`) where `testOne` takes files (Python, JS/TS); elsewhere
-  (cargo, go) write a backticked command: a bare path is a plan-check finding. A target the task
-  will create must lie inside its `Paths` or a dependency's; plan-check blocks one neither on disk
+  (cargo, go) write a backticked command: a bare path is a `rein plan --check` finding. A target the task
+  will create must lie inside its `Paths` or a dependency's; `rein plan --check` blocks one neither on disk
   nor promised; one that runs no test proves nothing.
 - `Verification [full]:` only for what a task-tier check cannot show (build, e2e, whole suite):
   `rein status` exits 1 until a gate passed that exact command.

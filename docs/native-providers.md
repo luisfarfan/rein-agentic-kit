@@ -77,7 +77,7 @@ The existing Claude marketplace installation remains supported.
 Both providers can execute the exact source CLI without installation:
 
 ```sh
-python3 /absolute/path/to/rein/plugins/rein/bin/rein detect .
+python3 /absolute/path/to/rein/plugins/rein/bin/rein context .
 ```
 
 For another project, install the plugin through your client's local plugin UI,

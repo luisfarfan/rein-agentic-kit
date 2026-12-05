@@ -84,7 +84,7 @@ Add the marketplace by local path so iterating does not require a push:
 Check the wiring from inside a consuming project:
 
 ```bash
-"$CLAUDE_PLUGIN_ROOT"/bin/rein doctor
+"$CLAUDE_PLUGIN_ROOT"/bin/rein context
 ```
 
 Run the tests with `python3 -m unittest discover -s tests -q`.

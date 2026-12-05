@@ -1,4 +1,4 @@
-"""`rein plan-check` on a cross-repo plan: a task's Verification is looked up in ITS repo.
+"""`rein plan --check` on a cross-repo plan: a task's Verification is looked up in ITS repo.
 
 The plan lives in one repo and a task with `Repo: proxima-api` names a test module of
 proxima-api. The unbacked-verification check looked for that module in the plan's repo and
@@ -81,7 +81,7 @@ class SiblingRepo(Layout):
 
     def test_the_cli_resolves_the_plan_root_from_a_nested_plan_file(self):
         self.touch(self.api, "tests/test_discount_cap.py")
-        out = subprocess.run([sys.executable, REIN, "plan-check", self.plan, "--gate"],
+        out = subprocess.run([sys.executable, REIN, "plan", "--plan", self.plan, "--gate"],
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout)
 
@@ -133,7 +133,7 @@ class OrcaRegisteredRepo(Layout):
 
     def run_cli(self, orca):
         env = dict(os.environ, ORCA_CLI_COMMAND=orca)
-        out = subprocess.run([sys.executable, REIN, "plan-check", self.plan], capture_output=True, text=True,
+        out = subprocess.run([sys.executable, REIN, "plan", "--plan", self.plan, "--check"], capture_output=True, text=True,
                              env=env)
         return json.loads(out.stdout)["findings"]
 

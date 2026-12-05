@@ -144,18 +144,18 @@ class TestMechanicalFindingsAreNotStructural(unittest.TestCase):
 
 class TestPlanCheckIsShippedAndReachable(unittest.TestCase):
     """Round-1 finding 1: `plan_check.py` was dead code -- nothing in the
-    shipped path ever ran it. `rein plan-check <file>` is the entry point;
+    shipped path ever ran it. `rein plan --check --plan <file>` is the entry point;
     these tests prove it is actually wired in (the SKILL names the exact
     command) and actually works end-to-end (the CLI subprocess, not a direct
     `import plan_check`, produces the real defect's BLOCKING finding)."""
 
     def test_skill_names_the_plan_check_command(self):
         src = _read(SKILL_MD)
-        self.assertIn("rein plan-check --gate", src, "SKILL.md step 5 must name the concrete `rein plan-check` command")
+        self.assertIn("rein plan --gate", src, "SKILL.md step 5 must name the concrete `rein plan --gate` command")
 
     def test_plan_check_command_precedes_the_agent_critique(self):
         flat = _flatten(_read(SKILL_MD))
-        mechanical_at = flat.index("rein plan-check --gate")
+        mechanical_at = flat.index("rein plan --gate")
         agent_at = flat.index("Critique every task yourself against the two classes no command can decide")
         self.assertLess(mechanical_at, agent_at, "the mechanical command must run before the agent critique")
 
@@ -164,10 +164,10 @@ class TestPlanCheckIsShippedAndReachable(unittest.TestCase):
         caller. IMPORTANT, not BLOCKING -- see TestRealDefectFixtureIsReported."""
         fixture = os.path.join(FIXTURES, "plan_defect_t003.md")
         proc = subprocess.run(
-            [sys.executable, REIN_BIN, "plan-check", fixture],
+            [sys.executable, REIN_BIN, "plan", "--plan", fixture, "--check"],
             capture_output=True, text=True, check=True,
         )
-        self.assertEqual(proc.returncode, 0, "D5: plan-check never fails the caller")
+        self.assertEqual(proc.returncode, 0, "D5: plan --check never fails the caller")
         report = json.loads(proc.stdout)
         t003 = [f for f in report["findings"] if f["taskId"] == "T003"]
         self.assertTrue(t003, f"expected a finding on T003 from the CLI, got {report['findings']}")
@@ -175,7 +175,7 @@ class TestPlanCheckIsShippedAndReachable(unittest.TestCase):
 
     def test_cli_never_fails_on_a_missing_file(self):
         proc = subprocess.run(
-            [sys.executable, REIN_BIN, "plan-check", "/no/such/plan.md"],
+            [sys.executable, REIN_BIN, "plan", "--plan", "/no/such/plan.md", "--check"],
             capture_output=True, text=True, check=True,
         )
         self.assertEqual(proc.returncode, 0)
@@ -415,8 +415,8 @@ class TestGateFlagBeforeDraft(unittest.TestCase):
             with open(path, "w") as fh:
                 fh.write("# Change: empty-draft\n")
             results = []
-            for args in (["--gate", path], [path, "--gate"]):
-                proc = subprocess.run([sys.executable, REIN_BIN, "plan-check", *args],
+            for args in (["--gate", "--plan", path], ["--plan", path, "--gate"]):
+                proc = subprocess.run([sys.executable, REIN_BIN, "plan", *args],
                                       capture_output=True, text=True)
                 result = json.loads(proc.stdout)
                 self.assertFalse(result.get("error"), proc.stdout)

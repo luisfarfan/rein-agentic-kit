@@ -4,7 +4,7 @@
 Why a CLI and not agent exploration: the whole point of this kit is that context
 re-reads are the bill. An agent that greps around to figure out "is this pnpm or
 npm, vitest or jest" burns turns to rediscover something deterministic. One
-`rein detect` call answers it in a single bash round-trip.
+`rein context` call answers it in a single bash round-trip.
 
 Precedence (highest wins):
   1. flow.config.json          -- explicit intent, always wins
@@ -119,7 +119,7 @@ def _infra_files(root: str) -> list[str]:
     plan-only guarantee unreachable for most real infra repos while looking
     fixed. Depth is bounded at two levels on purpose: it reaches `envs/prod/` and
     `deploy/terraform/` -- the layouts named above -- while a full walk would make
-    every `rein detect` pay for a recursive scan of the whole tree. Deeper than
+    every `rein context` pay for a recursive scan of the whole tree. Deeper than
     that, set `subtypes` in flow.config.json.
     """
     import glob as _glob
@@ -254,7 +254,7 @@ def _find_subprojects(root: str) -> list[str]:
     manifest -- only consulted when `root` itself has none.
 
     Bounded and dir-skipped the same way `_infra_files` is, and for the same
-    reason: an unbounded walk would make every `rein detect` pay for a
+    reason: an unbounded walk would make every `rein context` pay for a
     recursive scan of the whole tree. A directory that matches is not
     descended into further -- its own subdirectories belong to THAT
     sub-project, not to this scan.
@@ -707,6 +707,62 @@ def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------- states --
+
+STATES = ("detected", "declared", "verified", "unknown", "unavailable")
+
+
+def _states(result: dict) -> dict:
+    """Each fact REIN reports, in one of five states: `detected` (inferred from files), `declared` (from
+    flow.config.json), `verified` (REIN ran it green on this machine: the history `verified` reports),
+    `unknown` (it could not be determined: `consequence` says what follows) or `unavailable` (determined
+    absent). A view over the fields above, not a second source: nothing here is stored or read back."""
+    commands, sources, passed, gate = result["commands"], result["commandSources"], result["verified"], result["gate"]
+    boundary, branch = result["boundary"], result["integrationBranch"]
+    consequence = {item["what"]: item["consequence"] for item in result["unknown"]}
+
+    slots = {}
+    for slot in sorted(commands):
+        if not _is_set(commands, slot):
+            continue
+        state = ("verified" if isinstance(passed.get(slot), dict)
+                 else "declared" if sources.get(slot) == "flow.config.json" else "detected")
+        slots[slot] = {"state": state, "command": commands[slot]}
+    lacking = {"testOne": "a plan's test target cannot be run on its own",
+               "lint": "rein gate has no lint step", "typecheck": "rein gate has no typecheck step"}
+    for slot in ("test", "testOne", "lint", "typecheck"):
+        if not _is_set(commands, slot):
+            slots[slot] = {"state": "unknown", "consequence": consequence.get("test command") if slot == "test"
+                           else lacking[slot]}
+
+    out = {"commands": slots}
+    for name, found, nothing in (
+        ("ci", boundary["ci"], "no CI definition in the repository"),
+        ("hooks", boundary["hooks"], "no commit hook to re-run"),
+    ):
+        out[name] = ({"state": "detected", "files": found["files"]} if found["present"]
+                     else {"state": "unavailable", "consequence": nothing})
+    if boundary["queue"]["present"]:
+        out["certifier"] = {"state": "declared", "value": gate.get("integrationReady")}
+    elif boundary["ci"]["present"]:
+        out["certifier"] = {"state": "unknown", "consequence": "a pipeline exists but REIN does not read it: "
+                            "declare gate.integrationReady to name what certifies"}
+    else:
+        out["certifier"] = {"state": "unavailable", "consequence": consequence.get("CI and integration queue", "")}
+    if branch["name"]:
+        out["integrationBranch"] = {"state": "declared" if branch["source"] == "config" else "detected",
+                                    "value": branch["name"], "source": branch["source"]}
+    else:
+        out["integrationBranch"] = {"state": "unknown", "consequence": consequence.get("integration branch", "")}
+    if not _is_set(commands, "test"):
+        out["testSelector"] = {"state": "unavailable", "consequence": "there is no test command to select from"}
+    elif gate.get("affected"):
+        out["testSelector"] = {"state": "declared", "value": gate["affected"]}
+    else:
+        out["testSelector"] = {"state": "unknown", "consequence": consequence.get("gate.affected strategy", "")}
+    return out
+
+
 # ------------------------------------------------------------- verify policy --
 
 
@@ -739,7 +795,7 @@ def _browser_tools(root: str) -> list[str]:
     """Which rendered-verification tools this PROJECT can actually reach.
 
     Deliberately project-local only (never the operator's machine or home
-    directory): the same `rein detect` call must give the same answer for
+    directory): the same `rein context` call must give the same answer for
     everyone who clones the project, and it must be reproducible in a throwaway
     temp tree for tests. Naming a tool nobody here can use is worse than
     naming none.
@@ -1058,7 +1114,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
 
     `facts` adds what REIN knows about the project around itself (`boundary`, `agentFiles`,
     `integrationBranch`, `verified`, `unknown`). Those ask git and read the duration history -- a handful
-    of subprocesses -- which is nothing for one `rein detect`, and too much for a driver that resolves the
+    of subprocesses -- which is nothing for one `rein context`, and too much for a driver that resolves the
     same tree many times a minute and reads only commands and config: it passes `facts=False`."""
     root = os.path.abspath(root)
     auto = _autodetect(root)
@@ -1215,6 +1271,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
             "verified": _verified(root, commands),
         })
         result["unknown"] = _unknown(root, result, boundary)
+        result["states"] = _states(result)
     if subprojects:
         result["subprojects"] = subprojects
     if serve is not None:

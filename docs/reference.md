@@ -139,17 +139,20 @@ rein quick close [<workspace path or quick-<slug> name>] [--dry-run] [--yes]
                  # records, only if clean and integrated into origin/<base>; blocked ones are kept
                  # and listed. A --here task only loses its record. Run it from outside the worktree.
                  # Exit: 0 · 1 blockers · 126 Orca
-rein doctor [root] # 🩺 start here: stack, resolved commands, and the source of each
-                 # --json: {"version", "pluginRoot", "project", "plan", "verifyState"}
-                 # text mode also lists the agent rule files (AGENTS.md, CLAUDE.md, .claude/rules/ ...) and
-                 # flags the ones that exist only in this checkout (not committed at HEAD)
-rein detect      # resolved stack + commands as JSON (config > task runner > autodetect), plus what the
-                 # project has around REIN (`boundary`: CI, hooks, queue; `agentFiles`), the
-                 # `integrationBranch` ({name, source: config | remote-default | current | ambiguous}),
-                 # what was `verified` per command slot and an `unknown` list ({what, consequence}),
-                 # e.g. nested manifests the test command does not reach. Read-only: nothing is run.
-                 # `capabilities` lists the optional tools on this machine's PATH.
-rein tasks       # the plan, parsed (--change <name>, --plan <file>)
+rein context [root] [--json] [--change <name>]
+                 # 🩺 start here: what REIN knows about the project, and how it knows it. Text: the plugin wiring,
+                 # stack, the commands (config > task runner > autodetect), the plan, the agent rule files
+                 # (AGENTS.md, CLAUDE.md, .claude/rules/ ... with the ones that exist only in this checkout flagged)
+                 # and the project's boundary. Each fact is in one of five states: `detected` (inferred from
+                 # files), `declared` (flow.config.json), `verified` (REIN ran it green on this machine: the
+                 # history `verified` reports), `unknown` (could not be determined; the consequence is said) or
+                 # `unavailable` (determined absent). The facts: each command slot, `ci`, `hooks`, `certifier`
+                 # (gate.integrationReady), `integrationBranch`, `testSelector` (gate.affected).
+                 # --json: everything it resolves as JSON (`commands`, `commandSources`, `boundary`, `agentFiles`,
+                 # `integrationBranch` {name, source: config | remote-default | current | ambiguous}, `verified`
+                 # per slot, `unknown` {what, consequence}, `states`, `capabilities`: the optional tools on this
+                 # machine's PATH), plus `plan` (its summary), `rein` ({version, pluginRoot}) and `verifyState`.
+                 # Read-only: nothing is run.
 rein verify      # actually RUN each resolved command and report the truth — an inference is not a fact
                  # exit 0 when every command could be INVOKED, even if a suite ran and failed
                  # rein verify [root] [--plan] [--change <name>] [--repo <name>] [--only slot,slot]
@@ -159,7 +162,7 @@ rein verify      # actually RUN each resolved command and report the truth — a
                  # `[full]` lines are listed (`full`), not run
                  # Failing is fine (the work does not exist yet); proving NOTHING is not —
                  # a missing test module or a selector matching zero tests exits non-zero.
-                 # --change <name> picks the change exactly as `rein tasks --change` does; an unknown
+                 # --change <name> picks the change exactly as `rein plan --change` does; an unknown
                  # change (or none named when `plan.path` has `{change}`) is an error, exit 2 — never an empty green
 rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 the environment could not run them
                  # runs only lint, typecheck, build, test (never testOne or custom slots), cheap
@@ -191,14 +194,16 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
 rein env [root]  # `export` lines of the worktree's gate.env with its placeholders filled:
                  # `eval "$(rein env)"` gives a shell the env Rein's gates use there
                  # [--repo <name>] [--env-root <plan repo>]
-rein plan-check <plan-file> [--root <plan repo>] [--gate] [--tasks T001,T002]
-                 # mechanical findings on a drafted plan's own text, as JSON. Always exits 0 (it runs
-                 # inside the planning skill); `--gate` exits 1 on a BLOCKING finding (126 when the
-                 # file cannot be read), which is how `rein ship` refuses a bad plan. `--tasks` scopes
-                 # it: a finding pinned to a task nobody will execute cannot stop the run, one with no
-                 # task id is plan-level and always counts. A task's Verification is looked up in its
-                 # Repo: the plan root (--root, else the plan file's checkout), the plan
-                 # root's sibling directory of that name, or else the repo registered in Orca
+rein plan [root] [--change <name> | --plan <file>] [--check] [--gate] [--root <plan repo>] [--tasks T001,T002]
+                 # the plan, parsed, as JSON: `--plan <file>`, else `plan.path` (flow.config.json; `{change}` is
+                 # filled from `--change`), else `<root>/tasks.md`.
+                 # --check: mechanical findings on that plan's own text, as JSON (a draft works: --plan <scratch>).
+                 # Always exits 0 (it runs inside the planning skill); `--gate` implies --check and exits 1 on a
+                 # BLOCKING finding (126 when the file cannot be read), which is how `rein ship` refuses a bad
+                 # plan. `--tasks` scopes it: a finding pinned to a task nobody will execute cannot stop the
+                 # run, one with no task id is plan-level and always counts. A task's Verification is looked up
+                 # in its Repo: the plan root (--root, else the plan file's checkout), the plan root's sibling
+                 # directory of that name, or else the repo registered in Orca
 rein review      # record / check a verdict bound to a code state (record|check); record refuses
                  # a BLOCKING that is not confirmed (file:line, expected, observed,
                  # evidence, breaks): a suspicion is IMPORTANT; a red gate is no finding.
@@ -256,9 +261,9 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
 | `gate.integrationReady` · `gate.integrationBranch` | unset · the remote's default branch; the current branch only when the repo has no remote and is not a linked worktree (a remote without a default, or a worktree, is `unresolved`: declare it) | Hand an independently approved change to the project's integration queue (see "Integration handoff"). Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
 | `gate.execution.cache` · `gate.cacheInputs` | `false` · unset | Opt in to the gate cache in a repo with an admission runner, and declare the ignored inputs and version commands its key hashes (see `gate.execution`) |
-| `review.required` | `risk` | `risk`, `always` or `never`: whether `rein status` demands a review. `risk`: only when the change's plan declares `Risk` on some task (a plan was read and declares none: a missing review is shown as "not required (no declared risk)" and does not fail status; with no plan read the risk is unknown, so the review is required). A review that exists must be current whatever the setting. Read by `rein status` only: `gate --require-review` and the drivers enforce what they always did. Any other value is a configuration error (`rein status` exits 126, `rein doctor` shows `CONFIG ERROR`) |
+| `review.required` | `risk` | `risk`, `always` or `never`: whether `rein status` demands a review. `risk`: only when the change's plan declares `Risk` on some task (a plan was read and declares none: a missing review is shown as "not required (no declared risk)" and does not fail status; with no plan read the risk is unknown, so the review is required). A review that exists must be current whatever the setting. Read by `rein status` only: `gate --require-review` and the drivers enforce what they always did. Any other value is a configuration error (`rein status` exits 126, `rein context` shows `CONFIG ERROR`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
-| `gate.heavy` | unset | List of exact commands (whitespace-normalized) the project declares heavy. Like `gate.fullVerify`, a task-tier Verification equal to one is candidate-level; `rein plan-check` suggests `Verification [full]:` for it. No heuristic decides what is heavy. A value that is not a command or a list of commands is a configuration error (exit 126), like the keys of "Declared verification" |
+| `gate.heavy` | unset | List of exact commands (whitespace-normalized) the project declares heavy. Like `gate.fullVerify`, a task-tier Verification equal to one is candidate-level; `rein plan --check` suggests `Verification [full]:` for it. No heuristic decides what is heavy. A value that is not a command or a list of commands is a configuration error (exit 126), like the keys of "Declared verification" |
 | `gate.alwaysRun` | unset | Command or list of commands (invariant tests) that run in every gate, after the project's own slots and before `testIntegration`, as `alwaysRun#1`, `alwaysRun#2`... A red one is a red gate, named by that slot. A command the gate already runs is not run twice. `--only alwaysRun` selects them (see "Declared verification") |
 | `gate.areas` | unset | Object `{path glob: command or list of commands}`. At the task tier (`--tier task`), the commands of every area a changed file (`--base`..HEAD, as the affected tests) matches run as `areas:<glob>#<n>`; no match, nothing extra. With the changed files unknown (no `--base`), every area runs and the report says so. The glob is a plan's `Paths:` glob |
 | `gate.taskTest` | unset | `affected`, `full` or `deferred`; acts only at the task tier, on the step that would run the whole project suite. Absent or `full`: as before. See "Declared verification" |
@@ -281,7 +286,7 @@ repository's own `flow.config.json`.
 `rein ship` keeps its state, gate log and answers in `<root>/.rein/`; a root under `/tmp`,
 `/private/tmp`, `/var/folders` or `$TMPDIR` loses all of it on reboot. `rein ship` refuses such a
 root unless you pass `--allow-temp-root`; `rein quick` (from a temp checkout) and
-`rein plan-check --root` warn.
+`rein plan --check --root` warn.
 
 ### Provider selection and capacity
 
@@ -482,7 +487,7 @@ dependencies or test configuration, or a strategy that cannot be applied runs th
 files that are plainly not code (prose, images, fonts, `LICENSE`-like names). Outside Python and Node, such a file inside a `tests/`, `test/`, `fixtures/`, `testdata/`, `__snapshots__/` or `golden*` directory is not "plainly not code": a test reads it, so the whole `test` slot runs. In a stack other than Python or Node
 (Rust, Go, a project whose stack is unknown) a changed file outside those, including a manifest, a script or a
 config, runs the whole `test` slot, and the report says which files (`affected.reason`): a Rust test committed
-red can no longer pass the task gate. `rein detect` announces this in its `gate.affected strategy` entry, generated
+red can no longer pass the task gate. `rein context` announces this in its `gate.affected strategy` entry, generated
 by the same function that decides it. Python and Node answer exactly as before; see the limit under "Operational limits".
 
 ### Guardrails on every worker
@@ -720,7 +725,7 @@ to check at task level"). When that Verification will not run (prose, refused, n
 be invoked outside admission, the full gate decides instead, as before. The full gate (every slot, `build` and
 `testIntegration` included) runs only when the task says `Gate: full`. A Verification that is the repo's
 own full verification does not make a task's gate full: it is deferred (see "Deferred verification").
-Any other `Gate:` value runs the full gate too (never less) and `rein plan-check` reports it.
+Any other `Gate:` value runs the full gate too (never less) and `rein plan --check` reports it.
 `Type: manual` Verifications are never run by the driver.
 
 **Human review.** A task with `Human review: true` and no Verification is decided by you alone: no
@@ -753,7 +758,7 @@ startup dialog), in each checkout's lines of the audit spec, and in the first me
 
 A worker's worktree is a checkout of the base ref, so a rule file that is untracked or ignored in your main
 checkout (`CLAUDE.local.md`, local `.claude/rules/`) does not reach it. The brief lists those apart ("Not in your
-worktree"), `rein doctor` flags them (`LOCAL ONLY`), and a Ship run says so once per repo in its log. REIN copies
+worktree"), `rein context` flags them (`LOCAL ONLY`), and a Ship run says so once per repo in its log. REIN copies
 nothing: commit the rule files workers must follow. Orca's own worktree setup script may copy more; REIN cannot see
 that, and only counts what the base ref holds.
 
@@ -777,7 +782,7 @@ recorded as a decision of yours: a Quick audit does not list it among your answe
 
 Beyond `Type`, `Repo`, `Depends on`, `Paths`, `Gate`, `Human review` and `Acceptance`, a task may carry:
 
-- **`Verification:` lines**, any number, in order. `rein tasks` lists each in `verifications`
+- **`Verification:` lines**, any number, in order. `rein plan` lists each in `verifications`
   (`{raw, kind, command, targets, tier}`). `kind` is `command` (the value begins with one backticked
   command; prose after it is ignored), `target` (no backticks; test paths separated by commas or spaces,
   each optionally `::test_id` or `:line`, e.g. `tests/cash/test_model.py`, `src/app/x.spec.ts`,
@@ -808,7 +813,7 @@ was. A task with more than one `Verification:` line, a bare-path target or a `[f
 - `rein verify --plan` runs every task-tier line and lists the `[full]` ones; `rein status` reports each
   `[full]` command (see "Evidence status").
 
-`rein plan-check` adds, BLOCKING: a `Risk` token outside that vocabulary; a unit whose tasks name different
+`rein plan --check` adds, BLOCKING: a `Risk` token outside that vocabulary; a unit whose tasks name different
 `Repo`s; a cycle in the unit graph (U to V when a task of V depends on a task of U); two units with no
 dependency path between them whose tasks of one repo declare overlapping `Paths` (same comparison as lanes;
 tasks without `Paths` are not compared); a `target` that does not exist in its `Repo`, is not under the
@@ -845,7 +850,7 @@ integration's certification. So Ship splits each backticked Verification (`verif
   (`certification_deferred`), and the finish summary lists them per repo.
 - **Deferred is not passed.** Nothing prints a deferred command as passed: it is either run once by the repo
   gate (the log says so), or listed as "deferred to <repo>'s certification (not yet passed)". A recheck of
-  failing tests never touches deferred commands. `rein plan-check` reports a candidate-level Verification as
+  failing tests never touches deferred commands. `rein plan --check` reports a candidate-level Verification as
   IMPORTANT (never blocking): give each task a targeted check (`testOne` or the affected tests) as its own evidence.
 
 ### Declared verification
@@ -853,7 +858,7 @@ integration's certification. So Ship splits each backticked Verification (`verif
 Three optional `gate` keys let a project say what its gates must run. Each is inert when absent (a project
 without them gets the same gate, report and log as before). A value of the wrong type or a `taskTest` outside
 the three words is a configuration error, not an ignored key: `rein gate` prints `gate: SETUP -- invalid gate
-configuration: ...` (JSON: `report.configErrors`) and exits 126 before running anything, `rein doctor` shows
+configuration: ...` (JSON: `report.configErrors`) and exits 126 before running anything, `rein context` shows
 `CONFIG ERROR`, and `rein quick done` stops with 126.
 
 - **`gate.alwaysRun`**: runs in every tier. **`gate.areas`**: runs at `--tier task` for the areas a changed
@@ -959,7 +964,7 @@ would run the project's command), so the guarantee is stated as "attested locall
 `not_attributable` (a green entry whose test slot has no `zeroTests`: written before it was recorded, exit 1, re-run the gate),
 `deferred` (left to a certifier), `failed`, `stale`, `missing`, `undeterminable`; only `passed` stands. A later task gate on the
 same tree does not hide an earlier full pass, and a later red always counts. With no resolvable `commands.test` the status
-is `undeterminable` (exit 126, what `rein detect` announces). `rein status` rejects an unknown option or a flag without its
+is `undeterminable` (exit 126, what `rein context` announces). `rein status` rejects an unknown option or a flag without its
 value with exit 2; `--root`, `--change`, `--base` and `--json` are its options. Review states:
 `approved`, `unverified`, `no_base`, `stale`, `not_approved`, `missing`, `undeterminable`. A `missing` review
 fails status only when `review.required` demands one (config table). Exit 1 also covers

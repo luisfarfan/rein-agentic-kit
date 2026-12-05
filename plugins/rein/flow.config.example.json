@@ -1,5 +1,5 @@
 {
-  "$comment": "Copy to your project root as flow.config.json. EVERY key is optional: what you omit is autodetected. This file always wins over autodetection. `subproject` (below) is monorepo-only: set when `rein detect` reports stack:'monorepo' -- the kit never guesses which sub-project is the target (a wrong guess is worse than asking), so this is the ONLY way any command resolves at all.",
+  "$comment": "Copy to your project root as flow.config.json. EVERY key is optional: what you omit is autodetected. This file always wins over autodetection. `subproject` (below) is monorepo-only: set when `rein context` reports stack:'monorepo' -- the kit never guesses which sub-project is the target (a wrong guess is worse than asking), so this is the ONLY way any command resolves at all.",
 
   "stack": "python",
   "subtypes": [],

@@ -83,7 +83,7 @@ class TestSingleSubprojectResolvesDirectly(unittest.TestCase):
         self.assertFalse(any("subproject" in m for m in r["missingCommands"]), r["missingCommands"])
 
     def test_proxima_engineering_real_shape_resolves_harnesss_commands(self):
-        """Acceptance 5: `rein detect` on the checked-in fixture reproducing
+        """Acceptance 5: `rein context` on the checked-in fixture reproducing
         proxima-engineering's real shape (governance content + mise.toml at
         the root, exactly one manifest at `harness/pyproject.toml`)."""
         r = detect.resolve(PROXIMA_SHAPE)

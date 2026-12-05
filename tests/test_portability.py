@@ -185,10 +185,10 @@ class TestTaskGateEndToEnd(Repo):
 
 
 class TestAnnouncedMatchesExecuted(Repo):
-    """F07: `detect`'s `unknown` says what the task gate does; it must be what the task gate does."""
+    """F07: `context`'s `unknown` says what the task gate does; it must be what the task gate does."""
 
     def announced(self):
-        resolved = json.loads(self.rein("detect", self.root).stdout)
+        resolved = json.loads(self.rein("context", self.root, "--json").stdout)
         [item] = [u for u in resolved["unknown"] if u["what"] == "gate.affected strategy"]
         return resolved, item["consequence"]
 
@@ -380,7 +380,7 @@ class TestBarePathNeedsPathSemantics(Repo):
         self.write("crates/schema/src/validate.rs", "fn f() {}\n")
         self.write("tasks.md", PLAN % "crates/schema/src/validate.rs::rejects_blank")
         self.commit("base")
-        res = self.rein("plan-check", "tasks.md", "--root", self.root, "--gate")
+        res = self.rein("plan", "--plan", "tasks.md", "--root", self.root, "--gate")
         self.assertEqual(res.returncode, 0, res.stdout)
         severities = [(f["severity"], f["classId"]) for f in json.loads(res.stdout)["findings"]]
         self.assertIn(("IMPORTANT", "test target"), severities)
@@ -555,7 +555,7 @@ class TestReviewRequired(Project):
         result = self.collect()
         self.assertEqual(result["exit"], 126)
         self.assertIn("review.required", status.render(result))
-        proc = subprocess.run([sys.executable, REIN, "doctor", self.root], capture_output=True, text=True,
+        proc = subprocess.run([sys.executable, REIN, "context", self.root], capture_output=True, text=True,
                               env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
         self.assertIn("CONFIG ERROR: review.required", proc.stdout)
 
@@ -636,7 +636,7 @@ class TestHelpNeverActs(Repo):
 
     def test_the_global_help_and_a_real_run_are_unchanged(self):
         self.assertIn("Subcommands:", self.rein("--help").stdout)
-        self.assertEqual(self.rein("detect", self.root).returncode, 0)
+        self.assertEqual(self.rein("context", self.root).returncode, 0)
 
 
 class TestSmallMessages(Repo):
@@ -808,7 +808,7 @@ class TestMalformedHeavyIsAConfigError(Repo):
         res = self.rein("gate", self.root, "--only=test")
         self.assertEqual(res.returncode, 126, res.stdout)
         self.assertIn("gate.heavy", res.stdout)
-        doctor = self.rein("doctor", self.root)
+        doctor = self.rein("context", self.root)
         self.assertIn("CONFIG ERROR: gate.heavy", doctor.stdout)
 
     def test_a_valid_heavy_leaves_the_gate_as_it_was(self):

@@ -1,4 +1,4 @@
-"""What `rein detect` says about the project around REIN: its boundary (CI, hooks, queue), the agent files,
+"""What `rein context` says about the project around REIN: its boundary (CI, hooks, queue), the agent files,
 the integration branch and how it was decided, what was verified, and what REIN could not determine.
 
 Everything here is read-only and presence-only: nothing runs a project command, nothing is written.

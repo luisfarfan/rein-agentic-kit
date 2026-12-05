@@ -9,7 +9,7 @@ scope, gates, guard checks, review independence, or authorization.
 - The plugin root is the first ancestor of the real SKILL.md path containing
   `bin/rein`. This also works when a wheel materializes resource symlinks. Use
   `python3 <plugin-root>/bin/rein` for every `rein` command below if the shell's
-  `rein --version` or `rein doctor . --json` identifies a different installation.
+  `rein --version` or `rein context . --json` identifies a different installation.
   No global installation or Claude-specific environment variable is required.
 - Read the target repository's AGENTS.md / CLAUDE.md under the host's normal
   precedence. This plugin does not install or replace project instructions. The

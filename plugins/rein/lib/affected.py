@@ -215,7 +215,7 @@ def describe(resolved: dict, base: str = "") -> dict:
     """What the task gate does for this project, from the same decision `compute` makes:
     `{"strategy", "unmapped": "full" | "selection", "text"}`. `unmapped` is what happens to a changed
     file the mapper cannot reason about: the whole `test` slot runs ("full"), or the strategy's own
-    selection stands ("selection"). The text is what `rein detect` announces."""
+    selection stands ("selection"). The text is what `rein context` announces."""
     how = strategy(resolved, base)
     if how == "full":
         return {"strategy": how, "unmapped": "full", "text": "the task gate runs the whole suite"}

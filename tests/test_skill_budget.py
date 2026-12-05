@@ -88,12 +88,12 @@ class TestSkillBudget(unittest.TestCase):
 
     def test_ship_and_plan_pass_the_change_and_root(self):
         ship = _read(os.path.join(SKILLS, "rein-ship", "SKILL.md"))
-        self.assertIn("rein tasks <root> --change <change>", ship)
+        self.assertIn("rein plan <root> --change <change>", ship)
         self.assertIn("rein ship <change> --root <root> --detach", ship)
         self.assertIn("BACKGROUND", ship)  # the watcher runs there, never the loop
         self.assertIn("/rein:rein-ship", ship)
         plan = _read(os.path.join(SKILLS, "rein-plan", "SKILL.md"))
-        self.assertIn("rein tasks <root> --change <c>", plan)
+        self.assertIn("rein plan <root> --change <c>", plan)
         self.assertIn("/rein:rein-ship", plan)
 
     def test_ship_runs_the_cli_and_never_edits(self):

@@ -8,7 +8,7 @@ Read [provider setup](PROVIDERS.md) once when using REIN in this session.
 # Discover
 
 Deepen the unresolved question in this session using existing findings, inspected
-paths and checks. Do not restart reconnaissance. Use `rein detect <actual-repo-root>`
+paths and checks. Do not restart reconnaissance. Use `rein context <actual-repo-root>`
 only for missing commands; confirm the working directory first. Use
 targeted `rg` searches, bounded reads and existing tests/config.
 

@@ -2,10 +2,14 @@
 """rein -- CLI for the Rein agentic kit.
 
 Subcommands:
-  rein doctor         environment probe (plugin wiring, CLIs, config, stack);
-                      --json returns {"version", "pluginRoot", "project", "plan",
-                      "verifyState"}
-  rein detect         resolved stack + commands as JSON (config > runner > auto)
+  rein context [root] [--json] [--change <name>]
+                      what REIN knows about the project and how: the plugin wiring,
+                      stack, commands (config > task runner > autodetect), plan, CI,
+                      hooks, certifier, integration branch and test selector. Each fact
+                      is detected (inferred from files), declared (flow.config.json),
+                      verified (REIN ran it green on this machine), unknown (could not
+                      be determined: what follows is said) or unavailable (determined
+                      absent). --json is what it resolves plus the plan's summary
   rein verify         actually RUN each resolved command and report the truth --
                       "could these be INVOKED", exit 0 when they all could, even
                       if a suite ran and failed
@@ -32,19 +36,21 @@ Subcommands:
   rein env [root]     `export` lines for the worktree's gate.env (flow.config.json):
                       the per-worktree environment Rein's gates use there.
                       [--repo <name>] [--env-root <plan repo>]
-  rein tasks          parsed plan as JSON [--change <name>] [--plan <file>]
-  rein plan-check     mechanical findings on a drafted plan's own text, as JSON. A task's
-                      Verification is looked up in its Repo: the plan root (--root, else
-                      the plan file's checkout), the
-                      plan root's sibling directory of that name, or else the repo of
-                      that name registered in Orca (`orca repo list`).
-                      Always exits 0 (D5: never a silent skip, never a hard stop) --
-                      it runs inside the planning skill, where the judgement is the
-                      planner's. `--gate` is for a RUNNER instead: exits 1 on a
-                      BLOCKING finding, 126 when the file cannot be read. `--tasks
-                      T001,T002` scopes it -- a finding pinned to a task nobody will
-                      execute cannot stop the run, while one with no task id is
-                      plan-level and always counts
+  rein plan [root] [--change <name> | --plan <file>] [--check] [--gate]
+                      the plan, parsed, as JSON: --plan <file>, else plan.path
+                      (flow.config.json, may contain {change}), else <root>/tasks.md.
+                      --check: mechanical findings on the plan's own text, as JSON
+                      (a drafted file works: --plan <scratch>). A task's Verification
+                      is looked up in its Repo: the plan root (--root, else the plan
+                      file's checkout), the plan root's sibling directory of that
+                      name, or else the repo of that name registered in Orca (`orca
+                      repo list`). Always exits 0 (never a silent skip, never a hard
+                      stop) -- it runs inside the planning skill, where the judgement
+                      is the planner's. --gate is for a RUNNER instead: it implies
+                      --check and exits 1 on a BLOCKING finding, 126 when the file
+                      cannot be read. --tasks T001,T002 scopes it -- a finding pinned
+                      to a task nobody will execute cannot stop the run, while one
+                      with no task id is plan-level and always counts
   rein status         what evidence stands for the current tree, and where each piece comes
                       from (local|engine|unknown); read-only, runs and writes nothing.
                       [root] [--change <name>] [--base <ref>] [--json]. Exit 0 it stands,
@@ -56,7 +62,7 @@ Subcommands:
                       --agent alone uses that agent's default model.
                       A plan root in a temporary directory (/tmp, /var/folders, $TMPDIR) loses
                       its .rein/ state on reboot: ship refuses it unless --allow-temp-root;
-                      quick and plan-check warn.
+                      quick and plan --check warn.
                       --detach opens a new Orca tab that runs the loop, then returns
                       --stop-wait [--task <id> | --repo <name>]: stop the automatic
                       capacity waits of a running driver; each becomes an admission gate
@@ -170,8 +176,8 @@ import verify as _verify  # noqa: E402
 
 
 class _Lazy:
-    """A driver module, imported on first use. The core commands (detect, gate, verify, plan-check,
-    tasks, review, context, env, gate-log, doctor) never touch one, so they never load the Orca side.
+    """A driver module, imported on first use. The core commands (context, plan, gate, verify, review, status,
+    env) never touch one, so they never load the Orca side.
     Reads and writes pass through, so call sites and tests that patch `cli._ship.x` are unchanged."""
 
     def __init__(self, name: str):
@@ -223,11 +229,6 @@ def _positional(argv: list[str]) -> str:
     return ""
 
 
-def cmd_detect(argv: list[str]) -> int:
-    print(json.dumps(_detect.resolve(_positional(argv) or "."), indent=2))
-    return 0
-
-
 def _install_command_stop_handlers():
     """Synchronous CLI checks own process groups that do not receive the CLI's signals."""
     def stop(signum, _frame):
@@ -273,7 +274,7 @@ def cmd_verify(argv: list[str]) -> int:
         except ValueError:
             timeout = _verify.DEFAULT_TIMEOUT
         resolved_root = os.path.abspath(root)
-        # Select the plan exactly as `rein tasks --change` does.
+        # Select the plan exactly as `rein plan --change` does.
         cfg = _detect.resolve(resolved_root)
         plan_doc = _detect.read_plan(resolved_root, cfg=cfg, change=_opt(argv, "change"), path=_opt(argv, "path"))
         if not plan_doc.get("exists"):
@@ -377,7 +378,7 @@ def cmd_gate(argv: list[str]) -> int:
     126 has been told to fix its machine, not its code.
     """
     # Root is POSITIONAL here because that is this CLI's convention -- `rein
-    # verify <root>`, `rein doctor <root>`. Accepting
+    # verify <root>`, `rein context <root>`. Accepting
     # `--root` instead would have failed silently: `_positional` skips
     # anything starting with `-`, so `rein gate --root=/elsewhere` would have
     # resolved `.` and reported a confident verdict about the wrong repo.
@@ -543,12 +544,6 @@ def cmd_env(argv: list[str]) -> int:
     return 0
 
 
-def cmd_tasks(argv: list[str]) -> int:
-    root = _positional(argv) or "."
-    print(json.dumps(_detect.read_plan(root, change=_opt(argv, "change"), path=_opt(argv, "plan")), indent=2))
-    return 0
-
-
 def _plan_root_of(path: str) -> str:
     """The checkout holding a plan file (its git toplevel), else the file's directory."""
     folder = os.path.dirname(os.path.abspath(path)) or "."
@@ -568,32 +563,37 @@ def _orca_repo_paths() -> dict:
             if isinstance(r, dict) and r.get("displayName")}
 
 
-def cmd_plan_check(argv: list[str]) -> int:
-    """Mechanical, pre-agent findings on a drafted plan's own text (T001:
-    the-plan-checks-itself) -- the shipped entry point for `plugins/rein/lib/
-    plan_check.py`, which is otherwise unreachable in production.
+def cmd_plan(argv: list[str]) -> int:
+    """`rein plan [root] [--change <name> | --plan <file>] [--check] [--gate] [--root <dir>] [--tasks T001,T002]`.
 
-    `rein plan-check <plan-file>` reads PLAN-FILE as plan markdown -- the
-    drafted text before it is written to `plan.path`, or an already-written
-    tasks.md -- and prints its BLOCKING/IMPORTANT findings as JSON. It never
-    parses argv beyond the one positional path: no root resolution, no
-    `flow.config.json` lookup, because the drafted text this exists to check
-    usually is not on disk at `plan.path` yet.
+    No flag: the plan, parsed, as JSON. The file is `--plan`, else `plan.path` (`{change}` filled from
+    `--change`), else `<root>/tasks.md`.
 
-    D5: unavailable is never a stop. A missing path, an unreadable file, or
-    text that fails to parse each yield an empty `findings` list with the
-    problem named in `error` -- this command always exits 0, so a caller can
-    never be blocked by the check itself, only by what it finds.
+    `--check`: the mechanical, pre-agent findings on that plan's own text (the drafted text before it is
+    written counts: pass it as `--plan <scratch file>`), as JSON. D5: unavailable is never a stop. A
+    missing file, an unreadable one or text that fails to parse yield an empty `findings` list with the
+    problem named in `error`, and the exit is 0, so a planner is never blocked by the check itself.
+
+    `--gate` (implies `--check`) is for a RUNNER, where a BLOCKING finding found before work starts costs
+    nothing and the same one found at review costs a whole run: exit 1 on BLOCKING, 126 when the file
+    cannot be read.
     """
-    # --gate is boolean: it must not consume a following draft path.
-    path = _positional([arg for arg in argv if arg != "--gate"])
-    error = ""
-    findings: list[dict] = []
+    # The booleans must not consume a following path.
+    rest = [arg for arg in argv if arg not in ("--check", "--gate")]
+    given = _opt(argv, "root") or _positional(rest)
+    wanted = _opt(argv, "plan")
+    change = _opt(argv, "change")
+    if "--check" not in argv and "--gate" not in argv:
+        print(json.dumps(_detect.read_plan(given or ".", change=change, path=wanted), indent=2))
+        return 0
+
+    path, error, findings = wanted, "", []
     if not path:
-        error = "usage: rein plan-check <plan-file>"
-    elif not os.path.exists(path):
+        doc = _detect.read_plan(given or ".", change=change)
+        path, error = doc["path"], "" if doc["path"] else doc["error"]
+    if not error and not os.path.exists(path):
         error = f"no file at {path}"
-    else:
+    if not error:
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
@@ -601,47 +601,28 @@ def cmd_plan_check(argv: list[str]) -> int:
             error = str(exc)
         else:
             findings = _plan_check.mechanical_findings(text)
-
-            # The half that needs the repository: a verification naming a test
-
-            # module that neither exists nor is promised. Decidable, so BLOCKING.
-
-            # Each task's verification in ITS repo: the plan root (`--root`, else the plan
-            # file's git checkout), or the plan root's sibling of that name.
-            # Last, and only when needed: Orca's registered repos (a plan in an Orca worktree has
-            # no sibling checkouts).
-            plan_root = _opt(argv, "root") or _plan_root_of(path)
+            # The half that needs the repository: a verification naming a test module that neither exists
+            # nor is promised. Each task's verification is looked up in ITS repo: the plan root (`--root`,
+            # else the plan file's git checkout), or the plan root's sibling of that name; last, and only
+            # when needed, Orca's registered repos (a plan in an Orca worktree has no sibling checkouts).
+            plan_root = given or _plan_root_of(path)
             repo_paths = _plan_check.lazy(_orca_repo_paths)
             findings += _plan_check.unbacked_findings(text, plan_root, repo_paths=repo_paths)
             # A Verification that is the repo's own full verification: Ship defers it (never BLOCKING).
             findings += _plan_check.candidate_findings(text, plan_root, repo_paths=repo_paths)
             # A bare test path where testOne is not known to take one (cargo, go): write a command.
             findings += _plan_check.target_findings(text, plan_root, repo_paths=repo_paths)
-    # Scoped to the tasks this run will actually execute: a BLOCKING finding
-    # pinned to a task nobody will touch cannot waste an implementer, and
-    # stopping for it is the false stop the scoping exists to prevent. A
-    # finding with NO taskId is plan-level and always counts.
+    # Scoped to the tasks this run will actually execute: a BLOCKING finding pinned to a task nobody will
+    # touch cannot waste an implementer, and stopping for it is the false stop the scoping exists to
+    # prevent. A finding with NO taskId is plan-level and always counts.
     only_raw = _opt(argv, "tasks")
     run_ids = [t.strip() for t in only_raw.split(",") if t.strip()] if only_raw else []
     decision = _plan_check.decide_plan_check(findings, run_ids)
 
-    # Only the root the caller names: the draft itself usually sits in a scratch file, which is temporary.
-    warnings = [w for w in (_tmproot.warning(_opt(argv, "root")),) if w]
+    # Only a root the caller names: the draft itself usually sits in a scratch file, which is temporary.
+    warnings = [w for w in (_tmproot.warning(given),) if w]
     print(json.dumps({"path": path, "error": error, "findings": findings, "warnings": warnings,
                       "decision": decision["decision"], "reason": decision["reason"]}, indent=2))
-
-    # A file that could not be read is a setup problem, not a clean plan. This
-    # returned 0 for a missing path, which is the same silent pass the rest of
-    # this CLI has been losing.
-    # D5 -- "never a silent skip, never a hard stop". This command runs INSIDE
-    # /rein:rein-plan, before the plan is written, where a hard stop would
-    # replace the planner's judgement with a regex's. So by default it reports
-    # and exits 0, missing file included, exactly as it always has.
-    #
-    # A RUNNER is a different consumer of the same findings: loop.js called
-    # decidePlanCheck and stopped before Isolate, because a BLOCKING finding
-    # found there costs nothing and the same one found at Review costs a whole
-    # run. `--gate` is that second consumer, opt-in, so D5 keeps its default.
     if "--gate" not in argv:
         return 0
     if error:
@@ -765,8 +746,23 @@ def _annotated_verify_state(verify_state, resolved):
     return out
 
 
-def cmd_doctor(argv: list[str]) -> int:
-    root = argv[0] if argv and not argv[0].startswith("-") else "."
+def _slot_detail(resolved: dict, slot: str, entry: dict) -> str:
+    """What stands behind a command slot's state: where it came from, or what REIN recorded of running it."""
+    if entry["state"] == "verified":
+        passed = resolved["verified"][slot]
+        return f"median {passed['medianSeconds']:g}s over {passed['passes']} pass(es), last {passed['lastPassAt']}"
+    if entry["state"] == "detected":
+        return resolved["commandSources"].get(slot, "")
+    return entry.get("consequence", "") if entry["state"] == "unknown" else ""
+
+
+def cmd_context(argv: list[str]) -> int:
+    """`rein context [root] [--json] [--change <name>]`: what REIN knows about the project at `root`, and how it
+    knows it. Every fact carries one of five states: detected (inferred from files), declared (from
+    flow.config.json), verified (REIN ran it green on this machine), unknown (could not be determined,
+    with what follows) or unavailable (determined absent). `--json` is what `rein` resolves, plus the
+    plan's summary."""
+    root = _positional(argv) or "."
     resolved = _detect.resolve(root)
     miss = "MISSING"
 
@@ -778,29 +774,23 @@ def cmd_doctor(argv: list[str]) -> int:
     else:
         # No location to report a NOT FOUND at (`{change}` with no change named): `error` says why.
         plan_state = plan.get("error", "no plan")
-    # Last-known verification state, read-only -- doctor never runs a command
-    # itself (that is `rein verify`'s job). "known" means a prior `rein
-    # verify` ran and persisted a report; nothing here re-derives it.
+    # Last-known `rein verify` run, read-only -- this never runs a command itself.
     verify_state = _verify.read_state(resolved["root"])
     verify_results = (verify_state or {}).get("results", {})
 
     if "--json" in argv:
         report = {
-            "version": VERSION,
-            "pluginRoot": PLUGIN_ROOT,
-            "project": resolved,
-            "plan": {**plan, "state": plan_state},
-            # Annotated, not raw: the text path below compares each persisted
-            # command against the currently resolved one and says "stale" when
-            # they differ. Emitting the raw report here made the two surfaces
-            # of the same data disagree -- a machine consumer read `ok` for a
-            # command that had changed under it, the exact defect
-            # TestChangedCommandIsStale exists to prevent for the text output.
+            **resolved,
+            "plan": {**resolved["plan"], "file": plan["path"], "exists": plan["exists"],
+                     "tasks": len(plan["tasks"]), "pending": len(plan["pending"]), "error": plan["error"]},
+            "rein": {"version": VERSION, "pluginRoot": PLUGIN_ROOT},
+            # Annotated, not raw: a persisted outcome is only about the command it was recorded against.
             "verifyState": _annotated_verify_state(verify_state, resolved),
         }
         print(json.dumps(report, indent=2))
         return 0
 
+    states = resolved["states"]
     print(f"rein {VERSION}")
     print(f"  plugin root : {PLUGIN_ROOT}")
     print(f"  CLAUDE_PLUGIN_ROOT env : {os.environ.get('CLAUDE_PLUGIN_ROOT') or '(not set)'}")
@@ -822,42 +812,26 @@ def cmd_doctor(argv: list[str]) -> int:
             print(f"    WARNING: {', '.join(local[:12])} are only in this checkout (not committed): "
                   "workers run in worktrees of the base ref and will not have them")
     print()
-    print("  resolved commands:")
-    if resolved["commands"]:
-        # Aligns on the LONGEST slot name actually present, not a fixed
-        # width -- a long slot like `harnessTest` must not push the cmd/source
-        # columns out of alignment for every other row (finding 4). Never
-        # narrower than the historical width of 10, so a fixture with only
-        # short names prints byte-identically to before this change.
-        slot_width = max([10] + [len(s) for s in resolved["commands"]])
-        # The command column was hardcoded at 40 while the single-subproject path
-        # now emits `cd <dir> && <cmd>`, which is systematically longer -- so the
-        # [source] column broke on exactly the repos this change added support for.
-        cmd_width = max([40] + [len(c) for c in (resolved["commands"] or {}).values()])
-        for slot, cmd in sorted(resolved["commands"].items()):
-            vr = verify_results.get(slot)
-            if vr is None:
-                status = "  verified: unknown -- run `rein verify`"
-            elif vr.get("command") == cmd:
-                # Only trust the persisted outcome when it was recorded
-                # against the SAME configured command we are printing --
-                # flow.config.json, a lockfile-driven autodetect change, or a
-                # newly-set `subproject` key can all rewrite `cmd` out from
-                # under a report that already ran (finding 1).
-                status = f"  verified: {vr['outcome']} (exit={vr['exitCode']})"
-            else:
-                status = "  verified: stale -- the command changed since `rein verify` last ran"
-            source = f"[{resolved['commandSources'][slot]}]"
-            print(f"    {slot:<{slot_width}} {cmd:<{cmd_width}} {source}{status}")
-    else:
-        print("    (none)")
-    if resolved["missingCommands"]:
-        print(f"    {miss}: {', '.join(resolved['missingCommands'])} -- set them in flow.config.json")
+    print("  commands:")
+    slots = states["commands"]
+    slot_width = max([10] + [len(s) for s in slots])
+    cmd_width = max([40] + [len(e.get("command", "")) for e in slots.values()])
+    for slot, entry in slots.items():
+        detail = _slot_detail(resolved, slot, entry)
+        vr = verify_results.get(slot)
+        ran = ""
+        if vr is not None and entry.get("command"):
+            ran = (f"; rein verify: {vr['outcome']} (exit={vr['exitCode']})" if vr.get("command") == entry["command"]
+                   else "; rein verify: stale -- the command changed since it last ran")
+        print(f"    {slot:<{slot_width}} {entry.get('command', '-'):<{cmd_width}} {entry['state']:<10} {detail}{ran}".rstrip())
+    extra = [m for m in resolved["missingCommands"] if m not in ("test", "testOne", "lint", "typecheck")]
+    if extra:
+        print(f"    {miss}: {'; '.join(extra)}")
     if verify_state:
         import datetime as _dt
 
         checked = _dt.datetime.fromtimestamp(verify_state["checkedAt"]).isoformat(timespec="seconds")
-        print(f"    last verified: {checked}")
+        print(f"    last rein verify run: {checked}")
     print()
     vp = resolved["verifyPolicy"]
     tools_str = ", ".join(vp["tools"]) if vp["tools"] else "(none reachable)"
@@ -876,14 +850,20 @@ def cmd_doctor(argv: list[str]) -> int:
         serve_cmd = serve["command"] or miss
         print(f"  serve  : {serve_cmd} @ {serve['url']}")
     print()
+    for label, key in (("ci", "ci"), ("hooks", "hooks"), ("certifier", "certifier"),
+                       ("integration branch", "integrationBranch"), ("test selector", "testSelector")):
+        entry = states[key]
+        value = ", ".join(entry["files"]) if entry.get("files") else str(entry.get("value") or "")
+        if entry.get("source"):
+            value += f" ({entry['source']})"
+        print(f"  {label:<19}: {entry['state']:<12} {value or entry.get('consequence', '')}".rstrip())
     print(f"  capabilities : {', '.join(resolved['capabilities']) or '(none)'}")
     print()
-    branch = resolved["integrationBranch"]
-    print("  integration branch : " + (f"{branch['name']} ({branch['source']})" if branch["name"]
-                                       else f"UNRESOLVED ({branch['source']}; see unknown below)"))
-    if resolved["unknown"]:
-        print("  unknown (what REIN could not determine, and what follows):")
-        for item in resolved["unknown"]:
+    shown = ("test command", "CI and integration queue", "gate.affected strategy", "integration branch")
+    rest = [item for item in resolved["unknown"] if item["what"] not in shown]
+    if rest:
+        print("  also unknown:")
+        for item in rest:
             print(f"    - {item['what']}: {item['consequence']}")
         print()
     return 0
@@ -1260,13 +1240,11 @@ def cmd_quick(argv: list[str]) -> int:
 
 COMMANDS = {
     "accept-outside": cmd_accept_outside,
-    "doctor": cmd_doctor,
-    "detect": cmd_detect,
+    "context": cmd_context,
     "verify": cmd_verify,
     "gate": cmd_gate,
     "env": cmd_env,
-    "tasks": cmd_tasks,
-    "plan-check": cmd_plan_check,
+    "plan": cmd_plan,
     "review": cmd_review,
     "status": cmd_status,
     "ship": cmd_ship,

@@ -6,7 +6,7 @@
     "the root `stack` becomes `monorepo` in that case, never `unknown` \u2014 reporting \"unknown\" for a repo the kit can plainly see into sends the operator to the wrong problem (D1)",
     "root-level `commands` stay EMPTY and `missingCommands` explains that a sub-project must be chosen \u2014 the kit must not pick one, even when there is only a single candidate",
     "`flow.config.json` may name one with a `subproject` key; the resolved commands then carry the path so they run from the repo root, and `commandSources` attributes them to that key",
-    "the scan is bounded at depth 2 and skips the same directories `_infra_files` skips, so `rein detect` never pays for a recursive walk",
+    "the scan is bounded at depth 2 and skips the same directories `_infra_files` skips, so `rein context` never pays for a recursive walk",
     "a single-project repo produces byte-identical output to today: no `subprojects` key, and `tests/test_detect.py` passes unchanged",
     "a new `tests/test_monorepo.py` covers a `firecrawl`-shaped fixture (`apps/api`, `apps/web`, no root manifest), a single-candidate monorepo, the `subproject` override, and a plain repo"
    ],
@@ -28,7 +28,7 @@
     "`testOne` is verified with its `{target}` substituted by something guaranteed to exist and be cheap, never by running the whole suite",
     "each command runs with a timeout, and a timeout is reported as its own outcome rather than as a failure or a pass",
     "`verify` never repairs, never installs, and never writes to the repo (D2); a test asserts the working tree is unchanged after a run",
-    "`rein doctor` reports the verification state of each command when it is known, without running anything itself",
+    "`rein context` reports the verification state of each command when it is known, without running anything itself",
     "a new `tests/test_verify_commands.py` covers: invocable, missing binary, runs-and-fails, timeout, and the no-write guarantee, using commands built in a temp directory \u2014 no dependency on what is installed on the machine"
    ],
    "area": "",
