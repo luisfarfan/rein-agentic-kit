@@ -22,6 +22,7 @@ import re
 import threading
 import time
 
+import gate_cache as _gate_cache
 import verify as _verify
 from version import VERSION
 
@@ -83,8 +84,25 @@ def summarize(report) -> dict:
     return out
 
 
-def append(path: str, entry: dict) -> None:
-    """Add one line; a log that cannot be written never fails the gate it describes."""
+def tree_fields(root: str) -> dict:
+    """`treeState` and `head` of the checkout a gate just judged, so `rein status` can tell which tree an
+    entry is about. Empty when git cannot say (the entry is then "not attributable", never guessed)."""
+    try:
+        state = _gate_cache.tree_state(root)
+        head = _gate_cache._git(root, "rev-parse", "HEAD") if state else None
+    except Exception:  # a log entry is never worth failing the gate it describes
+        return {}
+    if not state:
+        return {}
+    return dict({"treeState": state}, **({"head": head.decode("utf-8", "replace").strip()} if head else {}))
+
+
+def append(path: str, entry: dict, root: str = "") -> None:
+    """Add one line; a log that cannot be written never fails the gate it describes.
+
+    With `root`, the entry also records the tree state of that checkout (`treeState`, `head`)."""
+    if root and "treeState" not in entry:
+        entry = dict(entry, **tree_fields(root))
     line = json.dumps(dict(entry, at=entry.get("at") or time.time(),
                            reinVersion=entry.get("reinVersion") or VERSION), sort_keys=True)
     try:

@@ -46,14 +46,18 @@ Usage: `/rein:rein-audit [change-name]`
    producing: **a criterion satisfied in letter by a test whose fixture avoids the case it
    claims to cover.** Try to construct an input where the stated guarantee still fails. If
    you can, the criterion is not met, whatever the suite says.
-6. **Declare what you reviewed.** List the files actually inspected for this verdict —
-   implementation, tests, and relevant docs. This is a deliberate declaration, not an
-   automatic inference: it is what the verdict is bound to.
+6. **Declare what you reviewed.** List the files actually inspected for this verdict — implementation,
+   tests, relevant docs — and **every file that changed since the base** (a deleted file too, by name;
+   it is recorded as deleted). Add the **context files** your judgement rests on: the contract the change
+   consumes, the model it extends, the permission it invokes, and the plan's `Paths` and dependencies as
+   candidates. A context file that later changes makes the review stale. This is a deliberate
+   declaration, not an automatic inference: it is what the verdict is bound to, and Rein never adds a
+   file you did not list. With `--base`, an `APPROVED` that leaves a changed file out is refused by name.
 7. **Record the verdict:**
 
    ```bash
-   rein review record --change <name> --verdict APPROVED|CHANGES_REQUESTED \
-     --files <comma-separated> --reviewer <who-you-are> \
+   rein review record --change <name> --base <ref the change started from> \
+     --verdict APPROVED|CHANGES_REQUESTED --files <comma-separated> --reviewer <who-you-are> \
      --findings "BLOCKING: ...|IMPORTANT: ...|SUGGESTION: ..."
    ```
 
@@ -75,9 +79,12 @@ Usage: `/rein:rein-audit [change-name]`
 
 ## Approval is bound to a state, not to a moment
 
-`rein review check --change <name>` re-hashes the declared files and fails if any changed:
-an `APPROVED` verdict is valid **only for the exact code reviewed**. If anything is edited
-afterwards the review is stale and must be re-run. Run it before merging or archiving.
+`rein review check --change <name> [--base <current base>]` re-hashes the declared files and fails if any
+changed: an `APPROVED` verdict is valid **only for the exact code reviewed**. With a base recorded it also
+fails for any file that changed since the base and was never reviewed, or when a moved base touched a
+reviewed file or the plan's `Paths`; it exits 126 when the required files cannot be determined, and a
+review recorded without `--base` reports `coverage: unverified`. If anything is edited afterwards the
+review is stale and must be re-run. Run it before merging or archiving.
 
 This is also why you must not modify product code during a review — you would make your own
 verdict stale.

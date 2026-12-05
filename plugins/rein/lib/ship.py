@@ -282,8 +282,11 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
                      audit_root: str = "", change: str = "", previous_blocking: list = (),
                      fix_commits: dict = None, env_lines: dict = None, gate_commands: dict = None,
                      owner_decisions: list = (), deferred_unrun: dict = None,
-                     certification_deferred: dict = None) -> str:
+                     certification_deferred: dict = None, audit_base: str = "") -> str:
     """The auditor's brief. The verdict is recorded in the audit worktree, never the plan repo.
+
+    `audit_base` (a commit or ref the audit worktree's change started from) goes into the record
+    command as `--base`, so the record covers every file that changed since it.
 
     With `previous_blocking` it is a re-audit: only those findings are verified."""
     lines = [reviewer_profile.strip(), ""]
@@ -325,12 +328,17 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
                         "exact state is reused (printed `cached`)." % gate_commands[path])
         # Files outside the audit worktree are listed absolute, so --files can name them.
         lines += ["  changed: %s" % (f if path == audit_root else os.path.join(path, f)) for f in files[:50]]
-    lines += ["Record the verdict with exactly this command, run in the audit worktree:",
-              "  rein review record --root %s --change %s --verdict <APPROVED|CHANGES_REQUESTED> "
+    record = ("  rein review record --root %s --change %s --verdict <APPROVED|CHANGES_REQUESTED> "
               "--reviewer <your name> --files <comma-separated changed files that still exist; "
               "absolute paths for files outside %s> --findings \"BLOCKING: <file:line> expected: ... observed: ... "
               "evidence: ... breaks: ...|IMPORTANT: ...\""
-              % (shlex.quote(audit_root), shlex.quote(change), audit_root),
+              % (shlex.quote(audit_root), shlex.quote(change), audit_root))
+    if audit_base:
+        # The record then refuses an APPROVED that leaves a changed file out, and names it.
+        record = record.replace(" --verdict ", " --base %s --verdict " % shlex.quote(audit_base), 1).replace(
+            "changed files that still exist;",
+            "every changed file (a deleted one too, by name) plus any file you relied on for context;", 1)
+    lines += ["Record the verdict with exactly this command, run in the audit worktree:", record,
               "Never record into any other checkout. If `rein` is not on PATH, run: python3 %s" % BIN,
               "Never push, merge, open a pull request or deploy."]
     lines += GUARDRAILS
@@ -2527,7 +2535,7 @@ class _Driver:
                     entry["deferredRun"] = ran["ran"]
                 if ran.get("reused"):
                     entry["deferredReused"] = ran["reused"]
-                _gate_log.append(log, entry)
+                _gate_log.append(log, entry, root=path)
             return sd.RepoGateVerdict(repo, code, reason, admission_waiting=waiting,
                                       inputs=wait_snapshot(path) if waiting else {},
                                       checks=checks, seconds=time.monotonic() - began,
@@ -2757,7 +2765,7 @@ class _Driver:
             if waiting:
                 entry["admission"] = detail[:300]
             if log:
-                _gate_log.append(log, dict(entry, exit=code))
+                _gate_log.append(log, dict(entry, exit=code), root=path)
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
@@ -2878,7 +2886,8 @@ class _Driver:
                                 audit_root, self.change, self.state.previous_blocking, fix_commits,
                                 env_lines, gate_commands, owner_decisions=self.state.owner_decisions,
                                 deferred_unrun=getattr(self.state, "deferred_unrun", None),
-                                certification_deferred=getattr(self.state, "certification_deferred", None))
+                                certification_deferred=getattr(self.state, "certification_deferred", None),
+                                audit_base=_ready.base_commit(audit_root, self.base_ref(repo)))
         try:
             task_id = oc.task_id_of(self.client.task_create(
                 spec, "%s audit round %d" % (self.change, self.state.audit_rounds + 1), []))

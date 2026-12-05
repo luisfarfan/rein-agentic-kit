@@ -21,10 +21,12 @@ can be approved and then quietly keep editing.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
 import re
+import subprocess
 import time
 
 import plan as _plan
@@ -188,6 +190,119 @@ def unconfirmed_blocking(findings: list, reviewed=()) -> list:
     return out
 
 
+# ------------------------------------------------------------ coverage --
+# Two sets. REQUIRED: the files that changed since the base, computed here from git. REVIEWED: what the
+# auditor declared in `reviewed_files` (changed files and context files alike). The core only compares
+# them: nothing here ever adds an entry to `reviewed_files`.
+
+# Untracked folders that are an agent tool's or Rein's own, never the change.
+_NOT_THE_CHANGE = (".rein/", ".claude/", ".codex/", ".agents/", ".gemini/", ".orca/")
+
+
+class Undeterminable(Exception):
+    """The required files cannot be computed (missing ref, shallow or unrelated history). Never approval."""
+
+
+def _git(root: str, *args: str) -> bytes:
+    try:
+        proc = subprocess.run(["git", "--no-optional-locks", "-C", root, *args], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Undeterminable("git could not run: %s" % exc)
+    if proc.returncode != 0:
+        raise Undeterminable("git %s failed: %s" % (args[0], proc.stderr.decode("utf-8", "replace").strip()[:200]))
+    return proc.stdout
+
+
+def resolve_commit(root: str, ref: str) -> str:
+    """The commit `ref` names, or Undeterminable."""
+    if not ref or ref.startswith("-"):
+        raise Undeterminable("no usable base ref %r" % ref)
+    sha = _git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+    if not sha:
+        raise Undeterminable("%r does not name a commit" % ref)
+    return sha
+
+
+def _names(raw: bytes) -> list:
+    return [n.decode("utf-8", "replace") for n in raw.split(b"\0") if n]
+
+
+def _is_ours(name: str) -> bool:
+    return name == ".rein" or name.startswith(".rein/")
+
+
+def required_changes(root: str, base: str) -> dict:
+    """What changed from the merge base of `base` and HEAD to the working tree, in `root`.
+
+    `{"base", "head", "merge_base", "files": [...], "deleted": [...]}` (`deleted` is part of `files`).
+    The working tree counts, not only commits: an edit nobody has committed yet is still part of what the
+    review must cover. Paths are relative to `root`. Like the integration queue, a base with zero or more
+    than one merge base is not trusted; neither is a merge base that is the edge of a shallow clone."""
+    root = os.path.abspath(root)
+    base_sha = resolve_commit(root, base)
+    head = resolve_commit(root, "HEAD")
+    bases = _git(root, "merge-base", "--all", base_sha, head).decode().split()
+    if not bases:
+        raise Undeterminable("%s and HEAD share no history" % base[:12])
+    if len(bases) > 1:
+        raise Undeterminable("%s and HEAD have several merge bases" % base[:12])
+    merge_base = bases[0]
+    shallow = _git(root, "rev-parse", "--git-path", "shallow").decode().strip()
+    shallow = shallow if os.path.isabs(shallow) else os.path.join(root, shallow)
+    if os.path.isfile(shallow):
+        with open(shallow, encoding="utf-8") as fh:
+            if merge_base in fh.read().split():
+                raise Undeterminable("history is shallow at the merge base %s" % merge_base[:12])
+    changed, deleted = set(), set()
+    parts = _names(_git(root, "diff", "--name-status", "-z", "--no-renames", "--relative", merge_base))
+    for status, name in zip(parts[0::2], parts[1::2]):
+        if _is_ours(name):
+            continue
+        changed.add(name)
+        if status.startswith("D"):
+            deleted.add(name)
+    for name in _names(_git(root, "ls-files", "--others", "--exclude-standard", "-z")):
+        if not name.startswith(_NOT_THE_CHANGE):
+            changed.add(name)
+    return {"base": base_sha, "head": head, "merge_base": merge_base,
+            "files": sorted(changed), "deleted": sorted(deleted)}
+
+
+def moved_files(root: str, old: str, new: str) -> list:
+    """Files that differ between two commits (the reviewed base and the current one), relative to `root`."""
+    parts = _names(_git(os.path.abspath(root), "diff", "--name-only", "-z", "--no-renames", "--relative", old, new))
+    return sorted(n for n in parts if not _is_ours(n))
+
+
+def _parse_paths(value) -> list:
+    """The globs of a plan `Paths:` field (the same rule as ship_state.parse_paths, which the driver owns)."""
+    items = value if isinstance(value, list) else re.split(r"(?:[,\s]+)(?![^{]*\})", str(value or ""))
+    out = []
+    for item in items:
+        glob = str(item).strip().strip("`").strip()
+        if glob and glob.lower() not in ("none", "n/a", "-") and glob not in out:
+            out.append(glob)
+    return out
+
+
+def plan_paths(root: str, change: str = "") -> list:
+    """Every `Paths:` glob of the change's plan; [] when there is no readable plan."""
+    try:
+        plan = _plan.read_plan(root, change=change)
+    except Exception:  # a plan that cannot be read adds no scope; the reviewed files still count
+        return []
+    out = []
+    for task in plan.get("tasks") or []:
+        for glob in _parse_paths(task.get("paths")):
+            if glob not in out:
+                out.append(glob)
+    return out
+
+
+def _in_scope(name: str, globs: list) -> bool:
+    return any(fnmatch.fnmatch(name, g) or fnmatch.fnmatch("/" + name, g) for g in globs)
+
+
 def record_review(
     root: str,
     change: str,
@@ -196,8 +311,14 @@ def record_review(
     findings: list[str],
     reviewer: str,
     agent: str = "",
+    base: str = "",
 ) -> dict:
-    """Write a review episode. Raises ValueError on anything that would make it a lie."""
+    """Write a review episode. Raises ValueError on anything that would make it a lie.
+
+    With `base` (a ref), the episode also records `base` (its sha) and `head`, and an APPROVED must
+    cover every file that changed since that base: a file the reviewer did not declare is named in the
+    refusal. A declared path that no longer exists is accepted only when it is a deletion the base
+    requires, and goes to `deleted_files`, never to `reviewed_files`."""
     if verdict not in VERDICTS:
         raise ValueError(f"verdict must be one of {VERDICTS}, got {verdict!r}")
     if not reviewer.strip():
@@ -221,16 +342,35 @@ def record_review(
         )
 
     root = os.path.abspath(root)
+    required = None
+    if base:
+        try:
+            required = required_changes(root, base)
+        except Undeterminable as exc:
+            raise ValueError(f"cannot determine the files that need review against {base!r}: {exc}")
     reviewed: dict[str, str] = {}
+    deleted_declared: list[str] = []
     missing: list[str] = []
     for rel in files:
         path = rel if os.path.isabs(rel) else os.path.join(root, rel)
         if not os.path.isfile(path):
-            missing.append(rel)
+            name = os.path.relpath(path, root)
+            if required is not None and name in required["deleted"] and not os.path.exists(path):
+                deleted_declared.append(name)
+            else:
+                missing.append(rel)
             continue
         reviewed[os.path.relpath(path, root)] = _sha256_file(path)
     if missing:
         raise ValueError(f"declared files that do not exist: {', '.join(missing)}")
+    if not reviewed:
+        raise ValueError("reviewed_files cannot be empty -- declare at least one file you inspected")
+    if required is not None and verdict == "APPROVED":
+        uncovered = [f for f in required["files"] if f not in reviewed and f not in deleted_declared]
+        if uncovered:
+            raise ValueError(
+                f"APPROVED does not cover every file changed since {base!r}: missing {', '.join(uncovered)} "
+                "-- inspect them and declare them in --files (a deleted file too)")
 
     episode = {
         "schema": 1,
@@ -244,6 +384,12 @@ def record_review(
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "rein_version": VERSION,
     }
+    if required is not None:
+        episode["base"] = required["base"]
+        episode["head"] = required["head"]
+        # PROVISIONAL name and shape: the PROXIMA Engineering queue has not agreed to it yet (it still
+        # rejects a deletion). Additive and outside `reviewed_state_hash`; do not depend on it elsewhere.
+        episode["deleted_files"] = sorted(deleted_declared)
 
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out_dir = os.path.join(root, EPISODE_DIR, f"{stamp}-{change or 'change'}")
@@ -276,15 +422,24 @@ def latest_episode(root: str, change: str = "") -> dict | None:
     return best
 
 
-def check_review(root: str, change: str = "") -> dict:
+def check_review(root: str, change: str = "", base: str = "") -> dict:
     """Does an APPROVED review still apply to the code as it is right now?
 
-    Three ways to fail, each reported explicitly rather than as a bare False:
-    no review, not approved, or approved for a state the code has since left.
-    """
+    Ways to fail, each reported explicitly rather than as a bare False: no review, not approved,
+    approved for a state the code has since left, a file changed that the review never covered, or
+    a base that moved onto what the review rests on. `undeterminable` is none of those: the required
+    files could not be computed, so nothing is approved and nothing is called stale (exit 126).
+
+    `base` is the CURRENT base ref (the integration tip). Coverage is judged against it, or against the
+    base the episode recorded when none is passed. An episode without a base keeps the old behaviour and
+    reports `coverage: "unverified"`: it is not claimed to be covered.
+
+    `state` is one word: approved, unverified, stale, not_approved, undeterminable or missing."""
     episode = latest_episode(root, change)
     if episode is None:
-        return {"ok": False, "reason": "no review episode recorded", "verdict": "", "stale": False, "changed": []}
+        return {"ok": False, "reason": "no review episode recorded", "verdict": "", "stale": False, "changed": [],
+                "coverage": "missing", "state": "missing", "uncovered": [], "undeterminable": False,
+                "base_moved": False, "moved_files": [], "note": ""}
 
     problems = []
     if episode.get("verdict") != "APPROVED":
@@ -294,9 +449,10 @@ def check_review(root: str, change: str = "") -> dict:
         problems.append(f"reviewer_actor is {actor!r}")
 
     root = os.path.abspath(root)
+    reviewed_files = episode.get("reviewed_files") or {}
     changed: list[str] = []
     current: dict[str, str] = {}
-    for rel, recorded in (episode.get("reviewed_files") or {}).items():
+    for rel, recorded in reviewed_files.items():
         path = os.path.join(root, rel)
         if not os.path.isfile(path):
             changed.append(f"{rel} (deleted)")
@@ -310,6 +466,36 @@ def check_review(root: str, change: str = "") -> dict:
     if stale:
         problems.append("the reviewed state has changed since approval")
 
+    coverage, uncovered, moved, note, base_moved = "unverified", [], [], "", False
+    reviewed_base = str(episode.get("base") or "")
+    undetermined = ""
+    if reviewed_base or base:
+        try:
+            coverage, uncovered, moved, note, base_moved = _coverage(root, change, episode, reviewed_base, base)
+        except Undeterminable as exc:
+            coverage, undetermined = "undeterminable", str(exc)
+    if uncovered:
+        stale = True
+        problems.append("changed since the base but never reviewed: " + ", ".join(uncovered[:10]))
+    if moved:
+        stale = True
+        problems.append("the base moved onto what the review rests on (reviewed files or plan Paths): "
+                        + ", ".join(moved[:10]))
+    undeterminable = bool(undetermined) and not problems
+    if undetermined:
+        problems.append("cannot determine which files need review: " + undetermined)
+
+    if undeterminable:
+        state = "undeterminable"
+    elif stale:
+        state = "stale"
+    elif problems:
+        state = "not_approved"
+    elif coverage == "unverified":
+        state = "unverified"
+    else:
+        state = "approved"
+
     return {
         "ok": not problems,
         "reason": "; ".join(problems),
@@ -319,7 +505,39 @@ def check_review(root: str, change: str = "") -> dict:
         "changed": changed,
         "episode": episode.get("path", ""),
         "findings": _normalize_findings(episode.get("findings", [])),
+        "coverage": coverage,
+        "state": state,
+        "uncovered": uncovered,
+        "undeterminable": undeterminable,
+        "base_moved": base_moved,
+        "moved_files": moved,
+        "note": note,
     }
+
+
+def _coverage(root: str, change: str, episode: dict, reviewed_base: str, current_ref: str):
+    """`(coverage, uncovered, moved_files, note, base_moved)`; raises Undeterminable.
+
+    Required files are computed against the current base, so a change rebased onto a moved base is judged
+    by what it changes now. A moved base spoils the review only if what entered it touches a reviewed
+    file or the plan's `Paths`; the interactions the auditor never named are the certification's."""
+    if reviewed_base:
+        reviewed_sha = resolve_commit(root, reviewed_base)  # a base that vanished is 126, never assumed
+    current_sha = resolve_commit(root, current_ref) if current_ref else reviewed_sha
+    required = required_changes(root, current_sha)
+    declared_deleted = set(episode.get("deleted_files") or [])
+    reviewed = set(episode.get("reviewed_files") or {})
+    uncovered = [f for f in required["files"] if f not in reviewed and f not in declared_deleted]
+    moved, note, base_moved = [], "", False
+    if reviewed_base and current_sha != reviewed_sha:
+        base_moved = True
+        entered = moved_files(root, reviewed_sha, current_sha)
+        globs = plan_paths(root, change)
+        moved = [f for f in entered if f in reviewed or f in declared_deleted or _in_scope(f, globs)]
+        if not moved:
+            note = ("base moved since the review (%s -> %s), %d file(s) entered, none reviewed or inside the plan "
+                    "Paths: the review stands" % (reviewed_sha[:12], current_sha[:12], len(entered)))
+    return ("incomplete" if uncovered else "covered"), uncovered, moved, note, base_moved
 
 
 # ------------------------------------------------------------------- gate --
@@ -445,6 +663,11 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
 
     if require_review:
         rev = review or {}
+        if rev.get("undeterminable"):
+            # The files that need review could not be computed: neither approved nor refused.
+            return _verdict(GATE_SETUP, EXIT_SETUP,
+                            "review gate cannot be decided: " + (rev.get("reason") or "unknown"),
+                            setup, failed, passed, ignored)
         if not rev.get("ok"):
             return _verdict(GATE_RED, EXIT_RED,
                             "review gate not satisfied: " + (rev.get("reason") or "no review recorded"),

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1327,6 +1328,14 @@ class TestAuditVerdictLocation(ShipCase):
         self.assertIn("rein review record --root %s --change demo" % self.wtpath("proxima-api"), spec)
         self.assertIn(os.path.join(self.wtpath("proxima-admin"), "src", "x.py").replace("/src/x.py", ""), spec)
         self.assertFalse(os.path.exists(os.path.join(self.root, ".rein", "reviews")))
+
+    def test_the_record_command_carries_the_base_the_change_started_from(self):
+        fake = FakeOrca(self.root)
+        fake.on_audit = self.approve_audit()
+        with mock.patch.object(ship._ready, "base_commit", side_effect=lambda path, ref: "cafe%s" % len(ref)):
+            self.assertEqual(self.run_ship(fake, scripted_gate()), 0, self.out)
+        spec = next(t["spec"] for t in fake.tasks.values() if "rein-audit" in t["spec"])
+        self.assertIn("--change demo --base cafe", spec)
 
     def test_an_episode_in_the_plan_repo_is_not_a_verdict(self):
         fake = FakeOrca(self.root, autocomplete=False)

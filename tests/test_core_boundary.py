@@ -22,7 +22,7 @@ sys.path.insert(0, LIB)
 
 CORE = ("detect plan plan_check gate gate_run gate_cache gate_env gate_execution gate_log verify affected "
         "angular_impact failure_triage integration_ready evidence delivery verification_scope tmproot "
-        "migrate_config version").split()
+        "migrate_config version status").split()
 DRIVER = ("ship ship_decide ship_done ship_state ship_answer ship_watch quick quick_driver quick_inbox "
           "orca_client quota lanes worker_leases startup_dialog launch_profile run_events guard serve routing "
           "roles impact token_report usage_report").split()
@@ -99,7 +99,7 @@ class TestCoreCommandsLoadNoDriver(unittest.TestCase):
                      ("env", self.root), ("gate-log", self.root), ("gate-log", self.root, "--change", "demo"),
                      ("tasks", self.root), ("plan-check", self.root), ("plan-check", plan),
                      ("context", self.root), ("review", self.root), ("verify", self.root),
-                     ("gate", self.root)):
+                     ("gate", self.root), ("status", self.root), ("status", self.root, "--json")):
             with self.subTest(argv=argv[0] + " " + " ".join(a for a in argv[1:] if a != self.root)):
                 found = self.run_probe(*argv)
                 self.assertEqual(found["after"], [], "%s imported a driver module" % argv[0])

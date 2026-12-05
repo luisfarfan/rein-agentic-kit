@@ -1,0 +1,212 @@
+"""What evidence stands for the tree as it is now? Read-only: nothing is run and nothing is written.
+
+Two kinds of evidence, each judged against the current tree and each with its provenance:
+
+- verification: gate-log entries whose recorded `treeState` is the tree's state right now
+  (`gate_cache.tree_state`). An entry written before entries carried one is "not attributable",
+  never matched by guesswork.
+- review: `gate.check_review` (hashes of the reviewed files, coverage of the files that changed
+  since the recorded base, a moved base).
+
+Provenance, only from markers that already exist: `engine` when a slot carries the execution engine's
+state, `local` when REIN's own gate or driver ran the command, `unknown` otherwise. `pipeline`
+(the project's integration boundary certified it) is never inferred here: asking the boundary means
+running its command, which this does not do.
+
+Exit: 0 the evidence stands, 1 something is missing or stale, 126 it cannot be determined.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import subprocess
+import tempfile
+
+import gate as _gate
+import gate_cache as _gate_cache
+import gate_log as _gate_log
+
+EXIT_STANDS = 0
+EXIT_MISSING = 1
+EXIT_UNDETERMINABLE = 126
+
+_LOCAL_KINDS = ("gate", "quick", "task", "repo")
+
+LIMITS = (
+    "Attested locally: no pipeline certification is observed by this command.",
+    "A review binds the files it declares and the changed files; an interaction with code the reviewer "
+    "did not declare as context and that lies outside the plan Paths is covered only by the certification "
+    "of the composed candidate. This is not a guarantee of semantic validity.",
+)
+
+
+def _provenance(entry: dict) -> str:
+    if any(isinstance(s, dict) and s.get("executionState") for s in entry.get("slots") or []):
+        return "engine"
+    if entry.get("kind") in _LOCAL_KINDS:
+        return "local"
+    return "unknown"
+
+
+def _usable(entry: dict) -> bool:
+    return isinstance(entry.get("slots"), list) and bool(entry["slots"]) and isinstance(entry.get("exit"), int)
+
+
+def _verification(root: str, change: str, tree: str) -> dict:
+    if not tree:
+        return {"state": "undeterminable", "provenance": None, "unattributable": 0,
+                "reason": "git cannot give the tree state here (not a git checkout?)"}
+    entries = _gate_log.read(_gate_log.root_log_path(root))
+    if change:
+        entries += _gate_log.read(_gate_log.ship_log_path(_gate_log.ship_state_path(root, change)))
+    entries = [e for e in entries if _usable(e)]
+    entries.sort(key=lambda e: float(e.get("at") or 0))
+    unattributable = sum(1 for e in entries if not e.get("treeState"))
+    matching = [e for e in entries if e.get("treeState") == tree]
+    out = {"unattributable": unattributable}
+    if not matching:
+        other = [e for e in entries if e.get("treeState")]
+        if other:
+            out.update(state="stale", provenance=None,
+                       reason="the %d recorded gate(s) judged a different tree" % len(other))
+        else:
+            out.update(state="missing", provenance=None, reason="no gate evidence is recorded for this tree"
+                       + (" (%d older entr%s carry no tree state: not attributable)"
+                          % (unattributable, "y" if unattributable == 1 else "ies") if unattributable else ""))
+        return out
+    last = matching[-1]  # a later red on the same tree outweighs an earlier pass
+    deferred = [str(x) for key in ("certificationOwns", "verificationDeferred")
+                for x in (last.get(key) if isinstance(last.get(key), list) else [])]
+    out.update(
+        provenance=_provenance(last), tier=last.get("tier") or "default", exit=last["exit"],
+        at=last.get("at"), kind=last.get("kind"), deferred=deferred,
+        slots=[{"slot": s.get("slot"), "outcome": s.get("outcome"), "cached": bool(s.get("cached"))}
+               for s in last["slots"] if isinstance(s, dict)])
+    if last["exit"] == 0 and not deferred:
+        out.update(state="passed", reason="")
+    elif last["exit"] == 0:
+        out.update(state="deferred", reason="passed, but left to a certification this command does not observe: "
+                   + "; ".join(deferred[:5]))
+    elif last["exit"] == _gate.EXIT_SETUP:
+        out.update(state="undeterminable", reason="the last gate on this tree could not run (a setup problem)")
+    else:
+        out.update(state="failed", reason="the last gate on this tree failed (exit %s)" % last["exit"])
+    return out
+
+
+def _review(root: str, change: str, base: str) -> dict:
+    result = _gate.check_review(root, change, base)
+    episode = _gate.latest_episode(root, change) or {}
+    state = result["state"]
+    out = {
+        "state": state,
+        "coverage": result.get("coverage"),
+        "provenance": ("local" if episode.get("rein_version") else "unknown") if episode else None,
+        "reviewer": result.get("reviewer") or None,
+        "base": episode.get("base"),
+        "uncovered": result.get("uncovered") or [],
+        "changed": result.get("changed") or [],
+        "base_moved": bool(result.get("base_moved")),
+        "note": result.get("note") or "",
+        "reason": result.get("reason") or "",
+    }
+    if state == "unverified":
+        out["reason"] = ("approved and its files unchanged, but the episode records no base: which files "
+                         "changed was not compared (re-record with --base, or pass --base)")
+    return out
+
+
+@contextlib.contextmanager
+def read_only_git(root: str):
+    """Git, for the length of the block, can neither take optional locks nor refresh the real index.
+
+    `git status` and `git diff` rewrite `.git/index` when a file's stat info changed but not its content.
+    That is harmless to the tree and still a write, so they get a private copy of the index instead."""
+    names = ("GIT_OPTIONAL_LOCKS", "GIT_INDEX_FILE")
+    saved = {n: os.environ.get(n) for n in names}
+    scratch = ""
+    try:
+        os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+        try:
+            index = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-path", "index"],
+                                   capture_output=True, text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            index = ""
+        if index and os.path.isfile(index):
+            scratch = tempfile.mkdtemp(prefix="rein-status-")
+            shutil.copyfile(index, os.path.join(scratch, "index"))
+            os.environ["GIT_INDEX_FILE"] = os.path.join(scratch, "index")
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
+def collect(root: str, change: str = "", base: str = "") -> dict:
+    root = os.path.abspath(root)
+    with read_only_git(root):
+        return _collect(root, change, base)
+
+
+def _collect(root: str, change: str, base: str) -> dict:
+    tree = _gate_cache.tree_state(root)
+    head = _gate_cache._git(root, "rev-parse", "HEAD")
+    verification = _verification(root, change, tree)
+    review = _review(root, change, base)
+    if "undeterminable" in (verification["state"], review["state"]):
+        code = EXIT_UNDETERMINABLE
+    elif verification["state"] == "passed" and review["state"] == "approved":
+        code = EXIT_STANDS
+    else:
+        code = EXIT_MISSING
+    return {
+        "root": root, "change": change,
+        "tree": {"state": tree, "head": head.decode("utf-8", "replace").strip() if head else ""},
+        "verification": verification, "review": review,
+        "pipeline": {"observed": False, "note": "not observed: status runs nothing; ask the project's boundary"},
+        "guarantee": "attested locally",
+        "limits": list(LIMITS),
+        "stands": code == EXIT_STANDS, "exit": code,
+    }
+
+
+def render(result: dict) -> str:
+    v, r = result["verification"], result["review"]
+    lines = ["status: %s%s" % (result["root"], " (change %s)" % result["change"] if result["change"] else ""),
+             "  tree     : %s  head %s" % ((result["tree"]["state"] or "unknown")[:12],
+                                           (result["tree"]["head"] or "none")[:12])]
+    ver = "  verification: %s" % v["state"]
+    if v.get("provenance"):
+        ver += " [%s] tier=%s exit=%s" % (v["provenance"], v.get("tier"), v.get("exit"))
+    lines.append(ver)
+    if v.get("slots"):
+        lines.append("    slots: " + ", ".join("%s=%s%s" % (s["slot"], s["outcome"], " (cached)" if s["cached"] else "")
+                                               for s in v["slots"]))
+    if v.get("reason"):
+        lines.append("    " + v["reason"])
+    rev = "  review      : %s" % r["state"].replace("_", " ")
+    if r.get("provenance"):
+        rev += " [%s]" % r["provenance"]
+    if r.get("coverage"):
+        rev += " coverage=%s" % r["coverage"]
+    lines.append(rev)
+    for key, label in (("uncovered", "changed but not reviewed"), ("changed", "changed since approval")):
+        if r.get(key):
+            lines.append("    %s: %s" % (label, ", ".join(r[key][:10])))
+    for key in ("reason", "note"):
+        if r.get(key):
+            lines.append("    " + r[key])
+    lines.append("  pipeline    : %s" % result["pipeline"]["note"])
+    lines.append("  guarantee   : %s" % result["guarantee"])
+    verdict = {EXIT_STANDS: "evidence stands for this tree", EXIT_MISSING: "evidence is missing or stale",
+               EXIT_UNDETERMINABLE: "cannot determine"}[result["exit"]]
+    lines.append("=> %s" % verdict)
+    lines += ["  note: " + text for text in result["limits"]]
+    return "\n".join(lines)

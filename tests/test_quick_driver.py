@@ -1081,6 +1081,8 @@ class DoneAuditTests(DoneCase):
         self.assertIn("Run the rein-audit skill on " + self.ws, spec)
         self.assertIn("--change quick-quick-fix", spec)
         self.assertIn("src/auth/login.ts", spec)
+        with open(os.path.join(self.ws, quick.RECORD), encoding="utf-8") as fh:
+            self.assertIn("--base %s " % json.load(fh)["base_sha"], spec)  # the record covers what changed
         [start] = orca.called("orchestration", "worker-start")
         for flag, value in (("--worktree", "path:" + self.ws), ("--agent", "claude"),
                             ("--model", "opus"), ("--task", "task_1")):
