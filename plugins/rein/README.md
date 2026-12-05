@@ -15,7 +15,7 @@ plugins/rein/
 ├── lib/detect.py                 stack + command resolution (flow.config > task runner > autodetect)
 ├── lib/verify.py                 runs resolved commands: ok / failed / not invocable / timeout
 ├── lib/gate.py                   0 / 1 / 126 gate decision; review episodes bound to file hashes and coverage
-├── lib/gate_declared.py          the optional gate.alwaysRun / areas / taskTest keys, validated
+├── lib/gate_declared.py          the optional gate.alwaysRun / areas keys, validated
 ├── lib/status.py                 `rein status`: what evidence stands for this tree (read-only)
 ├── lib/integration_ready.py      integration branch resolution and the integration handoff
 ├── lib/plan.py                   openspec and flat tasks.md plans; the `Repo:` field
@@ -57,18 +57,19 @@ A missing export or another `bd` command leaves the hook unchecked, even when it
 ignores the failure. Symlink snapshots fail closed. The adapter handles unqualified `bd`
 calls, not arbitrary hook code or absolute executable paths; it is not a sandbox.
 
-## Upgrading from 2.5
+## Upgrading to 3.0
 
-New optional keys (`gate.integrationBranch`, `gate.alwaysRun`, `gate.areas`, `gate.taskTest`,
-`gate.heavy`) and `rein status` are documented in the [reference](../../docs/reference.md); the
-[example config](flow.config.example.json) annotates each. Nothing changes unless declared, except:
+One evidence model: `rein gate` runs everything the certification requires and `rein status` judges the tree
+against the same list (see the [reference](../../docs/reference.md), "Evidence status"). What changed:
 
+- `--tier` is `task` or nothing; `--unit-only`, `--no-cache`, `--run-evidence`, the gate result cache,
+  `gate.taskTest`, `gate.heavy` and `gate.cacheInputs` are gone, and an unknown option is a usage error.
+- `gate.integrationReady` became `gate.certifier: {"command": [...], "covers": [...]}`; the old key is a
+  configuration error naming the new one. `ship.riskyPaths` became `review.riskyPaths` and adds to the
+  built-in risk classes. A review is judged from REIN's own base (`--base` only when REIN cannot compute one),
+  and an episode records each file's mode and the deletions it approved (schema 3: re-record old ones).
 - A repo that integrates on `develop` while its host's default branch is another must declare
-  `gate.integrationBranch`. Without it Rein no longer assumes `develop`: it uses the remote's default
-  branch (else the checked-out one) and refuses to guess when `origin/develop` also exists.
-- An `APPROVED` review must be recorded with `--base <ref>` (`rein review record --base`). One recorded
-  without it never approves, and a 2.5 episode (no `rein_version`) is `unverified`, which `rein status`
-  does not call standing. Re-record both.
+  `gate.integrationBranch`; Rein refuses to guess when `origin/develop` also exists.
 - A corrupt `.rein/ship/<change>.json` is no longer renamed for you: `rein ship` refuses until you move
   it aside.
 

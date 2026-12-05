@@ -19,8 +19,8 @@ edits. Keep decisions and integration here.
   unattended runs, durable state, recovery or cross-provider coordination.
 
 Order: unit gate (`rein gate --tier task --base <ref>`), audit, certification,
-delivery. Certify once: a declared certifier (`gate.integrationReady`) owns the full gate,
-so never repeat it locally; with none, run it locally after the audit. `rein status`
+delivery. Certify once: a declared certifier (`gate.certifier`) owns the checks it covers,
+so never repeat them locally; with none, run it locally after the audit. `rein status`
 says what evidence stands for this tree. Missing tools, capacity or evidence never
 approve. Security/permissions, money, durable state, concurrency or service contracts
 need an independent audit, however small; never approve your own implementation. Preserve

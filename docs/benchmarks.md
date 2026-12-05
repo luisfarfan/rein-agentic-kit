@@ -10,8 +10,7 @@ goes, not a promise: every limitation is listed at the end.
 |---|---|---|
 | Tasks of one repo | One at a time (one worktree per repo) | Independent tasks with disjoint `Paths:` at once, in lanes (`ship.lanesPerRepo`) |
 | A gate waiting for runner capacity | Holds its whole repo | Holds only itself; independent work goes on |
-| Candidate-level Verification (`gate.fullVerify`, `commands.test`, `commands.build`) | Run after every task | Run once per repo on the integrated candidate, or owned by the certification when `gate.integrationReady` hands off |
-| The auditor's `rein gate` on the tree Rein's repo gate just passed | Re-runs every slot in repos with `gate.execution` | Reuses that pass (run evidence, same key, this run only) |
+| Candidate-level Verification (`gate.fullVerify`, `commands.test`, `commands.build`) | Run after every task | Run once per repo on the integrated candidate, or owned by the certification when `gate.certifier` covers it |
 
 ## 1. Deterministic scenarios
 
