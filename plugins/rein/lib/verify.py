@@ -648,6 +648,58 @@ def unbacked_verifications(root: str, tasks: list) -> list:
     return out
 
 
+# A Verification is usually prose for a person. The driver runs only a field that BEGINS with one
+# backticked command, and never one that reaches outside the worktree or the machine.
+REFUSED_IN_VERIFICATION = ("--profile", "deploy", "git push", "push ", "rm -rf", "sudo", "curl ",
+                           "wget ", "aws ", "cdk ", "terraform", "kubectl", "docker push", "npm publish",
+                           "pnpm publish", "> /")
+# "prod" as its own word (proxima-prod, --env prod, prod.yml), never inside "products".
+_PROD_WORD = re.compile(r"(?<![a-z0-9])prod(?![a-z0-9])")
+_REDIRECT_TARGET = re.compile(r">>?\|?\s*([^\s;&|<>()]+)")
+_TEE_TARGET = re.compile(r"\btee\b((?:\s+-\S+)*)\s+([^\s;&|<>()]+)")
+
+
+def _writes_outside(cmd: str) -> str:
+    targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(cmd)]
+    targets += [m.group(2) for m in _TEE_TARGET.finditer(cmd)]
+    for target in targets:
+        if target.startswith("&") or target == "/dev/null":
+            continue  # a descriptor duplication, or nowhere
+        if target.startswith(("/", "~", "$")) or ".." in target.split("/"):
+            return target
+    return ""
+
+
+def verification_refusal(cmd: str) -> str:
+    """Why the driver must not run `cmd` on its own, or "" when it may."""
+    low = cmd.lower()
+    for bad in REFUSED_IN_VERIFICATION:
+        if bad in low:
+            return "it contains %r" % bad.strip()
+    if _PROD_WORD.search(low):
+        return "it contains 'prod'"
+    outside = _writes_outside(cmd)
+    if outside:
+        return "it writes outside the worktree (%s)" % outside
+    return ""
+
+
+def task_verification_command(field: str) -> tuple:
+    """`(command, "")` when the field begins with one backticked command the driver may run
+    (the prose after it is ignored), else `("", why it is not run)`: the gate alone decides."""
+    text = (field or "").strip()
+    if not text.startswith("`") or text.startswith("``"):
+        return "", "it is not a backticked command"
+    end = text.find("`", 1)
+    command = text[1:end].strip() if end > 0 else ""
+    if not command:
+        return "", "it is not a backticked command"
+    refused = verification_refusal(command)
+    if refused:
+        return "", "refused: %s" % refused
+    return command, ""
+
+
 def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: dict | None = None,
                 execution: object = None, commands: dict | None = None, target=None) -> dict:
     """Run each task's own Verification command and report what it can prove.
@@ -668,7 +720,6 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
         tid = task.get("id") or "?"
         # Same rule as the ship driver: only a field that BEGINS with one backticked command runs,
         # and only that command; prose (and anything refused as outward-facing) is never executed.
-        from ship import task_verification_command  # lazy: ship imports this module
         field = task.get("verificationRaw") or task.get("verification") or ""
         cmd, why = task_verification_command(field)
         if not cmd:
