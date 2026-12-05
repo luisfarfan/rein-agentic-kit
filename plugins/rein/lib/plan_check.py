@@ -23,6 +23,7 @@ import os
 import re
 
 import plan as _plan
+import risk as _risk
 
 # D3: verbatim-identical to the four phrases embedded in loop.js's
 # buildPlanCheckPrompt lenses. Do not reword one without rewording the other.
@@ -55,44 +56,10 @@ LOOP_ONLY_LENSES = {
     ),
 }
 
-# The one shape this repo's own convention (SKILL.md's own example: "one
-# test file or id, never 'the suite'") treats as inherently task-scoped: a
-# bare `python3 -m unittest <dotted.module.path>` naming exactly one module
-# -- the shape of the real T003/T002 defect this module exists to catch. A
-# bare runner (`pytest`, `npm test`, `cargo test`), `unittest discover`, or a
-# runner invoked with a filter (`npm test -- <suite>`, `cargo test <mod>`)
-# can honestly be reused across tasks that legitimately verify through the
-# same suite, and reusing one is never BLOCKING on that shape alone (round-1
-# review finding 5).
-_SCOPED_UNITTEST_MODULE = re.compile(
-    r"^python3?\s+-m\s+unittest\s+(?!discover\b)[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$"
-)
-
-
-def _is_scoped_command(cmd: str) -> bool:
-    return bool(_SCOPED_UNITTEST_MODULE.match(cmd.strip()))
-
-
 def _module_of(cmd: str) -> str:
     """The test module a scoped `python3 -m unittest <module>` names, or ""."""
     m = re.search(r"-m\s+unittest\s+([\w.]+)", cmd or "")
     return m.group(1) if m else ""
-
-
-def _modules_named_in(criteria: list) -> set:
-    """Test module leaf-names a task's own criteria claim will prove them,
-    e.g. `tests/test_gate_precheck.py` or `tests.test_gate_precheck`."""
-    blob = " ".join(criteria or [])
-    return set(re.findall(r"\btest_[a-z0-9_]+", blob))
-
-
-def _names_module(criteria: list, module: str) -> bool:
-    """Does any acceptance criterion name this module (or its file)?"""
-    if not module:
-        return False
-    leaf = module.rsplit(".", 1)[-1]
-    blob = " ".join(criteria or [])
-    return leaf in blob
 
 
 def _confirm_findings(tasks: list[dict]) -> list[dict]:
@@ -271,8 +238,8 @@ def shape_findings(tasks: list) -> list[dict]:
     return findings
 
 
-# `Risk:` tokens a plan may use. Anything else is a typo or an invention no consumer understands.
-RISK_VOCABULARY = ("money", "persistence", "permissions", "concurrency", "contract", "irreversible")
+# `Risk:` tokens a plan may use (risk.py). Anything else is a typo or an invention no consumer understands.
+RISK_VOCABULARY = _risk.VOCABULARY
 FIELD_CLASS = "plan field"
 UNIT_CLASS = "plan unit"
 
@@ -297,9 +264,9 @@ def field_findings(tasks: list) -> list[dict]:
             kind, raw = v.get("kind"), (v.get("raw") or "").strip()
             if v.get("tier") == "full" and kind != "command":
                 findings.append({
-                    "taskId": tid, "severity": "IMPORTANT", "classId": FIELD_CLASS,
-                    "text": (f"{tid}: `Verification [full]: {raw}` -- `[full]` applies to commands (a "
-                             f"backticked command); on a test target or prose it has no effect"),
+                    "taskId": tid, "severity": "BLOCKING", "classId": FIELD_CLASS,
+                    "text": (f"{tid}: `Verification [full]: {raw}` is not a backticked command, so it can never run "
+                             f"and `rein status` owes it forever: make it a command, or drop `[full]`"),
                 })
             elif kind == "none" and raw and not manual:
                 findings.append({
@@ -308,6 +275,26 @@ def field_findings(tasks: list) -> list[dict]:
                              f"target (a path, optionally `::test` or `:line`), so it never runs; "
                              f"only the task's gate checks it"),
                 })
+    return findings
+
+
+def risk_findings(tasks: list, text: str) -> list[dict]:
+    """BLOCKING, because they are decidable: a task whose `Paths:` fall in a risk class and which declares no
+    `Risk` (`Risk: none` is the recorded waiver), and a line that looks like `Risk` and is not read as one."""
+    findings: list[dict] = []
+    for t in tasks:
+        if t.get("checked") or t.get("risk") or t.get("riskDeclared"):
+            continue
+        hits = [(g, c) for g in _plan.split_paths(t.get("paths")) for c in [_risk.glob_classes(g)] if c]
+        if hits:
+            findings.append({
+                "taskId": t["id"], "severity": "BLOCKING", "classId": FIELD_CLASS,
+                "text": (f"{t['id']} has `Paths: {hits[0][0]}`, a {'/'.join(hits[0][1])} path, and declares no "
+                         f"`Risk`: write `Risk: {hits[0][1][0]}`, or `Risk: none` if the task really carries none"),
+            })
+    for task_id, why in _risk.lint(text):
+        findings.append({"taskId": task_id, "severity": "BLOCKING", "classId": FIELD_CLASS,
+                         "text": f"{task_id}: {why}"})
     return findings
 
 
@@ -520,7 +507,6 @@ def candidate_findings(text: str, root: str, repo_paths: dict = None) -> list[di
         if where not in resolved_by_root:
             resolved_by_root[where] = _detect.resolve(where)
         resolved = resolved_by_root[where]
-        heavy = set(_vscope.heavy_commands(resolved))
         for command in commands:
             _targeted, deferred = _vscope.split(command, resolved)
             if deferred:
@@ -528,9 +514,6 @@ def candidate_findings(text: str, root: str, repo_paths: dict = None) -> list[di
                          f"commands.test / commands.build): Ship runs it once per repo on the integrated "
                          f"candidate, or leaves it to the certification. Give the task a targeted check "
                          f"(testOne or the affected tests) as its own evidence.")
-                if any(_vscope.normalize(d) in heavy for d in deferred):
-                    text_ += (" It is also listed in gate.heavy: write it as `Verification [full]:` if it "
-                              "is meant to run at the full level.")
                 out.append({
                     "taskId": task.get("id") or "?",
                     "severity": "IMPORTANT",
@@ -638,7 +621,7 @@ def mechanical_findings(text: str) -> list[dict]:
     contract `plan.parse_tasks_md` already carries."""
     tasks = _plan.parse_tasks_md(text)
     return (_confirm_findings(tasks) + _dependency_findings(tasks) + shape_findings(tasks)
-            + field_findings(tasks) + unit_findings(tasks))
+            + field_findings(tasks) + risk_findings(tasks, text) + unit_findings(tasks))
 
 
 if __name__ == "__main__":

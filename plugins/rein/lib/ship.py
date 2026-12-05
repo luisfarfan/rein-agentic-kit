@@ -429,21 +429,18 @@ def uncommitted_work(path: str, before=None) -> tuple:
                % (path, ", ".join(loose[:10])))
 
 
-def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "",
-                       run_evidence: str = "") -> str:
-    """The `rein gate` an auditor runs on a worktree: the same slots and env as Rein's own full gate
-    before the audit, so every slot that passed there is a cache hit. `run_evidence` (this ship run's
-    evidence directory) lets a repo whose global cache is off reuse those passes too."""
+def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "") -> str:
+    """The `rein gate` an auditor runs on a worktree: the same checks and env as Rein's own full gate
+    before the audit."""
     argv = ["rein", "gate", path]
     if repo:
         argv += ["--repo", repo]
     if env_root:
         argv += ["--env-root", env_root]
     # Scoped by the integration handoff, as Rein's own gate was: the certification runs the full suite.
-    tier = ["--tier", "task", "--base", task_base, "--defer-full-test"] if task_base else ["--tier", "full"]
-    if run_evidence:
-        tier += ["--run-evidence", run_evidence]
-    return shlex.join(argv + tier)
+    if task_base:
+        argv += ["--tier", "task", "--base", task_base, "--defer-full-test"]
+    return shlex.join(argv)
 
 
 def head_sha(path: str) -> str:
@@ -561,14 +558,15 @@ def fix_verification(task, plan: dict, state, path: str, resolved: dict, default
     return ""
 
 
-def gate_outer_bound(path: str, unit_only: bool, timeout: float, repo: str = "", tier: str = "") -> float:
-    """What one `rein gate` may take at most: the sum of the budgets of the slots it will run
-    (gate_run.slot_budget), never less than one `timeout`."""
+def gate_outer_bound(path: str, timeout: float, repo: str = "", tier: str = "") -> float:
+    """What one `rein gate` may take at most: the sum of the budgets of the checks it will run
+    (gate_run.slot_budget), never less than one `timeout`. The default tier also runs the plan's
+    `[full]` lines, which are not known here: it gets two more `timeout`s."""
     resolved = _detect.resolve(path, facts=False)
     commands = resolved.get("commands") or {}
     execution = _execution.settings(resolved)
     repo = repo or _gate_env.repo_name_of(path)
-    slots = _gate_run.gate_slots(commands, integration=_gate_run.includes_release(tier, unit_only))
+    slots = _gate_run.gate_slots(commands)
     if tier == "task":
         slots = [s for s in slots if s in _gate_run.TASK_SLOTS or s == "test"]
         if "test" not in slots and commands.get("testOne"):
@@ -582,17 +580,15 @@ def gate_outer_bound(path: str, unit_only: bool, timeout: float, repo: str = "",
         total += max(_gate_run.step_budget(repo, slot, configured, commands, timeout)
                      + _execution.overhead(execution, (name,)) for name, configured in choices)
     declared = _gate_declared.read(resolved)
-    if declared["declared"] and not declared["errors"]:
+    if not declared["errors"]:
         # What gate.alwaysRun and gate.areas add; every area, since the matched ones are the gate's to find.
-        extra = declared["alwaysRun"] + ([c for found in declared["areas"].values() for c in found]
-                                         if tier == "task" else [])
-        for command in extra:
+        for command in declared["alwaysRun"] + [c for found in declared["areas"].values() for c in found]:
             total += _gate_run.step_budget(repo, "alwaysRun", command, commands, timeout)
     prepare = _gate_env.prepare_command(resolved, path, repo)
     if prepare:
         total += _gate_run.step_budget(repo, "prepare", prepare, commands, timeout)
         total += _execution.overhead(execution, ("prepare",))
-    return max(total, timeout)
+    return max(total + (0 if tier == "task" else 2 * timeout), timeout)
 
 
 def _fit_blocks(blocks: list, cap: int) -> str:
@@ -772,23 +768,6 @@ def verification_runs(lines: list, resolved: dict) -> dict:
     return out
 
 
-def task_verification_selects(task, path: str) -> bool:
-    """Whether the project declares `gate.taskTest: affected` and this task's own Verification will run
-    here, so that it can stand in for the project-wide test command at the task tier."""
-    if not path or not os.path.isdir(path) or task.type in UNRUN_VERIFICATION_TYPES:
-        return False
-    resolved = _detect.resolve(path)
-    gate_cfg = resolved.get("gate")
-    if not isinstance(gate_cfg, dict) or gate_cfg.get("taskTest") != "affected":
-        return False
-    lines = list(getattr(task, "verifications", None) or [])
-    if lines:
-        runs = verification_runs(lines, resolved)
-        return bool(runs["commands"]) and not runs["error"]
-    command, _why = task_verification_command(task.verification or "")
-    return bool(command) and bool(_vscope.split(command, resolved)[0])
-
-
 def wait_snapshot(path: str) -> dict:
     """What a capacity wait starts on: the worktree's HEAD and tree state (gate_cache.tree_state)."""
     return {"head": head_sha(path), "tree": _gate_cache.tree_state(path)}
@@ -843,37 +822,34 @@ def _gate_process(argv: list, timeout: float, cancel=None):
                 raise subprocess.TimeoutExpired(argv, timeout)
 
 
-def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
+def default_gate_runner(path: str, timeout: float = 900.0, *,
                         repo: str = "", env_root: str = "", tier: str = "", base: str = "",
-                        cancel=None, keep_policy: bool = False, defer_full_test: bool = False,
-                        run_evidence: str = "", task_verification: bool = False) -> tuple:
-    """`rein gate <path> --json [--unit-only] --timeout <s>`, with this process's Python and this checkout's bin.
+                        cancel=None, keep_policy: bool = False, defer_full_test: bool = False) -> tuple:
+    """`rein gate <path> --json --timeout <s>`, with this process's Python and this checkout's bin.
 
     `timeout` is the per-command budget `rein gate` gives each configured command;
     the subprocess itself gets an outer bound so a hung gate cannot hang the driver.
     `repo` and `env_root` (the plan root) let it expand the worktree's `gate.env`. `tier`
-    "task" (with the change's `base`) runs lint, typecheck and the affected tests; "full"
-    runs every gate slot, the repo's pre-audit gate. `cancel` (a threading.Event) stops it.
+    "task" (with the change's `base`) runs lint, typecheck and the affected tests; "full" runs every
+    required check with no render demand (the repo's pre-audit gate); "" runs them with it. `cancel`
+    (a threading.Event) stops it.
     """
-    argv = ([sys.executable, BIN, "gate", path, "--json"] + (["--unit-only"] if unit_only else [])
-            + ["--timeout", "%g" % timeout])
+    argv = [sys.executable, BIN, "gate", path, "--json", "--timeout", "%g" % timeout]
     if repo:
         argv += ["--repo", repo]
     if env_root:
         argv += ["--env-root", env_root]
-    if tier:
-        argv += ["--tier", tier]
+    if tier == "task":
+        argv += ["--tier", "task"]
+    elif tier == "full":  # every required check, with no browser: no render demand
+        argv.append("--no-render")
     if base:
         argv += ["--base", base]
     if keep_policy:
         argv.append("--keep-policy")
     if defer_full_test:
         argv.append("--defer-full-test")
-    if task_verification:
-        argv.append("--task-verification")
-    if run_evidence:
-        argv += ["--run-evidence", run_evidence]
-    outer = gate_outer_bound(path, unit_only, timeout, repo, tier) + 60
+    outer = gate_outer_bound(path, timeout, repo, tier) + 60
     try:
         proc = _gate_process(argv, outer, cancel)
     except subprocess.TimeoutExpired:
@@ -993,9 +969,9 @@ def gate_step_reuse(out: str, command: str, env_digest: str, tree_before: str, t
     name = step.get("slot")
     if step.get("outcome") not in (_verify.OUTCOME_OK, _verify.OUTCOME_FAILED):
         return None, "gate step %s did not complete (%s)" % (name, step.get("outcome"))
-    if step.get("cached") or step.get("reusedEvidence"):
-        return None, "gate step %s was itself a reuse (%s); the acceptance Verification needs a run" % (
-            name, "cache hit" if step.get("cached") else "evidence reused by the execution engine")
+    if step.get("reusedEvidence"):
+        return None, ("gate step %s was itself reused by the execution engine; the acceptance Verification "
+                      "needs a run" % name)
     if not report.get("envDigest"):
         return None, "the gate report does not bind its environment (no envDigest)"
     if report.get("envDigest") != env_digest:
@@ -1028,7 +1004,7 @@ def run_deferred(commands, path: str, timeout: float, env: dict, gate_out: str, 
     done = {"code": 0, "reason": "", "checks": None, "waiting": False, "ran": [], "reused": []}
     resolved = _detect.resolve(path, facts=False)
     execution = _execution.settings(resolved)
-    digest, seen = _gate_cache.env_digest(env), set()
+    digest, seen = _gate_run.digest(env or {}), set()
     for command in commands:
         command = (command or "").strip()
         key = _vscope.normalize(command)
@@ -2546,17 +2522,6 @@ class _Driver:
         spath = getattr(self, "spath", "")
         return "" if getattr(self, "dry_run", False) or not spath else _gate_log.ship_log_path(spath)
 
-    def run_evidence_dir(self) -> str:
-        """This run's evidence store (next to its state): a pass of a gate is reused only within the run.
-        "" in a dry run."""
-        spath = getattr(self, "spath", "")
-        if getattr(self, "dry_run", False) or not spath:
-            return ""
-        store = (spath[:-len(".json")] if spath.endswith(".json") else spath) + ".evidence"
-        # Per run: a new `rein ship` of the same change never reuses an earlier run's passes.
-        run_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(getattr(getattr(self, "state", None), "run_id", "") or ""))
-        return os.path.join(store, run_id) if run_id else store
-
     def repo_gate_job(self, a):
         """A callable `job(cancel=None) -> RepoGateVerdict` for the repo gate before the audit.
 
@@ -2566,7 +2531,6 @@ class _Driver:
         repo, runner, timeout = a.repo, self.gate_runner, self.cfg.gate_timeout_seconds
         root, say = getattr(self, "root", ""), self.say
         log, change = self.gate_log_path(), getattr(self, "change", "")
-        evidence = self.run_evidence_dir()
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
         wait_inputs = dict(((getattr(self.state, "repo_waits", None) or {}).get(repo) or {}).get("inputs") or {})
         options = {"tier": "full"}
@@ -2586,7 +2550,7 @@ class _Driver:
                 # affected selection says "full" (rein gate --defer-full-test).
                 options = {"tier": "task", "base": base, "defer_full_test": True}
                 owned = True
-                handoff = "scoped by gate.integrationReady at %s: the full gate is the integration's" % base[:12]
+                handoff = "scoped by gate.certifier at %s: the full gate is the integration's" % base[:12]
                 bindings[repo] = base
                 self.save()
             else:
@@ -2616,8 +2580,7 @@ class _Driver:
             own_run = bool(deferred) and not owned
             tree_before = _gate_cache.tree_state(path) if own_run else ""
             try:
-                code, out = call_with(runner, path, True, timeout, repo=repo, env_root=root,
-                                      cancel=cancel, run_evidence=evidence, **options)
+                code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, **options)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             say("%s %s gate exit %s" % (repo, options["tier"], code))
@@ -2634,7 +2597,7 @@ class _Driver:
                 elif ran["ran"]:
                     say("%s full gate green; the deferred verification ran once: %s" % (repo, "; ".join(ran["ran"])))
             if owned and deferred and code == 0:
-                say("%s deferred to the integration's certification (gate.integrationReady), not run here and "
+                say("%s deferred to the integration's certification (gate.certifier), not run here and "
                     "not passed: %s" % (repo, "; ".join(deferred)))
             if log:
                 entry = dict(summary, kind="repo", change=change, repo=repo, worktree=path, exit=code)
@@ -2655,7 +2618,7 @@ class _Driver:
                     entry["deferredRun"] = ran["ran"]
                 if ran.get("reused"):
                     entry["deferredReused"] = ran["reused"]
-                _gate_log.append(log, entry, root=path)
+                _gate_log.append(log, entry)
             return sd.RepoGateVerdict(repo, code, reason, admission_waiting=waiting,
                                       inputs=wait_snapshot(path) if waiting else {},
                                       checks=checks, seconds=time.monotonic() - began,
@@ -2682,9 +2645,7 @@ class _Driver:
         # per repo before the audit). A verification-type task keeps the default, render-aware gate.
         affected_base, base_why = self.affected_base(task)
         tier, scope_why = gate_scope(task, path, affected_base)
-        if tier.get("tier") == "task" and task_verification_selects(task, path):
-            tier = dict(tier, task_verification=True)  # gate.taskTest: affected, and a Verification will run
-        runner, timeout, unit_only = self.gate_runner, self.cfg.gate_timeout_seconds, a.unit_only
+        runner, timeout = self.gate_runner, self.cfg.gate_timeout_seconds
         root, say, warn = getattr(self, "root", ""), self.say, self.ring
         # The guard: what the change since the task's base must not do. Gate config only where this
         # task, or one already done in this repo, declares it (`Gate config:`).
@@ -2695,7 +2656,6 @@ class _Driver:
         allowed = gate_config_allowed(getattr(self, "plan", None) or {}, self.state, task,
                                       (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         log, change = self.gate_log_path(), getattr(self, "change", "")
-        evidence = self.run_evidence_dir()
         outside_before = dict(getattr(task, "outside_before", None) or {})
         plan_file = getattr(self.state, "plan_path", "")
         launch_head = getattr(task, "launch_head", "")
@@ -2725,8 +2685,7 @@ class _Driver:
             # stands in for a second run (gate_step_reuse).
             tree_before = _gate_cache.tree_state(path) if verification.strip() else ""
             try:
-                code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
-                                      cancel=cancel, run_evidence=evidence, **tier)
+                code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, **tier)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             gate_code = code  # the gate's own: the Verification and the guard may change `code`
@@ -2780,7 +2739,7 @@ class _Driver:
                 resolved = _detect.resolve(path, facts=False)
                 command, deferred = _vscope.split(command, resolved)
                 if deferred:
-                    # beside what the gate itself left to a certifier (gate.taskTest: deferred), if it did
+                    # beside what the gate itself left to a certifier, if it did
                     entry["verificationDeferred"] = list(entry.get("verificationDeferred") or []) + [
                         d for d in deferred if d not in (entry.get("verificationDeferred") or [])]
                     say("%s verification deferred to the candidate: %s (not run here, not passed)"
@@ -2795,7 +2754,7 @@ class _Driver:
                     execution = _execution.settings(resolved)
                     governed = execution is not None
                     verification_execution, vresult = {}, {}
-                    reused, why_reuse = gate_step_reuse(out, command, _gate_cache.env_digest(env), tree_before,
+                    reused, why_reuse = gate_step_reuse(out, command, _gate_run.digest(env or {}), tree_before,
                                                         _gate_cache.tree_state(path) if tree_before else "")
                     if why_reuse:
                         entry["verificationReuse"] = why_reuse if reused is not None else "not reused: %s" % why_reuse
@@ -2839,8 +2798,7 @@ class _Driver:
                         say("%s verification could not run ($ %s): %s; the full gate runs instead"
                             % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                         try:
-                            code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
-                                                  cancel=cancel, run_evidence=evidence)
+                            code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel)
                         except OSError as exc:
                             code, out = 126, "gate could not run: %s" % exc
                         gate_code = code
@@ -2924,7 +2882,7 @@ class _Driver:
             if waiting:
                 entry["admission"] = detail[:300]
             if log:
-                _gate_log.append(log, dict(entry, exit=code), root=path)
+                _gate_log.append(log, dict(entry, exit=code))
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
                                   admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
@@ -3042,8 +3000,7 @@ class _Driver:
         for path in self.changed_by_wt:
             gate_repo = repo_of.get(path, "")
             scoped = getattr(self.state, "integration_bases", {}).get(gate_repo, "")
-            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped,
-                                                       run_evidence=self.run_evidence_dir())
+            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped)
         spec = build_audit_spec(self.plan, self.changed_by_wt, self.ctx["reviewer_profile"],
                                 audit_root, self.change, self.state.previous_blocking, fix_commits,
                                 env_lines, gate_commands, owner_decisions=self.state.owner_decisions,
@@ -3483,7 +3440,7 @@ class _Driver:
                 t.status = "pending"  # decided but never started
             elif t.status == "gating":
                 t.started_at = 0.0  # resumed mid-gate: the re-run gate gets a fresh budget
-                events.append(sd.RunGate(t.id, t.type != "verification"))
+                events.append(sd.RunGate(t.id))
         self.save()
         for e in events:
             if isinstance(e, sd.RunGate):

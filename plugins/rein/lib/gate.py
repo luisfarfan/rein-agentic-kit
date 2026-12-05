@@ -21,18 +21,20 @@ can be approved and then quietly keep editing.
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import json
 import os
 import re
-import subprocess
+import stat
 import time
 
+import gitcmd as _gitcmd
+import integration_ready as _ready
 import plan as _plan
 from version import VERSION
 
 EPISODE_DIR = ".rein/reviews"
+EPISODE_SCHEMA = 3
 VERDICTS = ("APPROVED", "CHANGES_REQUESTED")
 IMPLEMENTER = "implementer"
 SEVERITIES = ("BLOCKING", "IMPORTANT", "SUGGESTION")
@@ -139,22 +141,35 @@ def next_task(root: str = ".", source: str = "", change: str = "", configured: s
 # ---------------------------------------------------------- review episode --
 
 
-def _sha256_file(path: str) -> str:
+def file_identity(path: str):
+    """`{"sha256", "mode"}` of what a reviewed path holds, or None when nothing is there. `mode` is git's:
+    `120000` a symlink (the hash is of its link text), `100755` when the owner may execute it, else `100644`."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        return {"sha256": hashlib.sha256(os.readlink(path).encode("utf-8", "surrogateescape")).hexdigest(),
+                "mode": "120000"}
+    if not stat.S_ISREG(info.st_mode):
+        return None
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
-    return h.hexdigest()
+    return {"sha256": h.hexdigest(), "mode": "100755" if info.st_mode & stat.S_IXUSR else "100644"}
 
 
-def state_hash(reviewed_files: dict[str, str]) -> str:
-    """sha256 over the sorted JSON of {path: content-hash}.
+def state_hash(reviewed_files: dict, deleted_files=()) -> str:
+    """The `reviewed_state_hash` of an episode: sha256 (hex) of the UTF-8 bytes of
 
-    Sorted and canonical so the same reviewed set always yields the same hash on
-    any machine -- the gate compares hashes, so an unstable definition would make
-    every review look stale.
-    """
-    canonical = json.dumps(reviewed_files, sort_keys=True, separators=(",", ":"))
+        json.dumps({"deleted": sorted(deleted_files), "files": reviewed_files}, sort_keys=True, separators=(",", ":"))
+
+    where `reviewed_files` is `{path: {"mode": ..., "sha256": ...}}` exactly as the episode stores it
+    (paths relative to the repo root, `/`-separated). Content, git mode and the deletions the review
+    approved are all in it, so changing any of them makes the review stale on any machine."""
+    canonical = json.dumps({"deleted": sorted(deleted_files), "files": reviewed_files}, sort_keys=True,
+                           separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -194,6 +209,10 @@ def unconfirmed_blocking(findings: list, reviewed=()) -> list:
 # Two sets. REQUIRED: the files that changed since the base, computed here from git. REVIEWED: what the
 # auditor declared in `reviewed_files` (changed files and context files alike). The core only compares
 # them: nothing here ever adds an entry to `reviewed_files`.
+#
+# The base is REIN's, not the reviewer's: the merge base of the project's integration branch
+# (integration_ready.resolve_branch) and HEAD. `--base` only overrides it, and only with a base at least
+# as old as REIN's own (a later one hides changes), or when REIN cannot compute one.
 
 # Untracked folders that are an agent tool's or Rein's own, never the change.
 _NOT_THE_CHANGE = (".rein/", ".claude/", ".codex/", ".agents/", ".gemini/", ".orca/")
@@ -203,14 +222,15 @@ class Undeterminable(Exception):
     """The required files cannot be computed (missing ref, shallow or unrelated history). Never approval."""
 
 
+class BaseRefused(Undeterminable):
+    """An explicit `--base` that would hide changes REIN's own base shows."""
+
+
 def _git(root: str, *args: str) -> bytes:
-    try:
-        proc = subprocess.run(["git", "--no-optional-locks", "-C", root, *args], capture_output=True, timeout=120)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise Undeterminable("git could not run: %s" % exc)
-    if proc.returncode != 0:
-        raise Undeterminable("git %s failed: %s" % (args[0], proc.stderr.decode("utf-8", "replace").strip()[:200]))
-    return proc.stdout
+    code, out = _gitcmd.run(root, *args, text=False, optional_locks=False)
+    if code != 0:
+        raise Undeterminable("git %s failed" % args[0])
+    return out
 
 
 def resolve_commit(root: str, ref: str) -> str:
@@ -219,9 +239,7 @@ def resolve_commit(root: str, ref: str) -> str:
         raise Undeterminable("no usable base ref %r" % ref)
     try:
         sha = _git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
-    except Undeterminable as exc:
-        if "could not run" in str(exc):
-            raise
+    except Undeterminable:
         raise Undeterminable("base ref %r does not name a commit in this repository (check the ref; "
                              "`git fetch` if it is remote)" % ref)
     if not sha:
@@ -237,14 +255,9 @@ def _is_ours(name: str) -> bool:
     return name == ".rein" or name.startswith(".rein/")
 
 
-def required_changes(root: str, base: str) -> dict:
-    """What changed from the merge base of `base` and HEAD to the working tree, in `root`.
-
-    `{"base", "head", "merge_base", "files": [...], "deleted": [...]}` (`deleted` is part of `files`).
-    The working tree counts, not only commits: an edit nobody has committed yet is still part of what the
-    review must cover. Paths are relative to `root`. Like the integration queue, a base with zero or more
+def merge_base(root: str, base: str) -> tuple:
+    """`(merge base sha, head sha)` of `base` and HEAD. Like the integration queue, a base with zero or more
     than one merge base is not trusted; neither is a merge base that is the edge of a shallow clone."""
-    root = os.path.abspath(root)
     base_sha = resolve_commit(root, base)
     head = resolve_commit(root, "HEAD")
     bases = _git(root, "merge-base", "--all", base_sha, head).decode().split()
@@ -252,15 +265,49 @@ def required_changes(root: str, base: str) -> dict:
         raise Undeterminable("%s and HEAD share no history" % base[:12])
     if len(bases) > 1:
         raise Undeterminable("%s and HEAD have several merge bases" % base[:12])
-    merge_base = bases[0]
     shallow = _git(root, "rev-parse", "--git-path", "shallow").decode().strip()
     shallow = shallow if os.path.isabs(shallow) else os.path.join(root, shallow)
     if os.path.isfile(shallow):
         with open(shallow, encoding="utf-8") as fh:
-            if merge_base in fh.read().split():
-                raise Undeterminable("history is shallow at the merge base %s" % merge_base[:12])
+            if bases[0] in fh.read().split():
+                raise Undeterminable("history is shallow at the merge base %s" % bases[0][:12])
+    return bases[0], head
+
+
+def review_base(root: str, override: str = "") -> str:
+    """The sha the change is judged from: the merge base of the integration branch and HEAD. `override`
+    (`--base`) is accepted when REIN cannot compute its own, or when it is that base or older: a later one
+    would hide the changes between them. Raises Undeterminable."""
+    root = os.path.abspath(root)
+    decided = _ready.resolve_branch(root)
+    mine, why = "", decided["reason"] or "no integration branch is known"
+    if decided["name"]:
+        try:
+            mine = merge_base(root, decided["ref"])[0]
+        except Undeterminable as exc:
+            why = str(exc)
+    if not override:
+        if not mine:
+            raise Undeterminable("REIN cannot compute the base (%s): pass --base <the ref the change started from>" % why)
+        return mine
+    chosen = resolve_commit(root, override)
+    if mine and chosen != mine and _gitcmd.run(root, "merge-base", "--is-ancestor", chosen, mine)[0] != 0:
+        raise BaseRefused("--base %s is newer than the base REIN computes from %s (%s): a later base hides "
+                          "what changed in between" % (override, decided["name"], mine[:12]))
+    return chosen
+
+
+def required_changes(root: str, base: str) -> dict:
+    """What changed from the merge base of `base` and HEAD to the working tree, in `root`.
+
+    `{"base", "head", "merge_base", "files": [...], "deleted": [...]}` (`deleted` is part of `files`).
+    The working tree counts, not only commits: an edit nobody has committed yet is still part of what the
+    review must cover. Paths are relative to `root`."""
+    root = os.path.abspath(root)
+    base_sha = resolve_commit(root, base)
+    merge, head = merge_base(root, base_sha)
     changed, deleted = set(), set()
-    parts = _names(_git(root, "diff", "--name-status", "-z", "--no-renames", "--relative", merge_base))
+    parts = _names(_git(root, "diff", "--name-status", "-z", "--no-renames", "--relative", merge))
     for status, name in zip(parts[0::2], parts[1::2]):
         if _is_ours(name):
             continue
@@ -270,7 +317,7 @@ def required_changes(root: str, base: str) -> dict:
     for name in _names(_git(root, "ls-files", "--others", "--exclude-standard", "-z")):
         if not name.startswith(_NOT_THE_CHANGE):
             changed.add(name)
-    return {"base": base_sha, "head": head, "merge_base": merge_base,
+    return {"base": base_sha, "head": head, "merge_base": merge,
             "files": sorted(changed), "deleted": sorted(deleted)}
 
 
@@ -278,17 +325,6 @@ def moved_files(root: str, old: str, new: str) -> list:
     """Files that differ between two commits (the reviewed base and the current one), relative to `root`."""
     parts = _names(_git(os.path.abspath(root), "diff", "--name-only", "-z", "--no-renames", "--relative", old, new))
     return sorted(n for n in parts if not _is_ours(n))
-
-
-def _parse_paths(value) -> list:
-    """The globs of a plan `Paths:` field (the same rule as ship_state.parse_paths, which the driver owns)."""
-    items = value if isinstance(value, list) else re.split(r"(?:[,\s]+)(?![^{]*\})", str(value or ""))
-    out = []
-    for item in items:
-        glob = str(item).strip().strip("`").strip()
-        if glob and glob.lower() not in ("none", "n/a", "-") and glob not in out:
-            out.append(glob)
-    return out
 
 
 def plan_paths(root: str, change: str = "") -> list:
@@ -299,14 +335,14 @@ def plan_paths(root: str, change: str = "") -> list:
         return []
     out = []
     for task in plan.get("tasks") or []:
-        for glob in _parse_paths(task.get("paths")):
+        for glob in _plan.split_paths(task.get("paths")):
             if glob not in out:
                 out.append(glob)
     return out
 
 
 def _in_scope(name: str, globs: list) -> bool:
-    return any(fnmatch.fnmatch(name, g) or fnmatch.fnmatch("/" + name, g) for g in globs)
+    return any(_plan.glob_covers(g, name) for g in globs)
 
 
 def record_review(
@@ -319,12 +355,14 @@ def record_review(
     agent: str = "",
     base: str = "",
 ) -> dict:
-    """Write a review episode. Raises ValueError on anything that would make it a lie.
+    """Write a review episode. Raises ValueError on anything that would make it a lie, and Undeterminable
+    (BaseRefused for an `--base` that hides changes) when there is no base to judge it from.
 
-    With `base` (a ref), the episode also records `base` (its sha) and `head`, and an APPROVED must
-    cover every file that changed since that base: a file the reviewer did not declare is named in the
-    refusal. A declared path that no longer exists is accepted only when it is a deletion the base
-    requires, and goes to `deleted_files`, never to `reviewed_files`."""
+    The episode records the base the change is judged from (`review_base`: REIN's, or `base` where that is
+    allowed) and head, and an APPROVED must cover every file that changed since that base: a file the
+    reviewer did not declare is named in the refusal. A change with nothing in it is not approved. A declared
+    path that no longer exists is accepted only when it is a deletion the base requires, and goes to
+    `deleted_files`, never to `reviewed_files`."""
     if verdict not in VERDICTS:
         raise ValueError(f"verdict must be one of {VERDICTS}, got {verdict!r}")
     if not reviewer.strip():
@@ -348,54 +386,50 @@ def record_review(
         )
 
     root = os.path.abspath(root)
-    required = None
-    if base:
-        try:
-            required = required_changes(root, base)
-        except Undeterminable as exc:
-            raise ValueError(f"cannot determine the files that need review against {base!r}: {exc}")
-    reviewed: dict[str, str] = {}
+    required = required_changes(root, review_base(root, base))  # Undeterminable: no base, no review
+    if verdict == "APPROVED" and not required["files"]:
+        raise ValueError("nothing changed since the base %s: there is no change to approve (an explicit "
+                         "--base cannot move the base past the change)" % required["base"][:12])
+    reviewed: dict[str, dict] = {}
     deleted_declared: list[str] = []
     missing: list[str] = []
     for rel in files:
         path = rel if os.path.isabs(rel) else os.path.join(root, rel)
-        if not os.path.isfile(path):
-            name = os.path.relpath(path, root)
-            if required is not None and name in required["deleted"] and not os.path.exists(path):
+        name = os.path.relpath(path, root)
+        identity = file_identity(path)
+        if identity is None:
+            if name in required["deleted"] and not os.path.lexists(path):
                 deleted_declared.append(name)
             else:
                 missing.append(rel)
             continue
-        reviewed[os.path.relpath(path, root)] = _sha256_file(path)
+        reviewed[name] = identity
     if missing:
         raise ValueError(f"declared files that do not exist: {', '.join(missing)}")
     if not reviewed:
         raise ValueError("reviewed_files cannot be empty -- declare at least one file you inspected")
-    if required is not None and verdict == "APPROVED":
+    if verdict == "APPROVED":
         uncovered = [f for f in required["files"] if f not in reviewed and f not in deleted_declared]
         if uncovered:
             raise ValueError(
-                f"APPROVED does not cover every file changed since {base!r}: missing {', '.join(uncovered)} "
-                "-- inspect them and declare them in --files (a deleted file too)")
+                f"APPROVED does not cover every file changed since the base {required['base'][:12]}: missing "
+                f"{', '.join(uncovered)} -- inspect them and declare them in --files (a deleted file too)")
 
     episode = {
-        "schema": 1,
+        "schema": EPISODE_SCHEMA,
         "change": change,
         "verdict": verdict,
         "reviewer_actor": reviewer.strip(),
         "agent": agent or reviewer.strip(),
         "reviewed_files": reviewed,
-        "reviewed_state_hash": state_hash(reviewed),
+        "reviewed_state_hash": state_hash(reviewed, deleted_declared),
         "findings": parsed_findings,
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "rein_version": VERSION,
+        "base": required["base"],
+        "head": required["head"],
+        "deleted_files": sorted(deleted_declared),
     }
-    if required is not None:
-        episode["base"] = required["base"]
-        episode["head"] = required["head"]
-        # PROVISIONAL name and shape: the PROXIMA Engineering queue has not agreed to it yet (it still
-        # rejects a deletion). Additive and outside `reviewed_state_hash`; do not depend on it elsewhere.
-        episode["deleted_files"] = sorted(deleted_declared)
 
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out_dir = os.path.join(root, EPISODE_DIR, f"{stamp}-{change or 'change'}")
@@ -421,7 +455,7 @@ def latest_episode(root: str, change: str = "") -> dict | None:
                 episode = json.load(fh)
         except (OSError, json.JSONDecodeError):
             continue
-        if change and episode.get("change") != change:
+        if (change and episode.get("change") != change) or episode.get("schema") != EPISODE_SCHEMA:
             continue
         episode["path"] = path
         best = episode  # sorted by timestamped dir name: the last one wins
@@ -429,24 +463,21 @@ def latest_episode(root: str, change: str = "") -> dict | None:
 
 
 def check_review(root: str, change: str = "", base: str = "") -> dict:
-    """Does an APPROVED review still apply to the code as it is right now?
+    """Does an APPROVED review still apply to the code as it is right now? The one rule every caller shares.
 
-    Ways to fail, each reported explicitly rather than as a bare False: no review, not approved,
-    approved for a state the code has since left, a file changed that the review never covered, or
-    a base that moved onto what the review rests on. `undeterminable` is none of those: the required
-    files could not be computed, so nothing is approved and nothing is called stale (exit 126).
+    Ways to fail, each reported explicitly rather than as a bare False: no review, not approved, an episode
+    that records no base, approved for a state the code has since left, a file changed that the review never
+    covered, or a base that moved onto what the review rests on. `undeterminable` is none of those: the
+    required files could not be computed, so nothing is approved and nothing is called stale (exit 126).
 
-    `base` is the CURRENT base ref (the integration tip). Coverage is judged against it, or against the
-    base the episode recorded when none is passed. An episode without a base keeps the old behaviour and
-    reports `coverage: "unverified"`: it is not claimed to be covered.
+    The required files are judged from REIN's base (`review_base`); `base` is only an override of it.
 
-    `state` is one word: approved, unverified (a 2.5.2 episode), no_base, stale, not_approved,
-    undeterminable or missing."""
+    `state` is one word: approved, stale, not_approved, undeterminable or missing."""
     episode = latest_episode(root, change)
     if episode is None:
         return {"ok": False, "reason": "no review episode recorded", "verdict": "", "stale": False, "changed": [],
                 "coverage": "missing", "state": "missing", "uncovered": [], "undeterminable": False,
-                "base_moved": False, "moved_files": [], "note": ""}
+                "base_moved": False, "moved_files": [], "note": "", "findings": []}
 
     problems = []
     if episode.get("verdict") != "APPROVED":
@@ -457,30 +488,29 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
 
     root = os.path.abspath(root)
     reviewed_files = episode.get("reviewed_files") or {}
+    deleted = [d for d in episode.get("deleted_files") or [] if isinstance(d, str)]
     changed: list[str] = []
-    current: dict[str, str] = {}
+    current: dict[str, dict] = {}
     for rel, recorded in reviewed_files.items():
-        path = os.path.join(root, rel)
-        if not os.path.isfile(path):
+        now = file_identity(os.path.join(root, rel))
+        if now is None:
             changed.append(f"{rel} (deleted)")
             continue
-        now = _sha256_file(path)
         current[rel] = now
         if now != recorded:
-            changed.append(rel)
+            changed.append(rel if now["sha256"] != (recorded or {}).get("sha256") else f"{rel} (mode)")
+    changed += [f"{rel} (recreated)" for rel in deleted if os.path.lexists(os.path.join(root, rel))]
 
-    stale = bool(changed) or state_hash(current) != episode.get("reviewed_state_hash")
+    stale = bool(changed) or state_hash(current, deleted) != episode.get("reviewed_state_hash")
     if stale:
         problems.append("the reviewed state has changed since approval")
 
-    coverage, uncovered, moved, note, base_moved = "unverified", [], [], "", False
+    coverage, uncovered, moved, note, base_moved, undetermined = "undeterminable", [], [], "", False, ""
     reviewed_base = str(episode.get("base") or "")
-    undetermined = ""
-    if reviewed_base or base:
-        try:
-            coverage, uncovered, moved, note, base_moved = _coverage(root, change, episode, reviewed_base, base)
-        except Undeterminable as exc:
-            coverage, undetermined = "undeterminable", str(exc)
+    try:
+        coverage, uncovered, moved, note, base_moved = _coverage(root, change, episode, reviewed_base, base)
+    except Undeterminable as exc:
+        undetermined = str(exc)
     if uncovered:
         stale = True
         problems.append("changed since the base but never reviewed: " + ", ".join(uncovered[:10]))
@@ -488,28 +518,14 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
         stale = True
         problems.append("the base moved onto what the review rests on (reviewed files or plan Paths): "
                         + ", ".join(moved[:10]))
-    # `rein_version` marks an episode this REIN wrote; only 2.5.2's (no stamp, no base) may be "unverified but
-    # ok". One of ours without a base claims an approval nothing can compare against the changed files.
-    unbased = bool(episode.get("rein_version")) and not reviewed_base
-    if unbased:
-        problems.append("recorded without --base: re-record with --base <ref>")
+    if not reviewed_base:
+        problems.append("the episode records no base, so what changed was never compared: re-record it")
     undeterminable = bool(undetermined) and not problems
     if undetermined:
         problems.append("cannot determine which files need review: " + undetermined)
 
-    if undeterminable:
-        state = "undeterminable"
-    elif stale:
-        state = "stale"
-    elif unbased and len(problems) == 1:
-        state = "no_base"
-    elif problems:
-        state = "not_approved"
-    elif coverage == "unverified":
-        state = "unverified"
-    else:
-        state = "approved"
-
+    state = ("undeterminable" if undeterminable else "stale" if stale else "not_approved" if problems
+             else "approved")
     return {
         "ok": not problems,
         "reason": "; ".join(problems),
@@ -529,15 +545,13 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
     }
 
 
-def _coverage(root: str, change: str, episode: dict, reviewed_base: str, current_ref: str):
+def _coverage(root: str, change: str, episode: dict, reviewed_base: str, override: str):
     """`(coverage, uncovered, moved_files, note, base_moved)`; raises Undeterminable.
 
-    Required files are computed against the current base, so a change rebased onto a moved base is judged
+    Required files are computed from the current base, so a change rebased onto a moved base is judged
     by what it changes now. A moved base spoils the review only if what entered it touches a reviewed
     file or the plan's `Paths`; the interactions the auditor never named are the certification's."""
-    if reviewed_base:
-        reviewed_sha = resolve_commit(root, reviewed_base)  # a base that vanished is 126, never assumed
-    current_sha = resolve_commit(root, current_ref) if current_ref else reviewed_sha
+    current_sha = resolve_commit(root, review_base(root, override))
     required = required_changes(root, current_sha)
     declared_deleted = set(episode.get("deleted_files") or [])
     reviewed = set(episode.get("reviewed_files") or {})
@@ -545,7 +559,8 @@ def _coverage(root: str, change: str, episode: dict, reviewed_base: str, current
     still_deleted = {f for f in declared_deleted if not os.path.lexists(os.path.join(root, f))}
     uncovered = [f for f in required["files"] if f not in reviewed and f not in still_deleted]
     moved, note, base_moved = [], "", False
-    if reviewed_base and current_sha != reviewed_sha:
+    reviewed_sha = resolve_commit(root, reviewed_base) if reviewed_base else ""  # a base that vanished is 126
+    if reviewed_sha and current_sha != reviewed_sha:
         base_moved = True
         entered = moved_files(root, reviewed_sha, current_sha)
         globs = plan_paths(root, change)
@@ -557,14 +572,8 @@ def _coverage(root: str, change: str, episode: dict, reviewed_base: str, current
 
 
 # ------------------------------------------------------------------- gate --
-# `rein verify` answers "could these commands be INVOKED at all" -- a precheck,
-# so nobody is paid to work toward a gate that cannot pass. It returns 0 when
-# every command was invocable, which means a test suite that ran and FAILED
-# exits 0 there. That is right for a precheck and useless as a gate.
-#
-# This answers the other question: did they PASS. Same report, different
-# verdict, and the two exit codes stay distinct so a dead environment can never
-# be reported as bad code.
+# `rein verify` answers "could these commands be INVOKED" (exit 0 even when a suite ran and failed); this
+# answers "did they PASS", with distinct exit codes so a dead environment is never reported as bad code.
 
 GATE_GREEN = "green"
 GATE_RED = "red"
@@ -574,24 +583,19 @@ EXIT_GREEN = 0
 EXIT_RED = 1
 EXIT_SETUP = 126
 
-# What a gate is allowed to be. `testOne` runs against a synthetic target that
-# no suite owns (verify's OUTCOME_INCONCLUSIVE exists for exactly that), and
-# `serve` is a dev server that never runs to completion -- neither proves
-# anything about a change, so neither can hold the gate open or shut.
-# testIntegration: an integration/e2e suite, run by a full gate only (`--unit-only` leaves it out).
+# What a gate is allowed to be: `testOne` runs against a synthetic target and `serve` never completes, so
+# neither can hold the gate open or shut.
 GATE_SLOTS = ("test", "lint", "typecheck", "build", "testIntegration")
-# Checks the project declared (`gate.alwaysRun`, `gate.areas`) count like a slot: a red one is a red gate.
-# gate_run names them `alwaysRun#<n>` and `areas:<glob>#<n>`.
-DECLARED_SLOT_PREFIXES = ("alwaysRun#", "areas:")
+# Checks the project declared (`gate.alwaysRun`, `gate.areas`, a plan's `Verification [full]:`) count like a
+# slot: a red one is a red gate. gate_run names them `alwaysRun#<n>`, `areas:<glob>#<n>` and `full#<n>`.
+DECLARED_SLOT_PREFIXES = ("alwaysRun#", "areas:", "full#")
 
 
 def is_gate_slot(slot: str) -> bool:
     """Whether a result of a gate report decides the gate: a gate slot, or a check the project declared."""
     return slot in GATE_SLOTS or str(slot).startswith(DECLARED_SLOT_PREFIXES)
 
-# Outcomes that mean the environment failed, not the code. Kept as names rather
-# than imported from verify so this module stays free of that dependency (it is
-# imported by the CLI alongside verify, never beneath it).
+# Outcomes that mean the environment failed, not the code.
 _SETUP_OUTCOMES = ("not_invocable", "timeout")
 _PASS_OUTCOMES = ("ok",)
 
@@ -601,16 +605,9 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
                 allow_empty: bool = False) -> dict:
     """Did the configured gate commands pass? Pure -- runs nothing.
 
-    Setup beats red, always. A run where typecheck could not be invoked and
-    the tests failed reports SETUP, because an environment that cannot run
-    half its checks has not earned the right to call the code wrong.
-
-    This is deliberately stricter than `decideGatePrecheck`, which treats an
-    uninvocable lint or typecheck as a warning. That function runs BEFORE the
-    work, deciding whether to start at all, and you can still write code with
-    a broken linter. This one runs AFTER, deciding whether the work is done --
-    and a check that never ran is not a check that passed. Same fact, opposite
-    consequence, because the question is not the same.
+    Setup beats red, always: an environment that cannot run half its checks has not earned the right to call
+    the code wrong. And a check that never ran is not a check that passed (stricter than the precheck, which
+    runs BEFORE the work and may warn).
     """
     results = (report or {}).get("results") or {}
 
@@ -644,6 +641,14 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
         return _verdict(GATE_RED, EXIT_RED, "failed: " + ", ".join(failed),
                         setup, failed, passed, ignored)
 
+    if (report or {}).get("treeChanged"):
+        # The checks ran on a tree that moved under them: they judged neither the one before nor the one after.
+        return _verdict(GATE_RED, EXIT_RED,
+                        "the tree changed while the checks ran (%s): this run is evidence for no tree -- make the "
+                        "checks leave the tree alone and run again"
+                        % ", ".join([str(f) for f in report.get("changedDuringRun") or ["?"]][:10]),
+                        setup, failed, passed, ignored)
+
     if not passed and allow_empty and not require_review:
         # A task-level gate whose change reaches no test, in a repo without lint or
         # typecheck: nothing to check at this level. The full suite runs before the audit.
@@ -652,22 +657,13 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
                         setup, failed, passed, ignored)
 
     if not passed:
-        # Nothing ran. Green here would be the loudest possible lie: it is the
-        # shape of every silent pass this kit exists to prevent -- a gate that
-        # reports success because it checked nothing at all.
+        # Nothing ran: green here would be a gate that reports success because it checked nothing at all.
         return _verdict(GATE_SETUP, EXIT_SETUP,
                         "no gate command ran -- nothing was verified, so nothing is proven",
                         setup, failed, passed, ignored)
 
-    # The commands passed. On a frontend subtype that is not enough by policy,
-    # and the old loop said so out loud and then let it slide: a
-    # "rendered-unverified" outcome was documented as NOT blocking approval.
-    # That is the switch this kit exists to remove, so here it blocks.
-    #
-    # A frontend repo with no serve command and no browser tool will therefore
-    # sit at 126 until both are configured. That is not a bug and not
-    # pessimism -- it is true. Nobody has looked at the UI, so nothing about
-    # the UI is proven, and the alternative is the green that hid it.
+    # The commands passed. On a frontend subtype that is not enough: nobody has looked at the UI until a real
+    # render is observed, so without evidence (and no way to get it) the gate stays at 126.
     vp = verify_policy or {}
     if vp.get("mode") == "rendered":
         if render is not None:
@@ -704,39 +700,17 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
 
 
 # ------------------------------------------------------- claimability --
-# `next_task` answers "what may be worked on now" from the PLAN alone. It has
-# no idea whether the gate that task will be judged against can even run.
-#
-# `loop.js` knew: its Prepare phase ran `rein verify` and refused to dispatch
-# an implementer when the test command was not invocable -- "no implementer is
-# paid to work toward a gate that cannot pass". That check lived only inside
-# the loop, so it disappeared for every other caller. This is that rule, in
-# the library, where anything can reach it.
-#
-# Freshness follows this kit's existing convention (see `_annotated_verify_state`
-# in the CLI): a recorded outcome is about the command it was recorded against,
-# so it is fresh only while the currently resolved command is still that one.
-# Not a timestamp -- a lockfile change can rewrite the command out from under a
-# report that ran seconds ago.
+# `next_task` answers "what may be worked on now" from the PLAN alone; claimability adds whether the gate the
+# task will be judged against can run at all (fresh while the resolved command is still the one recorded).
 
 
 # ------------------------------------------------------------- render --
-# "The tests pass but the UI is broken" is the failure a unit-test gate cannot
-# see, so `detect` gives every frontend subtype `verifyPolicy.mode = "rendered"`
-# with the requirement spelled out: a real browser render must be OBSERVED, not
-# inferred from a green suite.
-#
-# Both rules below were pure functions inside loop.js, tested by extracting them
-# from its source with a regex. They are policy, not orchestration, so they
-# outlive the loop -- and they belong where any caller can reach them.
+# "The tests pass but the UI is broken": every frontend subtype has `verifyPolicy.mode = "rendered"`, so a real
+# browser render must be OBSERVED, not inferred from a green suite.
 
 
 def decide_render_dispatch(verify_policy: dict = None, serve: dict = None) -> dict:
-    """Can a render even be attempted?
-
-    "We could not look" is a different fact from "we looked and it broke", and
-    conflating them is how a frontend repo ends up green on a suite alone.
-    """
+    """Can a render even be attempted? ("We could not look" is not "we looked and it broke".)"""
     vp = verify_policy or {}
     if vp.get("mode") != "rendered":
         return {"dispatch": False, "unverified": False, "reason": ""}
@@ -750,12 +724,7 @@ def decide_render_dispatch(verify_policy: dict = None, serve: dict = None) -> di
 
 
 def decide_render_outcome(render: dict = None) -> dict:
-    """Did the render prove anything?
-
-    `rendered: true` with no facts alongside it is a failed render, whatever
-    the agent claims. Same rule as everywhere else in this module: a claim is
-    not evidence.
-    """
+    """Did the render prove anything? `rendered: true` with no facts alongside it is a failed render."""
     r = render or {}
     status = r.get("httpStatus")
     status_ok = isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
@@ -773,13 +742,7 @@ def decide_render_outcome(render: dict = None) -> dict:
 
 
 def monorepo_unconfigured(resolved: dict) -> bool:
-    """A monorepo root with no sub-project chosen, so nothing resolves.
-
-    This used to be a sentence in a prompt -- loop.js asked its Prepare agent
-    to compute `monorepoUnconfigured <- true iff config.stack === "monorepo"
-    AND config.missingCommands`. A boolean a model derives is a boolean a model
-    can get wrong, and this one gates whether any work starts at all.
-    """
+    """A monorepo root with no sub-project chosen, so nothing resolves."""
     r = resolved or {}
     return r.get("stack") == "monorepo" and bool(r.get("missingCommands"))
 

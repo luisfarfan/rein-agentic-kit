@@ -13,6 +13,7 @@ import re
 import unicodedata
 
 import quota
+import risk as _risk
 import ship_decide
 
 RECORD = ".rein/quick.json"
@@ -193,9 +194,10 @@ def summary(results: list, outputs: dict, notes: list, audit_pending: bool = Fal
     return "\n".join(out)
 
 
-def needs_audit(changed: list, cfg: ship_decide.ShipConfig) -> bool:
-    """Only risky paths trigger the audit; a large change alone does not."""
-    return ship_decide.touches_risky(changed, cfg.risky_paths)
+def needs_audit(changed: list, extra=()) -> bool:
+    """Only risky paths trigger the audit (the one rule, risk.py: its path classes plus the project's
+    `review.riskyPaths` globs in `extra`); a large change alone does not."""
+    return _risk.is_risky(changed, extra)
 
 
 def reviewer(limits: dict, brake_percent: float = 90.0, models: dict | None = None):

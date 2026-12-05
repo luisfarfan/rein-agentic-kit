@@ -483,10 +483,10 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
     if phase != "done":
         say("rein done: %s is in phase %s, not done; nothing removed" % (change, phase))
         return 1
-    audit = str(state.get("audit_result") or "unknown (legacy state)")
-    say("execution finished; Ship audit: %s; cleanup does not grant approval" % audit)
-    if state.get("audit_result") and audit != "approved":
-        say("rein done: audit is not approved; nothing removed")
+    audit = str(state.get("audit_result") or "")
+    say("execution finished; Ship audit: %s; cleanup does not grant approval" % (audit or "none recorded"))
+    if audit != "approved":
+        say("rein done: no approved audit is recorded for %s (%s); nothing removed" % (change, audit or "none"))
         return 1
     if (driver_alive or (lambda c: sw.driver_alive(c, root=root)))(change):
         say("rein done: `rein ship %s` is still running; nothing removed" % change)
@@ -727,7 +727,7 @@ def _native_review(t: dict, change: str, saved: dict, removed: list) -> dict:
             raise ValueError("a different review episode was recorded during closure")
     for rel, digest in saved["files"].items():
         path = os.path.abspath(os.path.join(root, rel))
-        if not lost(path) and _digest(path) != digest:
+        if not lost(path) and _digest(path) != digest["sha256"]:
             raise ValueError("reviewed file changed: %s" % path)
     return saved
 

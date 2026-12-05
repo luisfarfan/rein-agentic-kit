@@ -1,7 +1,10 @@
-"""Optional project-owned handoff from independent approval to integration.
+"""Optional project-owned certifier: the handoff from independent approval to integration.
 
-`gate.integrationReady` in the repo's flow.config.json is a command prefix the project owns
-(`<prefix> eligible <base>`, `<prefix> enqueue <change> <review_root>`, `<prefix> status <change>`).
+`gate.certifier` in the repo's flow.config.json is `{"command": [<prefix words>], "covers": [<check>...]}`.
+`command` is a prefix the project owns (`<prefix> eligible <base>`, `<prefix> enqueue <change> <review_root>`,
+`<prefix> status <change>`); `covers` names the checks it certifies instead of this machine: a slot (`test`,
+`testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one check id (`full#2`). `certifier()` is the one
+reader of that key.
 It is used only as it is at an exact base already published on the integration branch
 (`resolve_branch`: `gate.integrationBranch`, else the remote's default branch, else the current
 branch; never a guess between two): config and scripts unchanged since that base. Every way it is
@@ -13,11 +16,37 @@ import os
 import subprocess
 from pathlib import Path
 
+import gitcmd as _gitcmd
+
 # Not a default: the one branch whose presence on the remote makes a different default ambiguous.
 AMBIGUITY_WITNESS = "develop"
 STATUS_UNSUPPORTED = 78
 STATUS_STATES = ("waiting", "held", "verifying", "integrated", "failed", "stalled", "unknown")
 TAIL = 300
+
+
+def certifier(cfg):
+    """`{"command": [...], "covers": [...], "errors": [...]}` of a config's `gate.certifier`; nothing declared
+    reads as empty command and covers. The old `gate.integrationReady` is an error that names the new key."""
+    gate = (cfg or {}).get("gate")
+    gate = gate if isinstance(gate, dict) else {}
+    errors, out = [], {"command": [], "covers": [], "errors": []}
+    if "integrationReady" in gate:
+        errors.append('gate.integrationReady is replaced by gate.certifier: {"command": [...], "covers": [...]}')
+    block = gate.get("certifier")
+    if block is not None:
+        words = block.get("command") if isinstance(block, dict) else None
+        covers = block.get("covers", []) if isinstance(block, dict) else None
+        if not isinstance(block, dict):
+            errors.append("gate.certifier must be an object {command, covers}")
+        elif not isinstance(words, list) or not words or any(not isinstance(w, str) or not w or "\0" in w for w in words):
+            errors.append("gate.certifier.command must be a non-empty list of words")
+        elif not isinstance(covers, list) or any(not isinstance(c, str) or not c.strip() for c in covers):
+            errors.append("gate.certifier.covers must be a list of check names")
+        else:
+            out.update(command=list(words), covers=[c.strip() for c in covers])
+    out["errors"] = errors
+    return out
 
 
 def base_commit(root, ref):
@@ -35,15 +64,6 @@ def base_commit(root, ref):
 def _branch_ref(branch):
     branch = str(branch or "").strip()
     return branch if branch.startswith("refs/heads/") else "refs/heads/" + branch
-
-
-def _run_git(root, *args):
-    """`(returncode, stdout)` of `git -C root args`; `(127, "")` when git cannot run. Read-only callers only."""
-    try:
-        proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return 127, ""
-    return proc.returncode, proc.stdout
 
 
 def _linked_worktree(git, root):
@@ -86,7 +106,7 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
     when the remote has it, else the local branch ("" when `name` is). Read-only: git is only asked.
     `git(root, *args) -> (code, stdout)` is for callers that already have one. `with_ref` False skips the
     one git call that finds `ref`, for a caller that only needs the name."""
-    git = git or _run_git
+    git = git or (lambda root, *args: _gitcmd.run(root, *args, timeout=10))
     if config is None:
         config = _read_config(root)
     declared = ((config or {}).get("gate") or {}).get("integrationBranch") if isinstance(config, dict) else None
@@ -128,11 +148,6 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
     if with_ref:
         ref = "origin/" + name if _ref_exists(git, root, "refs/remotes/origin/" + name) else name
     return {"name": name, "source": source, "reason": "", "ref": ref}
-
-
-def integration_branch(config, root="", git=None):
-    """The integration branch's name by `resolve_branch`; "" when it cannot be decided."""
-    return resolve_branch(root, config, git, with_ref=False)["name"]
 
 
 def remote_tip(root, branch):
@@ -189,7 +204,7 @@ def _tail(text):
 
 
 def _handoff(root, base):
-    """`(command, branch, base sha, reason)`: the integrationReady prefix as it is at `base`, without
+    """`(command, branch, base sha, reason)`: the certifier's command as it is at `base`, without
     running anything of it; command () with the reason when it cannot be used."""
     if not root or not base:
         return (), "", "", "no worktree or base is known"
@@ -204,19 +219,18 @@ def _handoff(root, base):
         parsed = json.loads(config)
     except ValueError as exc:
         return (), "", sha, "flow.config.json at the base does not parse: %s" % exc
-    command = (parsed.get("gate") or {}).get("integrationReady") if isinstance(parsed, dict) else None
+    declared = certifier(parsed if isinstance(parsed, dict) else {})
+    command = declared["command"]
     # The base's own declaration; the remote's default and the checked-out branch come from `root`.
     decided = resolve_branch(root, parsed if isinstance(parsed, dict) else {}, with_ref=False)
     branch = decided["name"]
-    if command is None:
-        return (), branch, sha, "gate.integrationReady is not configured"
-    if not isinstance(command, list) or not command or any(
-        not isinstance(word, str) or not word or "\0" in word for word in command
-    ):
-        return (), branch, sha, "gate.integrationReady is malformed (a non-empty list of words is required)"
+    if declared["errors"]:
+        return (), branch, sha, "; ".join(declared["errors"])
+    if not command:
+        return (), branch, sha, "gate.certifier is not configured"
     scripts = [word for word in command if "/" in word]
     if not scripts:
-        return (), branch, sha, "gate.integrationReady names no repo script to verify against the base"
+        return (), branch, sha, "gate.certifier.command names no repo script to verify against the base"
     changed = [word for word in scripts if unchanged_file(root, sha, word) is None]
     if changed:
         return (), branch, sha, "the handoff script %s differs from the base %s" % (", ".join(changed), sha[:12])

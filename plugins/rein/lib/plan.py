@@ -354,6 +354,7 @@ def parse_tasks_md(text: str) -> list[dict]:
             elif key == "risk":
                 current["risk"] = [t for t in (p.strip().lower() for p in _clean(value).split(","))
                                    if t and t not in NONE_WORDS]
+                current["riskDeclared"] = True  # `Risk: none` is a recorded waiver, not an absent field
             elif key:
                 current[key] = _clean(value)
                 if key == "verification":

@@ -44,6 +44,7 @@ import guard as _guard
 import orca_client as oc
 import project_brief as _brief
 import quick
+import risk as _risk
 import quota
 import roles as _roles
 import ship
@@ -516,7 +517,6 @@ class _Slot:
         self.exit_code = entry.get("exitCode")
         self.elapsed_ms = int(entry.get("elapsedMs") or 0)
         self.error = entry.get("error") or ""
-        self.cached = bool(entry.get("cached"))
         self.zero_tests = entry.get("zeroTests") is True and self.outcome == "proves_nothing"
 
 
@@ -526,19 +526,6 @@ def _findings(workspace: str, change: str) -> list:
 
 def _blocking(findings: list) -> list:
     return ["%s: %s" % (f["severity"], f["text"]) for f in findings if f["severity"] == "BLOCKING"]
-
-
-def _approval_stands(workspace: str, change: str, changed: list, cfg, *, require_all=False) -> bool:
-    """Require a current approval that covered the paths this gate depends on.
-
-    `check_review` only re-hashes the files the review listed, so a risky file added after
-    the approval would pass it unseen."""
-    if not _gate.check_review(workspace, change).get("ok"):
-        return False
-    episode = _gate.latest_episode(workspace, change) or {}
-    reviewed = {os.path.normpath(rel) for rel in (episode.get("reviewed_files") or {})}
-    return all(os.path.normpath(path) in reviewed
-               for path in changed if require_all or ship_decide.touches_risky([path], cfg.risky_paths))
 
 
 def _last_blocking(workspace: str, record: dict, change: str) -> list:
@@ -948,7 +935,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     commands = resolved.get("commands") or {}
     change = "quick-" + os.path.basename(workspace)
     rounds = int(record.get("audit_rounds") or 0)
-    risky = quick.needs_audit(changed, cfg)
+    policy = _risk.read(_risk.base_config(workspace, record["base_sha"]) or resolved)  # the base's, not the change's
+    risky = policy["mode"] != "never" and (policy["mode"] == "always" or quick.needs_audit(changed, policy["extra"]))
     handoff, handoff_why = ((), "a risky change is audited and gated here") if risky else \
         _ready.resolve(workspace, record["base_sha"])
     handoff_base = record["base_sha"] if handoff else ""
@@ -958,7 +946,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         say("integration handoff pending: the approved handoff is unavailable (%s)" % handoff_why)
         return 126
     needs_review = risky or bool(handoff)
-    approved = needs_review and _approval_stands(workspace, change, changed, cfg, require_all=bool(handoff))
+    approved = needs_review and bool(_gate.check_review(workspace, change, record["base_sha"]).get("ok"))
     pending = needs_review and not approved and rounds < AUDIT_MAX_ROUNDS
     # New files are usually the change itself (a new test is the commonest quick task).
     # Impact planners that refuse untracked inputs, such as proxima-api's Fast CI plan,
@@ -967,7 +955,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     try:
         try:
             planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
-        except _gate_declared.ConfigError as error:  # a malformed gate.alwaysRun/areas/taskTest: not a verdict
+        except _gate_declared.ConfigError as error:  # a malformed gate.alwaysRun/areas/certifier: not a verdict
             say("%s (not a verdict on the code: fix flow.config.json and run `rein quick done` again)" % error)
             return 126
         steps, skipped = list(planned["steps"]), dict(planned["skipped"])
@@ -979,7 +967,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
 
         def budget(slot, configured):
             return _gate_run.step_budget(history, slot, configured, commands, cfg.gate_timeout_seconds)
-        report = _gate_run.run_steps(workspace, steps, budget, env=gate_vars or None, run=run, cache=True,
+        report = _gate_run.run_steps(workspace, steps, budget, env=gate_vars or None, run=run,
                                      history_repo=history, skipped=skipped,
                                      prepare=_gate_env.prepare_command(resolved, workspace, repo),
                                      resolved=resolved)
@@ -1047,7 +1035,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
                                    + ([broken] if broken else []))[:600]
     if accepted:
         entry["guardAccepted"] = "; ".join(accepted)[:600]  # the owner's explicit answer, kept for audit
-    _gate_log.append(_gate_log.root_log_path(workspace), entry, root=workspace)
+    _gate_log.append(_gate_log.root_log_path(workspace), entry)
     if verdict_code:
         return verdict_code
 

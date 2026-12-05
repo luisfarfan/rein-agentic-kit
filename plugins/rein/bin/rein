@@ -12,30 +12,28 @@ Subcommands:
   rein verify         actually RUN each resolved command and report the truth --
                       "could these be INVOKED", exit 0 when they all could, even
                       if a suite ran and failed
-  rein gate           the other question: did they PASS. Runs the gate slots (lint,
-                      typecheck, build, test; never testOne or custom slots), cheap
-                      first, stopping at the first that fails (the rest: skipped).
-                      Exits 0 passed / 1 the code is wrong / 126 the environment
-                      could not run the checks. --require-review also demands a
-                      current APPROVED review episode. --unit-only runs the unit slots
-                      only (no testIntegration) with no browser-render demand.
-                      gate.env from flow.config.json is applied ([--repo] [--env-root]);
-                      gate.prepare runs first when a slot is not cached (failure: 126).
-                      A slot that passed on the same tree state, command and env is
-                      reused and printed "cached" (--no-cache runs it anyway).
-                      --run-evidence <dir>: also reuse a pass stored there within 6 h
-                      (a ship run's own; gate.execution.runEvidence false opts out). Each
-                      slot's timeout is 2x its slowest recent pass (2-30 min); without
-                      history, --timeout or ship.gateTimeoutSeconds.
-                      --tier task --base <ref>: lint, typecheck and only the tests the
-                      change since <ref> reaches (gate.affected; --defer-full-test skips
-                      the test step when that selection is the whole suite, left to the
-                      integration's certification); --tier full: every
-                      gate slot with testIntegration. Both without the render demand
+  rein gate           the other question: did they PASS. Runs everything the certification
+                      requires (lint, typecheck, build, test, testIntegration, gate.alwaysRun,
+                      the matched gate.areas, the plan's `Verification [full]:` commands; never
+                      testOne or custom slots), cheap first, stopping at the first that fails
+                      (the rest: skipped). `rein status` judges against the same list.
+                      Exits 0 passed / 1 the code is wrong / 126 the environment could not run
+                      the checks. --require-review also demands a current APPROVED review
+                      episode. gate.env from flow.config.json is applied ([--repo] [--env-root]);
+                      gate.prepare runs first (failure: 126). Nothing is replayed: every run
+                      runs. A run during which the tree changed (a check that edits or
+                      generates files, another process) is evidence for no tree: exit 1,
+                      naming the files. Each slot's timeout is 2x its slowest recent pass
+                      (2-30 min); without history, --timeout or ship.gateTimeoutSeconds.
+                      --tier task --base <ref>: the only other tier: lint, typecheck and only
+                      the tests the change since <ref> reaches (gate.affected; --defer-full-test
+                      skips the test step when that selection is the whole suite, left to the
+                      integration's certification). --no-render drops the render demand.
+                      Any other --tier, and any unknown option, is exit 2.
   rein gate-log <change> [--root <plan repo>] | --path <checkout>  [--json]
                       every gate a ship run (task and repo gates, next to its state) or a
                       checkout (`rein gate`, `rein quick done`, under
-                      ~/.claude/rein/verify/log) ran: tier, slots, time, cached, budget,
+                      ~/.claude/rein/verify/log) ran: tier, slots, time, budget,
                       gate.env names. Exit 1 when there is no log
   rein env [root]     `export` lines for the worktree's gate.env (flow.config.json):
                       the per-worktree environment Rein's gates use there.
@@ -59,11 +57,12 @@ Subcommands:
   rein context        detect + tasks in ONE call -- what the loop's first agent runs
   rein close <id>     tick a task's checkbox in the plan
   rein next           the DETERMINISTIC gate: is there a task to claim, and may it be
-  rein status         what evidence stands for the current tree, and where each piece comes
-                      from (local|engine|unknown); read-only, runs and writes nothing.
-                      [root] [--change <name>] [--base <ref>] [--json]. Exit 0 it stands,
-                      1 something is missing or stale, 126 it cannot be determined
-  rein review         record / check a review episode (approval is state-bound; --base <ref> binds it to the files that changed)
+  rein status         whether every required check has passed on the current tree, and whether
+                      a review is required and current; read-only, runs and writes nothing
+                      (a declared gate.certifier is asked its `status` verb).
+                      [root...] [--change <name>] [--base <ref>] [--json]. Exit 0 it stands,
+                      1 something is missing, stale or not observed, 126 it cannot be determined
+  rein review         record / check a review episode (approval is state-bound to content, mode and deletions; REIN computes the base, --base <ref> only when it cannot)
   rein token-report   real per-model token accounting for the last agent run;
                       --sessions [--days N] aggregates local Claude transcripts (read-only)
   rein ledger         summary of recorded runs (per project / per session);
@@ -197,10 +196,12 @@ import gate_env as _gate_env  # noqa: E402
 import gate_execution as _execution  # noqa: E402
 import gate_log as _gate_log  # noqa: E402
 import gate_run as _gate_run  # noqa: E402
+import integration_ready as _ready  # noqa: E402
 import migrate_config as _migrate_config  # noqa: E402
 import plan as _plan  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
 import project_brief as _project_brief  # noqa: E402
+import risk as _risk  # noqa: E402
 import status as _status  # noqa: E402
 import tmproot as _tmproot  # noqa: E402
 import verify as _verify  # noqa: E402
@@ -421,25 +422,30 @@ def cmd_verify(argv: list[str]) -> int:
     return 0 if report["allInvocable"] else 1
 
 
+GATE_VALUES = ("timeout", "only", "tier", "base", "change", "repo", "env-root", "render", "browser-tools", "url")
+GATE_FLAGS = ("--json", "--require-review", "--defer-full-test", "--keep-policy", "--no-render")
+
+
+def _unknown_option(argv: list, values: tuple, flags: tuple) -> str:
+    """The first option of `argv` that is not one of `values` (`--name value`) or `flags`, else ""."""
+    for arg in argv:
+        name = arg.partition("=")[0]
+        if arg.startswith("--") and name[2:] not in values and arg not in flags:
+            return arg
+    return ""
+
+
 def cmd_gate(argv: list[str]) -> int:
-    """Did the configured commands PASS -- the question `verify` does not ask.
-
-    `rein verify` reports invocability and exits 0 when everything could be
-    invoked, so a suite that ran and failed exits 0 there. That is right for a
-    precheck (nobody should be paid to work toward a gate that cannot pass)
-    and unusable as a gate. This runs the same commands and applies
-    `gate.decide_gate` to the same report.
-
-    Three exit codes, and the third is the point: 0 passed, 1 the code is
-    wrong, 126 the environment could not run the checks. A caller that gets
-    126 has been told to fix its machine, not its code.
+    """Did the configured commands PASS -- the question `verify` does not ask (it exits 0 when a suite ran and
+    failed). Exit 0 passed, 1 the code is wrong, 126 the environment could not run the checks: a caller that
+    gets 126 has been told to fix its machine, not its code.
     """
-    # Root is POSITIONAL here because that is this CLI's convention -- `rein
-    # verify <root>`, `rein next <root>`, `rein doctor <root>`. Accepting
-    # `--root` instead would have failed silently: `_positional` skips
-    # anything starting with `-`, so `rein gate --root=/elsewhere` would have
-    # resolved `.` and reported a confident verdict about the wrong repo.
+    # The root is POSITIONAL, as in every command here: `--root=/elsewhere` would silently judge `.`.
     _install_command_stop_handlers()
+    unknown = _unknown_option(argv, GATE_VALUES, GATE_FLAGS)
+    if unknown:
+        print(f"gate: unknown option {unknown}")
+        return 2
 
     root = _positional(argv) or "."
     resolved = _detect.resolve(root, facts=False)
@@ -459,20 +465,28 @@ def cmd_gate(argv: list[str]) -> int:
     require_review = "--require-review" in argv
     tier = _opt(argv, "tier")
     if tier not in _gate_run.TIERS:
-        print(f"gate: --tier must be task, integration, release or full, got {tier!r}")
+        print(f"gate: --tier must be task (the default runs every check), got {tier!r}")
         return 2
 
     env = _gate_env.for_worktree(resolved["root"], repo=_opt(argv, "repo"),
                                  env_root=_opt(argv, "env-root"), resolved=resolved)
-    # Only the gate slots, cheap first, stopping at the first that does not pass (gate_run).
-    # --tier task: lint, typecheck and the tests the change since --base reaches.
+    base, change = _opt(argv, "base"), _opt(argv, "change")
+    repo = _opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])
+    try:  # where the plan is comes from the base's config: the change does not choose its own requirement
+        base_sha = _gate.review_base(resolved["root"], base)
+    except _gate.Undeterminable:
+        base_sha = ""
+    base_cfg = _risk.base_config(resolved["root"], base_sha) if base_sha else None
+    doc = _gate_run.read_plan(resolved["root"], resolved, change, base_cfg)
+    certifier = _ready.certifier(base_cfg if isinstance(base_cfg, dict) else resolved)
+    # The checks, cheap first, stopping at the first that does not pass (gate_run): everything the
+    # certification requires, or with --tier task the declared subset.
     try:
-        planned = _gate_run.plan(resolved["root"], resolved, tier=tier, only=only,
-                                 unit_only="--unit-only" in argv, base=_opt(argv, "base"),
-                                 defer_full_test="--defer-full-test" in argv,
-                                 task_verification="--task-verification" in argv)
+        planned = _gate_run.plan(resolved["root"], resolved, tier=tier, only=only, base=base,
+                                 defer_full_test="--defer-full-test" in argv, doc=doc, repo=repo,
+                                 covers=certifier["covers"])
     except _gate_declared.ConfigError as exc:
-        # A malformed gate.alwaysRun / gate.areas / gate.taskTest is a configuration error, never an
+        # A malformed gate.alwaysRun / gate.areas is a configuration error, never an
         # ignored key: nothing ran, and it says nothing about the code.
         reason = "%s -- a setup problem, not a code problem" % exc
         if "--json" in argv:
@@ -486,21 +500,22 @@ def cmd_gate(argv: list[str]) -> int:
         return _gate.EXIT_SETUP
     # Each slot's budget: 2x its slowest recent pass in this repo (within [2, 30] min), else
     # the timeout above. History needs a repo identity, so only a git checkout keeps one.
-    history_repo = (_opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])) \
-        if _gate_cache.is_git(resolved["root"]) else ""
+    history_repo = repo if _gate_cache.is_git(resolved["root"]) else ""
 
     def budget(slot, configured):
         return _gate_run.step_budget(history_repo, slot, configured, resolved.get("commands") or {}, timeout)
     prepare = _gate_env.prepare_command(resolved, resolved["root"], history_repo or _opt(argv, "repo"))
     report = _gate_run.run_steps(resolved["root"], planned["steps"], budget, env=env,
-                                 cache="--no-cache" not in argv, history_repo=history_repo,
-                                 skipped=planned["skipped"], prepare=prepare, resolved=resolved,
-                                 run_evidence=_opt(argv, "run-evidence"))
+                                 history_repo=history_repo, skipped=planned["skipped"], prepare=prepare,
+                                 resolved=resolved)
     report["env"] = sorted(env)  # names only: the values are the repo's business
-    report["envDigest"] = _gate_cache.env_digest(env)  # binds the report to them without writing them
-    report["tier"] = tier or "default"
-    if "declared" in planned:
-        report["declared"] = planned["declared"]
+    report["tier"] = tier or "full"
+    report["declared"] = planned["declared"]
+    report.update(_gate_run.context(resolved, base_cfg, base, base_sha, doc, env))
+    if planned.get("covered"):
+        report["covered"] = planned["covered"]
+    if planned["owed"]:
+        report["owed"] = [c["command"] for c in planned["owed"]]
     if planned["affected"] is not None:
         info = planned["affected"]
         report["affected"] = {"strategy": info.get("strategy", ""), "mode": info["mode"],
@@ -509,8 +524,7 @@ def cmd_gate(argv: list[str]) -> int:
     if tier != "task":  # a task's partial run is not the repo's verification state
         _verify.write_state(resolved["root"], report)
 
-    review = (_gate.check_review(resolved["root"], _opt(argv, "change"), _opt(argv, "base"))
-              if require_review else None)
+    review = (_gate.check_review(resolved["root"], change, base) if require_review else None)
 
     # Render evidence arrives as a FILE, written by whatever actually drove a
     # browser -- never as a flag an agent sets. `--render` is the same rule as
@@ -529,21 +543,22 @@ def cmd_gate(argv: list[str]) -> int:
 
     tools_raw = _opt(argv, "browser-tools")
     policy = dict(resolved.get("verifyPolicy") or {})
-    if ("--unit-only" in argv or tier) and "--keep-policy" not in argv:
-        # A per-task gate asks "do the commands pass", not "was the UI
-        # rendered": render evidence belongs to `Type: verification` tasks.
-        # It also narrows the run to the unit slots: no `testIntegration`.
-        # The driver's tiers (task, full) are command gates too. --keep-policy
-        # (a verification task's task tier) keeps the render demand.
+    if (tier or "--no-render" in argv) and "--keep-policy" not in argv:
+        # A task gate asks "do the commands pass", not "was the UI rendered": render evidence belongs
+        # to `Type: verification` tasks (--keep-policy keeps the demand). A driver with no browser
+        # says --no-render for the repo's full gate.
         policy["mode"] = "unit"
     if tools_raw:
         policy["tools"] = [t.strip() for t in tools_raw.split(",") if t.strip()]
     serve = {"command": (resolved.get("commands") or {}).get("serve") or "",
              "url": _opt(argv, "url")}
 
-    decision = _gate.decide_gate(report, review=review, require_review=require_review,
+    def decide(with_review):
+        return _gate.decide_gate(report, review=review if with_review else None, require_review=with_review,
                                  verify_policy=policy, serve=serve, render=render,
                                  allow_empty=tier == "task" and "--keep-policy" not in argv)
+    checks = decide(False)  # what the log records: the review is judged from its episodes, not from this log
+    decision = decide(True) if require_review else checks
     if (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
             and not ((resolved.get("commands") or {}).get("test") or "").strip()):
         decision["reason"] = ("no test command resolves for this project (stack %s) -- set commands.test in "
@@ -554,9 +569,8 @@ def cmd_gate(argv: list[str]) -> int:
         decision["reason"] = "%s -- %s" % (unprepared, decision["reason"])
     # Kept per checkout, readable afterwards with `rein gate-log --path <root>`.
     _gate_log.append(_gate_log.root_log_path(resolved["root"]), dict(
-        _gate_log.summarize({"decision": decision, "report": report}), kind="gate", repo=history_repo,
-        base=_opt(argv, "base"), exit=decision["exit"]),
-        root=resolved["root"])
+        _gate_log.summarize({"decision": checks, "report": report}), kind="gate", repo=history_repo,
+        base=base, exit=checks["exit"]))
 
     if "--json" in argv:
         print(json.dumps({"decision": decision, "report": report}, indent=2))
@@ -566,23 +580,20 @@ def cmd_gate(argv: list[str]) -> int:
     print(f"gate: {resolved['root']}")
     for slot, res in report["results"].items():  # run order
         code = res["exitCode"] if res["exitCode"] is not None else "-"
-        cached = (" evidence reused" if res.get("reusedEvidence") else " cached" if res.get("cached") else "")
+        reused = " evidence reused" if res.get("reusedEvidence") else ""
         timing = (f"  queue={res['queueMs']}ms run={res['runMs']}ms"
                   if "queueMs" in res else f"  {res['elapsedMs']}ms")
-        print(f"  {slot:<10} [{res['outcome']:<13}] exit={code}{timing}{cached}  $ {res['command']}")
+        print(f"  {slot:<10} [{res['outcome']:<13}] exit={code}{timing}{reused}  $ {res['command']}")
         if res.get("executionState") and res.get("error"):
             print(f"    {res['error']}")
         for line in res["outputHead"][:5]:
             print(f"    | {line}")
-        if res.get("deferred"):
-            left = res["deferred"]
-            print(f"    DEFERRED to {left.get('to')}, not run here and not passed: {left.get('command')}")
     if "affected" in report:
         a = report["affected"]
         print(f"  affected tests: {a['mode']} ({a['count']} file(s))" + (f" -- {a['reason']}" if a["reason"] else ""))
-    task_test = (report.get("declared") or {}).get("taskTest") or {}
-    if task_test.get("why"):
-        print(f"  gate.taskTest: {task_test['mode']} not applied -- {task_test['why']}")
+    for line in report.get("owed", []):
+        print(f"  OWED: `Verification [full]: {line}` is not a runnable command: nothing can run it, so "
+              "`rein status` never stands for it -- write it as a backticked command")
     print(f"\n  {mark}: {decision['reason']}")
     if decision["decision"] == _gate.GATE_SETUP:
         print("  fix the environment and run again -- this is not a verdict on the code")
@@ -876,18 +887,19 @@ def cmd_review(argv: list[str]) -> int:
                 root, change, _opt(rest, "verdict"), files, findings,
                 _opt(rest, "reviewer"), _opt(rest, "agent"), base=_opt(rest, "base"),
             )
+        except _gate.BaseRefused as exc:
+            print(f"refused to record: {exc}")
+            return 1
+        except _gate.Undeterminable as exc:  # no base to judge it from: not a verdict, and not a review
+            print(f"cannot record: {exc}")
+            return _gate.EXIT_SETUP
         except (ValueError, OSError) as exc:
             print(f"refused to record: {exc}")
             return 1
-        if "base" not in episode:
-            print("warning: recorded without --base, so no file that changed is compared with what you "
-                  "declared: `rein review check` will not approve this episode; re-record with "
-                  "--base <ref the change started from>", file=sys.stderr)
         print(f"recorded {episode['verdict']} for {episode['change'] or '(change)'} -> {episode['path']}")
         print(f"  reviewed {len(episode['reviewed_files'])} file(s), state hash {episode['reviewed_state_hash'][:16]}...")
-        if "base" in episode:
-            print(f"  base {episode['base'][:12]}, head {episode['head'][:12]}"
-                  + (f", deleted: {', '.join(episode['deleted_files'])}" if episode["deleted_files"] else ""))
+        print(f"  base {episode['base'][:12]}, head {episode['head'][:12]}"
+              + (f", deleted: {', '.join(episode['deleted_files'])}" if episode["deleted_files"] else ""))
         return 0
 
     if sub == "check":
@@ -895,8 +907,7 @@ def cmd_review(argv: list[str]) -> int:
         coverage = result.get("coverage", "")
         if result["ok"]:
             print(f"APPROVED and current -- reviewed by {result['reviewer']} ({result['episode']})")
-            print("  coverage: " + ("unverified (the episode records no base, so the files that changed were not "
-                                    "compared; pass --base <ref> to check)" if coverage == "unverified" else coverage))
+            print("  coverage: " + coverage)
             if result.get("note"):
                 print("  note: " + result["note"])
             for f in result.get("findings", [])[:10]:
@@ -923,10 +934,17 @@ def cmd_review(argv: list[str]) -> int:
 def cmd_status(argv: list[str]) -> int:
     """What evidence stands for this tree. Read-only: it runs no check and writes nothing."""
     # An option REIN does not know is a usage error, not a default report about something else.
-    usage = "usage: rein status [root] [--change <name>] [--base <ref>] [--json]"
+    usage = "usage: rein status [root...] [--change <name>] [--base <ref>] [--json]"
+    roots, skip = [], False
     for i, arg in enumerate(argv):
         name, eq, inline = arg.partition("=")
-        if not arg.startswith("-") or (name == "--json" and not eq):
+        if skip:
+            skip = False
+            continue
+        if not arg.startswith("-"):
+            roots.append(arg)
+            continue
+        if name == "--json" and not eq:
             continue
         if name not in ("--root", "--change", "--base"):
             print(f"rein status: unknown option {arg}\n{usage}")
@@ -935,8 +953,10 @@ def cmd_status(argv: list[str]) -> int:
         if not value or value.startswith("-"):
             print(f"rein status: {name} needs a value\n{usage}")
             return 2
-    root = _opt(argv, "root") or _positional(argv) or "."
-    result = _status.collect(root, _opt(argv, "change"), _opt(argv, "base"))
+        if name == "--root":
+            roots.append(value)
+        skip = not eq
+    result = _status.collect(roots or ["."], _opt(argv, "change"), _opt(argv, "base"))
     print(json.dumps(result, indent=2) if "--json" in argv else _status.render(result))
     return result["exit"]
 

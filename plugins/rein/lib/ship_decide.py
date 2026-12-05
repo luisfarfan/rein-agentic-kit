@@ -19,15 +19,14 @@ import copy
 import re
 import time as _time
 from dataclasses import dataclass, field
-from fnmatch import fnmatch
 
 import failure_triage as triage
 import gate_run as _gate_run
 import quota
+import risk as _risk
 import verification_scope as _vscope
 from ship_state import ShipState, TaskState
 
-_DEFAULT_RISKY = ["**/auth/**", "**/payments/**", "**/migrations/**"]
 GATE_FAILURE_CAP = 6000  # a failed gate's detail: the real error lines, not a 2000-char tail
 RECHECK_CAP = 5  # failing tests a red full gate reruns alone before it is called FAIL or INCONCLUSIVE
 QUESTION_DETAIL = 1200   # how much of a failure an owner question quotes (Orca takes 2000)
@@ -84,7 +83,7 @@ class ShipConfig:
     # or "lean" (launch_profile.py: no user plugins, no tools a worker never uses). Auditors always
     # run on the default.
     launch_profile: str = "default"
-    risky_paths: list = field(default_factory=lambda: list(_DEFAULT_RISKY))
+    risky_paths: list = field(default_factory=list)  # `review.riskyPaths`: ADDED to risk.py's path classes
     # Provider ids ("claude", "codex", "antigravity") never picked to audit: a project that allows only
     # some providers. Permanent, unlike the run's `audit_excluded` (Orca refusals), which a retry clears.
     audit_exclude: list = field(default_factory=list)
@@ -124,7 +123,6 @@ class ShipConfig:
             "trustProbeSeconds": "trust_probe_seconds",
             "reviewDir": "review_dir",
             "launchProfile": "launch_profile",
-            "riskyPaths": "risky_paths",
             "auditExclude": "audit_exclude",
             "lanesPerRepo": "lanes_per_repo",
         }
@@ -158,7 +156,10 @@ class ShipConfig:
                 continue  # a bad value keeps one task per repo: never more parallelism than was meant
             if attr == "audit_exclude":
                 value, kwargs["audit_exclude_ignored"] = parse_audit_exclude(value)
-            kwargs[attr] = list(value) if attr == "risky_paths" else value
+            kwargs[attr] = value
+        review = _risk.read(cfg)
+        if not review["errors"]:
+            kwargs["risky_paths"] = review["extra"]
         return cls(**kwargs)
 
 
@@ -362,7 +363,6 @@ class Dispatch:
 @dataclass
 class RunGate:
     task_id: str
-    unit_only: bool
 
 
 @dataclass
@@ -465,16 +465,6 @@ class Say:
 
 # --- audit model ------------------------------------------------------------
 
-def _matches(path: str, pattern: str) -> bool:
-    # "**/auth/**" must also catch a repo-relative "auth/x.py".
-    return fnmatch(path, pattern) or fnmatch("/" + path, pattern)
-
-
-def touches_risky(files: list, patterns: list) -> bool:
-    """True when any of `files` matches any of the risky `patterns`."""
-    return any(_matches(f, p) for f in files for p in patterns)
-
-
 def _claude_usable(limits: dict, cfg: ShipConfig) -> bool:
     """Claude may review: its usage is under the brake and, when it was read at all, known.
 
@@ -528,7 +518,7 @@ def audit_choice(changed_files: list, implementer_agents: list, cfg: ShipConfig,
 
 def _demanding(changed_files: list, cfg: ShipConfig, reaudit: bool) -> bool:
     return not reaudit and (len(changed_files) > cfg.large_change_files
-                            or touches_risky(changed_files, cfg.risky_paths))
+                            or _risk.is_risky(changed_files, cfg.risky_paths))
 
 
 def audit_basis(choice: tuple, changed_files: list, cfg: ShipConfig, reaudit: bool = False) -> str:
@@ -1214,7 +1204,7 @@ def _wait_clock(state: ShipState, now: float, cfg: ShipConfig, actions: list) ->
             task.status, task.started_at = "gating", 0.0
             actions.append(Say("%s: capacity retry %d of the same gate (no new worker, no retry spent)"
                                % (task.id, int(wait.get("attempts") or 0) + 1)))
-            actions.append(RunGate(task.id, task.type != "verification"))
+            actions.append(RunGate(task.id))
     for repo, status in list(state.repo_gates.items()):
         if status != WAITING:
             continue
@@ -1503,7 +1493,7 @@ def _on_worker_done(state: ShipState, event: WorkerDone, cfg: ShipConfig, action
     if event.outcome == "succeeded":
         task.status = "gating"
         task.started_at = 0.0  # the gate's own clock starts at the next tick
-        actions.append(RunGate(task.id, task.type != "verification"))
+        actions.append(RunGate(task.id))
     elif event.dialog:
         # A relaunch would meet the same dialog: ask the owner once, and spend no retry on it.
         _release_held(task, actions)
@@ -1596,7 +1586,7 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         # same work (no worker, no retry spent). The owner is asked if it fails again.
         task.rechecked, task.started_at = True, 0.0
         actions.append(Say("%s: the environment failed, not the code; running the check again" % task.id))
-        actions.append(RunGate(task.id, task.type != "verification"))
+        actions.append(RunGate(task.id))
     elif event.exit_code == 126 or triage.is_blocked(event.reason, event.checks):
         task.status = "gated"
         task.check_blocked = triage.clean(event.reason)[:GATE_FAILURE_CAP] or "no reason given"
@@ -1744,7 +1734,7 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             blocked, task.check_blocked = task.check_blocked, ""
             if resolution == "retry":
                 task.status, task.started_at = "gating", 0.0
-                actions.append(RunGate(task.id, task.type != "verification"))
+                actions.append(RunGate(task.id))
             else:
                 _release_held(task, actions)
                 if resolution == "fix":
@@ -1766,7 +1756,7 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             else:
                 task.admission_wait = {}  # a fresh wait, with a fresh budget, if it meets no capacity again
                 task.status, task.started_at = "gating", 0.0
-                actions.append(RunGate(task.id, task.type != "verification"))
+                actions.append(RunGate(task.id))
         elif gate.get("repo") and state.repo_gates.get(gate["repo"]) == "admission":
             repo = gate["repo"]
             old = state.repo_waits.get(repo) or {}
@@ -1779,7 +1769,7 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
         # Opened by an earlier Rein for a check that could not run (a start that failed holds no
         # dispatch): the check is run again on the same work.
         task.status, task.started_at = "gating", 0.0
-        actions.append(RunGate(task.id, task.type != "verification"))
+        actions.append(RunGate(task.id))
     elif kind in ("retry_exhausted", "setup"):
         if task is not None:
             _release_held(task, actions)
