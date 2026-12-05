@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import unittest
 
@@ -78,6 +79,12 @@ class BriefCase(ShipCase):
         with self.assertRaises(Drained):
             self.run_ship(fake, scripted_gate())
         return fake
+
+    def fresh(self):
+        """Another run in the same project. Never `setUp()` again: it would stack its patches of the
+        module (ShipCase saves what it replaces), and the second restore would leave them in place."""
+        shutil.rmtree(os.path.join(self.root, ".rein"), ignore_errors=True)
+        shutil.rmtree(self.events, ignore_errors=True)
 
     def state(self):
         return ss.load(self.state_file)
@@ -184,7 +191,7 @@ class TestOperationalQuestions(BriefCase):
         for text in ("operational: the build command?",           # not declared
                      "operational: what is the test command for the admin package?",  # more than the fact
                      "operational: why does pnpm fail with ERR_PNPM?"):
-            self.setUp()
+            self.fresh()
             fake = self.run_with_question(text)
             self.assertEqual(fake.replies, [], text)
             self.assertEqual([g["question"] for g in fake.gates], [text])
@@ -192,14 +199,14 @@ class TestOperationalQuestions(BriefCase):
 
     def test_scope_and_product_questions_are_never_answered_from_the_brief(self):
         for text in ("scope: what is the test command?", "product: what is the test command?"):
-            self.setUp()
+            self.fresh()
             fake = self.run_with_question(text)
             self.assertEqual(fake.replies, [], text)
             self.assertEqual([g["question"] for g in fake.gates], [text])
 
     def test_an_unclassified_question_is_exactly_what_it_was(self):
         for text in ("What is the test command?", "REST or GraphQL?", "urgent: what is the test command"):
-            self.setUp()
+            self.fresh()
             fake = self.run_with_question(text)
             self.assertEqual(fake.replies, [], text)
             self.assertEqual([(g["question"], g["options"]) for g in fake.gates], [(text, "")], text)
