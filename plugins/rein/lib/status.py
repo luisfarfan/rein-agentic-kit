@@ -24,9 +24,12 @@ import shutil
 import subprocess
 import tempfile
 
+import detect as _detect
 import gate as _gate
 import gate_cache as _gate_cache
+import gate_env as _gate_env
 import gate_log as _gate_log
+import plan as _plan
 
 EXIT_STANDS = 0
 EXIT_MISSING = 1
@@ -96,6 +99,61 @@ def _verification(root: str, change: str, tree: str) -> dict:
     return out
 
 
+def _normalized(command) -> str:
+    return " ".join(str(command or "").split())
+
+
+def _full_verification(root: str, change: str, tree: str):
+    """The plan's `Verification [full]:` commands and whether each stands for this tree, or None when the
+    plan declares none (or there is none to read). Covered only by an attestation of that exact command on
+    this tree (a gate slot, or a deferred command the repo gate ran, that passed); else, with a declared
+    certifier (`gate.integrationReady`) it is deferred to it, which this command does not observe; else owed."""
+    cfg = _detect.resolve(root)
+    doc = _plan.read_plan(root, source=cfg["plan"]["source"], change=change,
+                          configured=cfg["plan"].get("path", ""))
+    if not doc.get("exists"):
+        return None
+    repo = _gate_env.repo_name_of(root)
+    wanted = []
+    for task in doc.get("tasks") or []:
+        if task.get("repo") and task["repo"] != repo:
+            continue
+        for line in task.get("verifications") or []:
+            command = _normalized(line.get("command"))
+            if line.get("tier") == "full" and line.get("kind") == "command" and command and command not in wanted:
+                wanted.append(command)
+    if not wanted:
+        return None
+    entries = _gate_log.read(_gate_log.root_log_path(root))
+    if change:
+        entries += _gate_log.read(_gate_log.ship_log_path(_gate_log.ship_state_path(root, change)))
+    entries = sorted((e for e in entries if e.get("treeState") == tree and e.get("exit") == 0 and tree),
+                     key=lambda e: float(e.get("at") or 0))
+    gate_cfg = cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {}
+    out = []
+    for command in wanted:
+        stood = None
+        for entry in entries:
+            ran = [s.get("command") for s in entry.get("slots") or []
+                   if isinstance(s, dict) and s.get("outcome") == "ok"]
+            ran += [str(x).split(" $ ", 1)[1] for x in entry.get("deferredRun") or []
+                    if str(x).startswith("exit 0 $ ")]
+            ran += [str(x).split(": ", 1)[0] for x in entry.get("deferredReused") or []]
+            if command in (_normalized(c) for c in ran):
+                stood = entry
+        if stood is not None:
+            out.append({"command": command, "state": "covered", "provenance": _provenance(stood)})
+        elif gate_cfg.get("integrationReady"):
+            out.append({"command": command, "state": "deferred", "to": "gate.integrationReady",
+                        "reason": "left to the declared certifier; its result is not observed here"})
+        else:
+            out.append({"command": command, "state": "owed",
+                        "reason": "no gate attested this exact command on this tree, and no certifier is declared"})
+    states = {item["state"] for item in out}
+    return {"state": "owed" if "owed" in states else "deferred" if "deferred" in states else "covered",
+            "commands": out}
+
+
 def _review(root: str, change: str, base: str) -> dict:
     result = _gate.check_review(root, change, base)
     episode = _gate.latest_episode(root, change) or {}
@@ -160,13 +218,15 @@ def _collect(root: str, change: str, base: str) -> dict:
     head = _gate_cache._git(root, "rev-parse", "HEAD")
     verification = _verification(root, change, tree)
     review = _review(root, change, base)
+    owed = _full_verification(root, change, tree)
     if "undeterminable" in (verification["state"], review["state"]):
         code = EXIT_UNDETERMINABLE
-    elif verification["state"] == "passed" and review["state"] == "approved":
+    elif (verification["state"] == "passed" and review["state"] == "approved"
+          and (owed is None or owed["state"] == "covered")):
         code = EXIT_STANDS
     else:
         code = EXIT_MISSING
-    return {
+    return dict({
         "root": root, "change": change,
         "tree": {"state": tree, "head": head.decode("utf-8", "replace").strip() if head else ""},
         "verification": verification, "review": review,
@@ -174,7 +234,7 @@ def _collect(root: str, change: str, base: str) -> dict:
         "guarantee": "attested locally",
         "limits": list(LIMITS),
         "stands": code == EXIT_STANDS, "exit": code,
-    }
+    }, **({"fullVerification": owed} if owed is not None else {}))
 
 
 def render(result: dict) -> str:
@@ -191,6 +251,13 @@ def render(result: dict) -> str:
                                                for s in v["slots"]))
     if v.get("reason"):
         lines.append("    " + v["reason"])
+    f = result.get("fullVerification")
+    if f:
+        lines.append("  [full] verification: %s" % f["state"])
+        for item in f["commands"]:
+            lines.append("    %s: %s%s" % (item["state"], item["command"],
+                                         " [%s]" % item["provenance"] if item.get("provenance") else
+                                         " (%s)" % item["reason"] if item.get("reason") else ""))
     rev = "  review      : %s" % r["state"].replace("_", " ")
     if r.get("provenance"):
         rev += " [%s]" % r["provenance"]

@@ -763,6 +763,66 @@ def task_verification_command(field: str) -> tuple:
     return command, ""
 
 
+def uses_verification_list(verifications) -> bool:
+    """Whether a task's Verification must be read as the list of its lines, not as the last one alone:
+    it has more than one line, a bare-path test target, or a `[full]` line. A single backticked command
+    (or prose) is the form the drivers have always run, and stays on that path."""
+    entries = [e for e in verifications or [] if isinstance(e, dict)]
+    return len(entries) > 1 or any(e.get("kind") == "target" or e.get("tier") == "full" for e in entries)
+
+
+def expand_verifications(verifications, commands: dict | None = None) -> dict:
+    """What a task's Verification lines run, in order.
+
+    `{"run": [{"command", "raw", "kind"}], "full": [{"command", "raw"}], "notRun": [{"raw", "why"}], "error"}`.
+    `run`: the task-tier lines. A backticked command is itself (its prose ignored); a bare-path target is
+    composed through the project's `commands.testOne`. `full`: the `[full]` command lines, which do not
+    run at the task tier: they are owed at the full gate. `notRun`: a line the driver must not run on its
+    own (`verification_refusal`, applied to each line), prose, or a `[full]` line that is not a command.
+    `error` is set (and `run` empty) when a target cannot be composed -- the project has no `testOne` with
+    a `{target}` -- because a verification that cannot run is never a pass."""
+    import affected as _affected  # local: verify is imported by tools that never compose a target
+    template = ((commands or {}).get("testOne") or "").strip()
+    out = {"run": [], "full": [], "notRun": [], "error": ""}
+    for entry in verifications or []:
+        if not isinstance(entry, dict):
+            continue
+        raw, kind = str(entry.get("raw") or "").strip(), entry.get("kind")
+        if entry.get("tier") == "full":
+            command = str(entry.get("command") or "").strip()
+            refused = verification_refusal(command) if command else ""
+            if kind != "command" or not command:
+                out["notRun"].append({"raw": raw, "why": "a [full] line must be a backticked command"})
+            elif refused:
+                out["notRun"].append({"raw": raw, "why": "refused: %s" % refused})
+            else:
+                out["full"].append({"command": command, "raw": raw})
+        elif kind == "command":
+            command = str(entry.get("command") or "").strip()
+            refused = verification_refusal(command)
+            if refused:
+                out["notRun"].append({"raw": raw, "why": "refused: %s" % refused})
+            else:
+                out["run"].append({"command": command, "raw": raw, "kind": "command"})
+        elif kind == "target":
+            targets = [t for t in entry.get("targets") or [] if isinstance(t, str) and t]
+            if "{target}" not in template:
+                out["error"] = ("Verification names test target(s) %s, but the project has no commands.testOne "
+                                "with a {target} to run them through: set it in flow.config.json or write the "
+                                "Verification as a backticked command" % ", ".join(targets))
+                out["run"] = []
+                return out
+            command = _affected.expand_target(template, targets)
+            refused = verification_refusal(command)
+            if refused:
+                out["notRun"].append({"raw": raw, "why": "refused: %s" % refused})
+            else:
+                out["run"].append({"command": command, "raw": raw, "kind": "target"})
+        elif raw:
+            out["notRun"].append({"raw": raw, "why": "it is not a backticked command or a test target"})
+    return out
+
+
 def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: dict | None = None,
                 execution: object = None, commands: dict | None = None, target=None) -> dict:
     """Run each task's own Verification command and report what it can prove.
@@ -779,20 +839,9 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
     """
     root = os.path.abspath(root)
     results = {}
-    for task in tasks or []:
-        tid = task.get("id") or "?"
-        # Same rule as the ship driver: only a field that BEGINS with one backticked command runs,
-        # and only that command; prose (and anything refused as outward-facing) is never executed.
-        field = task.get("verificationRaw") or task.get("verification") or ""
-        cmd, why = task_verification_command(field)
-        if not cmd:
-            results[tid] = {
-                "command": "", "outcome": OUTCOME_SKIPPED,
-                "provesNothing": False,
-                "reason": ("the task declares no verification command" if not field.strip()
-                           else "not run: %s" % why),
-            }
-            continue
+
+    def check(tid, task, cmd):
+        """Run `cmd` for `task`; the result entry `verify_plan` reports for it."""
         where = ""
         try:
             where, task_env, task_execution, task_commands = (target(task) if target else
@@ -821,7 +870,7 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
             or (looks_like_pytest and res.exit_code == 5)
         )
         outcome = OUTCOME_PROVES_NOTHING if proves_nothing else res.outcome
-        results[tid] = {
+        return {
             "command": cmd,
             "root": where,
             "outcome": outcome,
@@ -834,6 +883,26 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
                 if proves_nothing else (res.error or "")
             ),
         }
+
+    for task in tasks or []:
+        tid = task.get("id") or "?"
+        entries = task.get("verifications")
+        if uses_verification_list(entries):
+            results[tid] = _verify_lines(tid, task, entries, check, target, root, commands)
+            continue
+        # Same rule as the ship driver: only a field that BEGINS with one backticked command runs,
+        # and only that command; prose (and anything refused as outward-facing) is never executed.
+        field = task.get("verificationRaw") or task.get("verification") or ""
+        cmd, why = task_verification_command(field)
+        if not cmd:
+            results[tid] = {
+                "command": "", "outcome": OUTCOME_SKIPPED,
+                "provesNothing": False,
+                "reason": ("the task declares no verification command" if not field.strip()
+                           else "not run: %s" % why),
+            }
+            continue
+        results[tid] = check(tid, task, cmd)
     waiting = [t for t, r in results.items() if r.get("executionState") == "queue_timeout"]
     unusable = [t for t, r in results.items()
                 if r["outcome"] in (OUTCOME_PROVES_NOTHING, OUTCOME_NOT_INVOCABLE) and t not in waiting]
@@ -846,6 +915,38 @@ def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: d
         # before the work exists is the normal state of a plan.
         "allUsable": not (unusable or waiting),
     }
+
+
+_WORST_FIRST = (OUTCOME_NOT_INVOCABLE, OUTCOME_PROVES_NOTHING)
+
+
+def _verify_lines(tid: str, task: dict, entries: list, check, target, root: str, commands) -> dict:
+    """`verify_plan`'s entry for a task whose Verification is a list of lines: every task-tier line is
+    run (none stops the others: this is a precheck of what each can prove) and the entry is the worst
+    of them. The `[full]` lines are owed at the full gate and are not run."""
+    try:
+        task_commands = target(task)[3] if target else (commands or {})
+    except (OSError, ValueError) as exc:
+        return {"command": "", "outcome": OUTCOME_NOT_INVOCABLE, "provesNothing": False, "reason": str(exc)}
+    plan_ = expand_verifications(entries, task_commands)
+    if plan_["error"]:
+        return {"command": "", "outcome": OUTCOME_NOT_INVOCABLE, "provesNothing": False, "reason": plan_["error"],
+                "full": [f["command"] for f in plan_["full"]]}
+    if not plan_["run"]:
+        why = "; ".join("%s (%s)" % (n["raw"], n["why"]) for n in plan_["notRun"])
+        return {"command": "", "outcome": OUTCOME_SKIPPED, "provesNothing": False,
+                "reason": "no task-tier verification runs" + (": " + why if why else
+                                                              " (only [full] lines, owed at the full gate)"),
+                "full": [f["command"] for f in plan_["full"]]}
+    parts = [check(tid, task, item["command"]) for item in plan_["run"]]
+    worst = next((p for name in _WORST_FIRST for p in parts if p["outcome"] == name), None)
+    first_bad = next((p for p in parts if p["outcome"] != OUTCOME_OK), None)
+    chosen = worst or first_bad or parts[-1]
+    entry = dict(chosen, command=" && ".join(p["command"] for p in parts), parts=parts,
+                 provesNothing=any(p["provesNothing"] for p in parts))
+    if plan_["full"]:
+        entry["full"] = [f["command"] for f in plan_["full"]]
+    return entry
 
 
 def _state_path(root: str) -> str:

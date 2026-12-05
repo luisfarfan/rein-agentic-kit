@@ -34,6 +34,7 @@ import delivery as _delivery
 import detect as _detect
 import gate as _gate
 import gate_cache as _gate_cache
+import gate_declared as _gate_declared
 import gate_env as _gate_env
 import gate_execution as _execution
 import gate_log as _gate_log
@@ -963,7 +964,11 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     # would otherwise fall back to a full selection. The marks last only for the gate.
     marked = track_new_files(workspace, changed)
     try:
-        planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
+        try:
+            planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
+        except _gate_declared.ConfigError as error:  # a malformed gate.alwaysRun/areas/taskTest: not a verdict
+            say("%s (not a verdict on the code: fix flow.config.json and run `rein quick done` again)" % error)
+            return 126
         steps, skipped = list(planned["steps"]), dict(planned["skipped"])
         full_suite = risky and pending and bool(commands.get("test"))
         if full_suite:
@@ -1034,6 +1039,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         verdict_code = 0
     entry = dict(_gate_log.summarize(report), kind="quick", repo=repo, tier="task+full-suite" if full_suite else "task",
                  env=sorted(gate_vars), affected=planned.get("affected"), base=record["base_sha"], exit=verdict_code)
+    if "declared" in planned:
+        entry["declared"] = planned["declared"]
     if problems or pending or broken or unchecked:
         entry["guard"] = "; ".join(problems + pending + [u["text"] for u in unchecked]
                                    + ([broken] if broken else []))[:600]

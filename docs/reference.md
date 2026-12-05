@@ -161,7 +161,9 @@ rein verify      # actually RUN each resolved command and report the truth — a
                  # exit 0 when every command could be INVOKED, even if a suite ran and failed
                  # rein verify [root] [--plan] [--change <name>] [--repo <name>] [--only slot,slot]
                  #             [--timeout <seconds>] [--json]
-                 # --plan: run each TASK's own Verification before implementers are paid.
+                 # --plan: run each TASK's own Verification before implementers are paid. A task with
+                 # several lines, a test target or a `[full]` line runs every task-tier line (`parts`);
+                 # `[full]` lines are listed (`full`), not run
                  # Failing is fine (the work does not exist yet); proving NOTHING is not —
                  # a missing test module or a selector matching zero tests exits non-zero.
                  # --change <name> picks the change exactly as `rein tasks --change` does; an unknown
@@ -188,6 +190,9 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  #           [--repo <name>] [--env-root <plan repo>] [--change <name>]
                  #           [--render <evidence.json>] [--browser-tools <t1,t2>] [--url <dev-server url>]
                  # (--only, --timeout, --json, --change, --render, --browser-tools, --url are not in --help)
+                 # --task-verification (ship passes it): the caller runs the task's own Verification, which
+                 # gate.taskTest: affected lets stand in for the whole-suite test step (see "Declared verification")
+                 # A malformed gate.alwaysRun / gate.areas / gate.taskTest is exit 126 naming the key; nothing runs
                  # --run-evidence <dir> (ship passes it): a repo whose global cache is off reuses a pass
                  # kept in <dir> for at most 6 h; --no-cache disables it too (see "Run evidence")
 rein gate-log <change> [--root <plan repo>] | --path <checkout>  [--json]
@@ -218,7 +223,8 @@ rein review      # record / check a verdict bound to a code state (record|check)
 rein status [root] [--change <name>] [--base <ref>] [--json]
                  # what evidence stands for the tree as it is now, and its provenance. Read-only: it
                  # runs nothing and writes nothing (see "Evidence status"). Exit 0 it stands, 1 something
-                 # is missing or stale, 126 it cannot be determined
+                 # is missing or stale (a plan's `Verification [full]:` command no gate attested on this
+                 # tree is named and exits 1), 126 it cannot be determined
 rein token-report # what a run really cost, per agent and per model
 rein token-report --sessions [--days N | --since ISO] [--json] [--findings-only] [--save F] [--compare F] [--case ID]
                  # how REIN and native sessions were used, with findings (see "Usage measurement")
@@ -287,6 +293,9 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.execution.cache` · `gate.cacheInputs` | `false` · unset | Opt in to the gate cache in a repo with an admission runner, and declare the ignored inputs and version commands its key hashes (see `gate.execution`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.heavy` | unset | List of exact commands (whitespace-normalized) the project declares heavy. Like `gate.fullVerify`, a task-tier Verification equal to one is candidate-level; `rein plan-check` suggests `Verification [full]:` for it. No heuristic decides what is heavy |
+| `gate.alwaysRun` | unset | Command or list of commands (invariant tests) that run in every gate, after the project's own slots and before `testIntegration`, as `alwaysRun#1`, `alwaysRun#2`... A red one is a red gate, named by that slot. A command the gate already runs is not run twice. `--only alwaysRun` selects them (see "Declared verification") |
+| `gate.areas` | unset | Object `{path glob: command or list of commands}`. At the task tier (`--tier task`), the commands of every area a changed file (`--base`..HEAD, as the affected tests) matches run as `areas:<glob>#<n>`; no match, nothing extra. With the changed files unknown (no `--base`), every area runs and the report says so. The glob is a plan's `Paths:` glob |
+| `gate.taskTest` | unset | `affected`, `full` or `deferred`; acts only at the task tier, on the step that would run the whole project suite. Absent or `full`: as before. See "Declared verification" |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.angularIterationMax` | `40` with `commands.testAffected` | Largest Angular selection routed to `commands.testOne` when the repo opts in |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate that is not answered from the cache (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
@@ -841,6 +850,22 @@ Beyond `Type`, `Repo`, `Depends on`, `Paths`, `Gate`, `Human review` and `Accept
 
 A `Risk:`, `Unit:` or `Verification [full]:` line nested under `Acceptance:` stays a criterion.
 
+**How the drivers run the lines.** A task with a single backticked command (or prose) is run as it always
+was. A task with more than one `Verification:` line, a bare-path target or a `[full]` line is run as a list
+(`verify.uses_verification_list`; Ship keeps the lines on the task as `verifications`):
+
+- every task-tier line runs in order and all must pass; the first red ends the run and is the reason. The log
+  entry has `verifications` (`exit N $ command`) next to `verification` (the last one);
+- a bare-path target is composed through `commands.testOne` (`pytest -q {target}` ...). A project with no
+  `testOne` that has a `{target}` cannot run it: the gate is exit 126 ("no commands.testOne"), never a pass;
+- the refusal rules (`git push`, `deploy`, `prod`, writes outside the worktree...) apply to each line; a
+  refused line is not run and the rest are. Prose is not run. A line that cannot be invoked is 126;
+- each line is split like a single one (see "Deferred verification"): its candidate-level part is deferred;
+- `Verification [full]:` commands do not run at the task tier: they join the task's `deferred` commands, so the
+  repo gate runs each once (after its full gate) or, with `gate.integrationReady`, the certification owns them;
+- `rein verify --plan` runs every task-tier line and lists the `[full]` ones; `rein status` reports each
+  `[full]` command (see "Evidence status").
+
 `rein plan-check` adds, BLOCKING: a `Risk` token outside that vocabulary; a unit whose tasks name different
 `Repo`s; a cycle in the unit graph (U to V when a task of V depends on a task of U); two units with no
 dependency path between them whose tasks of one repo declare overlapping `Paths` (same comparison as lanes;
@@ -880,6 +905,28 @@ integration's certification. So Ship splits each backticked Verification (`verif
   gate (the log says so), or listed as "deferred to <repo>'s certification (not yet passed)". A recheck of
   failing tests never touches deferred commands. `rein plan-check` reports a candidate-level Verification as
   IMPORTANT (never blocking): give each task a targeted check (`testOne` or the affected tests) as its own evidence.
+
+### Declared verification
+
+Three optional `gate` keys let a project say what its gates must run. Each is inert when absent (a project
+without them gets the same gate, report and log as before). A value of the wrong type or a `taskTest` outside
+the three words is a configuration error, not an ignored key: `rein gate` prints `gate: SETUP -- invalid gate
+configuration: ...` (JSON: `report.configErrors`) and exits 126 before running anything, `rein doctor` shows
+`CONFIG ERROR`, and `rein quick done` stops with 126.
+
+- **`gate.alwaysRun`**: runs in every tier. **`gate.areas`**: runs at `--tier task` for the areas a changed
+  file matches (`report.declared.areas.matched`). Both add steps named `alwaysRun#<n>` / `areas:<glob>#<n>` to
+  the report and the gate log; they count as gate slots, so a red one is a red gate and its name is in the
+  reason. They run under the `gate.execution` slot of the project command they equal, else as a plain command.
+- **`gate.taskTest`** acts at the task tier on the step that would run the whole `commands.test` (the affected
+  selection says "full"); a selection of specific tests keeps running. `full` (or absent) changes nothing.
+  `deferred`: that step is not run locally. The `test` slot is `skipped` with `deferred: {command, to, key}`:
+  to `gate.integrationReady` (logged as `certificationOwns`) when the project declares it, else to the full
+  gate (`verificationDeferred`), which runs the suite once before the audit. `rein gate` prints `DEFERRED to
+  ...`, and `rein status` reports the verification as `deferred`, never `passed`. `affected`: when the task's
+  own Verification will run (Ship passes `--task-verification`), it stands in for the whole-suite step
+  (`report.declared.taskTest.replacedBy`); with none to run, the whole suite runs and
+  `report.declared.taskTest` says why (`applied: false`). The kit does not apply either unless declared.
 
 ### The quick lane, end to end
 
@@ -968,6 +1015,12 @@ would run the project's command), so the guarantee is stated as "attested locall
 `approved`, `unverified`, `no_base`, `stale`, `not_approved`, `missing`, `undeterminable`. Exit 1 also covers
 an `unverified` review and a `deferred` verification: neither is called standing. `--change` also reads the
 change's ship log under `<root>/.rein/ship/`.
+
+When the plan has `Verification [full]:` commands (for this repo), status adds `fullVerification`: each
+command is `covered` (a gate slot, or a deferred command the repo gate ran, passed on exactly this tree:
+the command is compared whitespace-normalized), `deferred` (not covered, and `gate.integrationReady` is
+declared: left to it, not observed) or `owed`. Anything but all `covered` is exit 1 and names the command.
+Plans with no `[full]` line get the output they always got.
 
 ## Supported stacks
 

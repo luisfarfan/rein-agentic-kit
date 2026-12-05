@@ -30,6 +30,7 @@ import detect as _detect
 import failure_triage as _triage
 import gate as _gate
 import gate_cache as _gate_cache
+import gate_declared as _gate_declared
 import gate_env as _gate_env
 import gate_execution as _execution
 import gate_log as _gate_log
@@ -162,6 +163,15 @@ def env_instruction(env_lines: list) -> str:
             "when your shell does not keep variables); every test you run must use it." % " && ".join(env_lines))
 
 
+def _verification_line_text(entry: dict) -> str:
+    raw = str(entry.get("raw") or "")
+    if entry.get("tier") == "full":
+        return "[full] %s (owed at the full gate: Rein runs it there, not for this task)" % raw
+    if entry.get("kind") == "target":
+        return "test target(s) %s (run through the project's testOne)" % ", ".join(entry.get("targets") or [raw])
+    return raw
+
+
 def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowed_config: list = ()) -> str:
     entry = next((t for t in plan.get("tasks") or [] if t.get("id") == task.id), {})
     lines = [WORKER_PREAMBLE, "", "Task %s: %s" % (task.id, entry.get("title") or task.id)]
@@ -169,7 +179,10 @@ def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowe
         lines = [env_instruction(list(env_lines)), ""] + lines
     if entry.get("acceptance"):
         lines += ["Acceptance criteria:"] + ["- %s" % c for c in entry["acceptance"]]
-    if task.verification:
+    if getattr(task, "verifications", None):
+        lines += ["Verification (every task-tier line runs, in order, and all must pass):"] + [
+            "- " + _verification_line_text(v) for v in task.verifications]
+    elif task.verification:
         lines.append("Verification command: %s" % task.verification)
     if allowed_config:
         lines.append("Gate config you may change (this task's `Gate config:`): %s. Any other config "
@@ -558,6 +571,13 @@ def gate_outer_bound(path: str, unit_only: bool, timeout: float, repo: str = "",
             choices.extend((("testOne", one), ("affected", commands.get("testAffected") or one)))
         total += max(_gate_run.step_budget(repo, slot, configured, commands, timeout)
                      + _execution.overhead(execution, (name,)) for name, configured in choices)
+    declared = _gate_declared.read(resolved)
+    if declared["declared"] and not declared["errors"]:
+        # What gate.alwaysRun and gate.areas add; every area, since the matched ones are the gate's to find.
+        extra = declared["alwaysRun"] + ([c for found in declared["areas"].values() for c in found]
+                                         if tier == "task" else [])
+        for command in extra:
+            total += _gate_run.step_budget(repo, "alwaysRun", command, commands, timeout)
     prepare = _gate_env.prepare_command(resolved, path, repo)
     if prepare:
         total += _gate_run.step_budget(repo, "prepare", prepare, commands, timeout)
@@ -602,7 +622,7 @@ def _fit_blocks(blocks: list, cap: int) -> str:
 
 def _red_results(results: dict) -> list:
     """`(slot, result)` of every gate slot that explains a verdict that is not green."""
-    return [(slot, res) for slot, res in sorted(results.items()) if slot in _gate.GATE_SLOTS
+    return [(slot, res) for slot, res in sorted(results.items()) if _gate.is_gate_slot(slot)
             and res.get("outcome") not in ("ok", "skipped")
             and not (res.get("outcome") == "proves_nothing"
                      and not (res.get("errorLines") or res.get("outputHead")))]
@@ -618,7 +638,7 @@ def _judged_slots(out: str) -> tuple:
         data = json.loads(out or "")
         results, decision = data["report"]["results"], data.get("decision") or {}
         named = {str(f).split(" ", 1)[0] for f in decision.get("failed") or ()}
-        slots = {s: r for s, r in results.items() if s in _gate.GATE_SLOTS}
+        slots = {s: r for s, r in results.items() if _gate.is_gate_slot(s)}
         good = {s: r for s, r in slots.items() if isinstance(r, dict) and isinstance(r.get("outcome"), str)}
         not_ok = {s for s, r in good.items() if r["outcome"] not in (_verify.OUTCOME_OK, _verify.OUTCOME_SKIPPED)}
         whole = len(good) == len(slots) and named <= not_ok and bool(
@@ -722,6 +742,43 @@ def gate_scope(task, path: str, base: str) -> tuple:
     return {"tier": "task", "base": base}, ""
 
 
+def verification_runs(lines: list, resolved: dict) -> dict:
+    """What a task with several Verification lines runs at its task gate: `commands` (the targeted part of
+    each task-tier line, in order), `deferred` (their candidate-level parts, and every `[full]` command:
+    owed at the repo's full gate), `why` (why nothing runs) and `error` (a test target the project cannot
+    compose through `commands.testOne`: the task cannot be verified, which is never a pass)."""
+    plan_ = _verify.expand_verifications(lines, (resolved or {}).get("commands") or {})
+    out = {"commands": [], "deferred": [], "why": plan_["error"], "error": plan_["error"]}
+    if plan_["error"]:
+        return out
+    for item in plan_["run"]:
+        targeted, deferred = _vscope.split(item["command"], resolved)
+        if targeted and targeted not in out["commands"]:
+            out["commands"].append(targeted)
+        out["deferred"] += [d for d in deferred if d not in out["deferred"]]
+    out["deferred"] += [f["command"] for f in plan_["full"] if f["command"] not in out["deferred"]]
+    out["why"] = "; ".join("%s (%s)" % (n["raw"], n["why"]) for n in plan_["notRun"]) or (
+        "" if out["commands"] else "it has no task-tier line to run")
+    return out
+
+
+def task_verification_selects(task, path: str) -> bool:
+    """Whether the project declares `gate.taskTest: affected` and this task's own Verification will run
+    here, so that it can stand in for the project-wide test command at the task tier."""
+    if not path or not os.path.isdir(path) or task.type in UNRUN_VERIFICATION_TYPES:
+        return False
+    resolved = _detect.resolve(path)
+    gate_cfg = resolved.get("gate")
+    if not isinstance(gate_cfg, dict) or gate_cfg.get("taskTest") != "affected":
+        return False
+    lines = list(getattr(task, "verifications", None) or [])
+    if lines:
+        runs = verification_runs(lines, resolved)
+        return bool(runs["commands"]) and not runs["error"]
+    command, _why = task_verification_command(task.verification or "")
+    return bool(command) and bool(_vscope.split(command, resolved)[0])
+
+
 def wait_snapshot(path: str) -> dict:
     """What a capacity wait starts on: the worktree's HEAD and tree state (gate_cache.tree_state)."""
     return {"head": head_sha(path), "tree": _gate_cache.tree_state(path)}
@@ -779,7 +836,7 @@ def _gate_process(argv: list, timeout: float, cancel=None):
 def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
                         repo: str = "", env_root: str = "", tier: str = "", base: str = "",
                         cancel=None, keep_policy: bool = False, defer_full_test: bool = False,
-                        run_evidence: str = "") -> tuple:
+                        run_evidence: str = "", task_verification: bool = False) -> tuple:
     """`rein gate <path> --json [--unit-only] --timeout <s>`, with this process's Python and this checkout's bin.
 
     `timeout` is the per-command budget `rein gate` gives each configured command;
@@ -802,6 +859,8 @@ def default_gate_runner(path: str, unit_only: bool, timeout: float = 900.0, *,
         argv.append("--keep-policy")
     if defer_full_test:
         argv.append("--defer-full-test")
+    if task_verification:
+        argv.append("--task-verification")
     if run_evidence:
         argv += ["--run-evidence", run_evidence]
     outer = gate_outer_bound(path, unit_only, timeout, repo, tier) + 60
@@ -2555,12 +2614,15 @@ class _Driver:
         task_id, repo, dispatch_id = task.id, task.repo, getattr(task, "dispatch_id", "")
         lane = getattr(task, "lane", "")
         verification, task_type = task.verification, task.type
+        task_lines = list(getattr(task, "verifications", None) or [])
         path = self.task_path(task)
         env = self.worktree_env(repo, path)
         # A task's gate: lint, typecheck and the tests its change reaches (the full suite runs once
         # per repo before the audit). A verification-type task keeps the default, render-aware gate.
         affected_base, base_why = self.affected_base(task)
         tier, scope_why = gate_scope(task, path, affected_base)
+        if tier.get("tier") == "task" and task_verification_selects(task, path):
+            tier = dict(tier, task_verification=True)  # gate.taskTest: affected, and a Verification will run
         runner, timeout, unit_only = self.gate_runner, self.cfg.gate_timeout_seconds, a.unit_only
         root, say, warn = getattr(self, "root", ""), self.say, self.ring
         # The guard: what the change since the task's base must not do. Gate config only where this
@@ -2623,92 +2685,123 @@ class _Driver:
                     _gate_log.append(log, dict(entry, exit=126, error="cancelled: the driver no longer needed it"))
                 return sd.GateVerdict(task_id, 126, "the gate was cancelled", dispatch_id)
             command, why_not = task_verification_command(verification)
-            runnable = code != 126 and verification.strip() and task_type not in UNRUN_VERIFICATION_TYPES
-            deferred = []
-            if runnable and command:
+            multi = bool(task_lines)  # more than one line, a bare-path target or a `[full]` line
+            runnable = (code != 126 and (verification.strip() or multi)
+                        and task_type not in UNRUN_VERIFICATION_TYPES)
+            deferred, sequence = [], []
+            if runnable and multi:
+                resolved = _detect.resolve(path)
+                runs = verification_runs(task_lines, resolved)
+                sequence, deferred, why_not = runs["commands"], runs["deferred"], runs["why"]
+                command = sequence[0] if sequence else ""
+                if runs["error"]:  # a target that cannot be composed: never a pass
+                    why_not = ""
+                    vchecks = ["blocked"]
+                    entry["verification"] = "not run: %s" % runs["error"]
+                    say("%s verification not run: %s" % (task_id, runs["error"]))
+                    if code == 0:
+                        code, detail = 126, runs["error"][:_FAILURE_CAP]
+                    else:
+                        detail = _fit_blocks([("gate", detail.split("\n")),
+                                              ("task verification could not run", [runs["error"]])], _FAILURE_CAP)
+                if deferred:
+                    entry["verificationDeferred"] = list(entry.get("verificationDeferred") or []) + [
+                        d for d in deferred if d not in (entry.get("verificationDeferred") or [])]
+                    say("%s verification deferred to the candidate: %s (not run here, not passed)"
+                        % (task_id, "; ".join(deferred)))
+            elif runnable and command:
                 # The candidate's own commands (the full suite, the build) run once per repo, not per task.
                 resolved = _detect.resolve(path)
                 command, deferred = _vscope.split(command, resolved)
                 if deferred:
-                    entry["verificationDeferred"] = deferred
+                    # beside what the gate itself left to a certifier (gate.taskTest: deferred), if it did
+                    entry["verificationDeferred"] = list(entry.get("verificationDeferred") or []) + [
+                        d for d in deferred if d not in (entry.get("verificationDeferred") or [])]
                     say("%s verification deferred to the candidate: %s (not run here, not passed)"
                         % (task_id, "; ".join(deferred)))
-            if runnable and not command and not deferred:
-                say("%s verification not run (%s): the gate alone decides" % (task_id, why_not))
-            elif runnable and command:
-                # The task's own check, not only the project's: done needs both.
-                execution = _execution.settings(resolved)
-                governed = execution is not None
-                verification_execution, vresult = {}, {}
-                reused, why_reuse = gate_step_reuse(out, command, _gate_cache.env_digest(env), tree_before,
-                                                    _gate_cache.tree_state(path) if tree_before else "")
-                if why_reuse:
-                    entry["verificationReuse"] = why_reuse if reused is not None else "not reused: %s" % why_reuse
-                    say("%s %s" % (task_id, why_reuse if reused is not None else "verification not reused: %s"
-                                   % why_reuse))
-                try:
-                    slot = _execution.verification_slot(execution, resolved.get("commands") or {}, command)
-                    governed = bool(_execution.mode_for(execution, slot))
-                    if reused is not None:
-                        vcode, vtext = reused
-                    else:
-                        vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
-                                                 execution=execution, execution_slot=slot, cancel=cancel,
-                                                 execution_report=verification_execution, result=vresult)
-                except ValueError as exc:
-                    governed = True
-                    vcode, vtext = 126, "could not run: %s" % exc
-                except OSError as exc:
-                    vcode, vtext = 126, "could not run: %s" % exc
-                say("%s verification exit %s" % (task_id, vcode))
-                entry["verification"] = "exit %s $ %s" % (vcode, command)
-                if verification_execution:
-                    entry["verificationExecution"] = verification_execution
-                if vcode == _execution.QUEUE_EXIT or (
-                        vcode == 126 and (governed or (cancel is not None and cancel.is_set()))):
-                    vchecks = ["blocked"]
-                    block = _verification_block(command, vcode, vtext)
-                    if code == 0:
-                        waiting = vcode == _execution.QUEUE_EXIT
-                        code, detail = 126, block[:_FAILURE_CAP]
-                        if waiting:
-                            detail = _execution.queue_detail([dict(verification_execution, slot="verification")])
-                    else:
-                        detail = _fit_blocks([("gate", detail.split("\n")),
-                                              (block.split("\n", 1)[0], block.split("\n")[1:])], _FAILURE_CAP)
-                elif vcode == 126 and tier.get("keep_policy"):
-                    # A verification task whose own check could not run: its task tier proves too little,
-                    # so the full gate (the previous behavior) decides instead.
-                    say("%s verification could not run ($ %s): %s; the full gate runs instead"
-                        % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
+                sequence = [command] if command else []
+            if runnable and not sequence and not deferred:
+                if why_not:
+                    say("%s verification not run (%s): the gate alone decides" % (task_id, why_not))
+            elif runnable and sequence:
+                for command in sequence:
+                    # The task's own check, not only the project's: done needs both.
+                    execution = _execution.settings(resolved)
+                    governed = execution is not None
+                    verification_execution, vresult = {}, {}
+                    reused, why_reuse = gate_step_reuse(out, command, _gate_cache.env_digest(env), tree_before,
+                                                        _gate_cache.tree_state(path) if tree_before else "")
+                    if why_reuse:
+                        entry["verificationReuse"] = why_reuse if reused is not None else "not reused: %s" % why_reuse
+                        say("%s %s" % (task_id, why_reuse if reused is not None else "verification not reused: %s"
+                                       % why_reuse))
                     try:
-                        code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
-                                              cancel=cancel, run_evidence=evidence)
+                        slot = _execution.verification_slot(execution, resolved.get("commands") or {}, command)
+                        governed = bool(_execution.mode_for(execution, slot))
+                        if reused is not None:
+                            vcode, vtext = reused
+                        else:
+                            vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
+                                                     execution=execution, execution_slot=slot, cancel=cancel,
+                                                     execution_report=verification_execution, result=vresult)
+                    except ValueError as exc:
+                        governed = True
+                        vcode, vtext = 126, "could not run: %s" % exc
                     except OSError as exc:
-                        code, out = 126, "gate could not run: %s" % exc
-                    gate_code = code
-                    say("%s full gate exit %s" % (task_id, code))
-                    detail = failure_detail(out)
-                    entry.update(_gate_log.summarize(out), tier="default", gateExit=code,
-                                 scope="its Verification could not run: the full gate decided")
-                    # That full gate may itself meet no capacity: a mechanical wait, not a setup question.
-                    waiting = code == 126 and _execution.admission_waiting(entry["slots"])
-                elif vcode == 126:
-                    # Keep the legacy behavior for verification outside admission policy.
-                    say("%s verification could not run ($ %s): %s; the gate alone decides"
-                        % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
-                elif vcode != 0:
-                    if reused is None:  # a reused step is already among the gate's own checks
-                        vchecks = [verification_kind(vresult, vtext)]
-                        if vchecks == ["code"]:
-                            vdefects = _triage.defect_ids("verification", vresult.get("errorLines", [vtext]),
-                                                          vresult.get("outputHead"))
-                    block = _verification_block(command, vcode, vtext)
-                    if code == 0:
-                        code, detail = vcode, block[:_FAILURE_CAP]
-                    else:
-                        detail = _fit_blocks([(block.split("\n", 1)[0], block.split("\n")[1:]),
-                                              ("gate", detail.split("\n"))], _FAILURE_CAP)
+                        vcode, vtext = 126, "could not run: %s" % exc
+                    say("%s verification exit %s" % (task_id, vcode))
+                    entry["verification"] = "exit %s $ %s" % (vcode, command)
+                    if multi:
+                        entry.setdefault("verifications", []).append(entry["verification"])
+                    if verification_execution:
+                        entry["verificationExecution"] = verification_execution
+                    if vcode == _execution.QUEUE_EXIT or (
+                            vcode == 126 and (governed or multi or (cancel is not None and cancel.is_set()))):
+                        vchecks = ["blocked"]
+                        block = _verification_block(command, vcode, vtext)
+                        if code == 0:
+                            waiting = vcode == _execution.QUEUE_EXIT
+                            code, detail = 126, block[:_FAILURE_CAP]
+                            if waiting:
+                                detail = _execution.queue_detail([dict(verification_execution, slot="verification")])
+                        else:
+                            detail = _fit_blocks([("gate", detail.split("\n")),
+                                                  (block.split("\n", 1)[0], block.split("\n")[1:])], _FAILURE_CAP)
+                    elif vcode == 126 and tier.get("keep_policy"):
+                        # A verification task whose own check could not run: its task tier proves too little,
+                        # so the full gate (the previous behavior) decides instead.
+                        say("%s verification could not run ($ %s): %s; the full gate runs instead"
+                            % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
+                        try:
+                            code, out = call_with(runner, path, unit_only, timeout, repo=repo, env_root=root,
+                                                  cancel=cancel, run_evidence=evidence)
+                        except OSError as exc:
+                            code, out = 126, "gate could not run: %s" % exc
+                        gate_code = code
+                        say("%s full gate exit %s" % (task_id, code))
+                        detail = failure_detail(out)
+                        entry.update(_gate_log.summarize(out), tier="default", gateExit=code,
+                                     scope="its Verification could not run: the full gate decided")
+                        # That full gate may itself meet no capacity: a mechanical wait, not a setup question.
+                        waiting = code == 126 and _execution.admission_waiting(entry["slots"])
+                    elif vcode == 126:
+                        # Keep the legacy behavior for verification outside admission policy.
+                        say("%s verification could not run ($ %s): %s; the gate alone decides"
+                            % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
+                    elif vcode != 0:
+                        if reused is None:  # a reused step is already among the gate's own checks
+                            vchecks = [verification_kind(vresult, vtext)]
+                            if vchecks == ["code"]:
+                                vdefects = _triage.defect_ids("verification", vresult.get("errorLines", [vtext]),
+                                                              vresult.get("outputHead"))
+                        block = _verification_block(command, vcode, vtext)
+                        if code == 0:
+                            code, detail = vcode, block[:_FAILURE_CAP]
+                        else:
+                            detail = _fit_blocks([(block.split("\n", 1)[0], block.split("\n")[1:]),
+                                                  ("gate", detail.split("\n"))], _FAILURE_CAP)
+                    if vcode:  # the first line that does not pass ends the run: all of them must
+                        break
             if code != 126:
                 agreed = _guard.load_accepts(getattr(self, "root", "")) if getattr(self, "root", "") else {}
                 unchecked, hook_ok = [], []

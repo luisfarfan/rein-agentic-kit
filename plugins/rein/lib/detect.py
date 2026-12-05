@@ -24,6 +24,8 @@ import re
 import shlex
 import threading
 
+import gate_declared as _gate_declared
+
 CONFIG_NAME = "flow.config.json"
 
 # Frontend frameworks are a SUBTYPE of node, not a stack of their own -- they
@@ -1080,6 +1082,11 @@ def resolve(root: str = ".") -> dict:
         result["serve"] = serve
     if verify_warnings:
         result["verifyWarnings"] = verify_warnings
+    # A malformed gate.alwaysRun / gate.areas / gate.taskTest: reported here and refused by the gate
+    # (gate_declared). Present only when there is one, so a valid config resolves exactly as before.
+    gate_errors = _gate_declared.errors(result)
+    if gate_errors:
+        result["gateErrors"] = gate_errors
     return result
 
 
