@@ -305,21 +305,20 @@ class StartTests(DriverCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.base_branch_of(orca), "origin/main")
         self.assertEqual(self.record(self.worktree)["base"], "main")
-        self.assertIn("este repo no tiene develop; parto de main", self.out)
+        self.assertNotIn("este repo no tiene develop", self.text())  # develop is not special any more
         self.assertIn((self.repo_path, "fetch", "origin", "--", "main"), git.calls)
 
-    def test_without_develop_or_origin_head_it_uses_origin_main(self):
-        git = _Git()
+    def test_without_origin_head_the_checked_out_branch_is_the_base(self):
+        git = _Git(branch="main")  # was: the fixture's checkout said develop while no develop existed
         git.local_refs = set()
         git.remote_refs = {"main"}
         code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
         self.assertEqual(self.base_branch_of(orca), "origin/main")
         self.assertEqual(self.record(self.worktree)["base"], "main")
-        self.assertIn("este repo no tiene develop; parto de main", self.out)
 
-    def test_without_develop_or_origin_head_it_uses_a_local_main(self):
-        git = _Git()
+    def test_without_origin_head_it_uses_the_local_checked_out_branch(self):
+        git = _Git(branch="main")  # was: the fixture's checkout said develop while only main existed
         git.local_refs = {"main"}
         code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
@@ -335,7 +334,7 @@ class StartTests(DriverCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.base_branch_of(orca), "origin/trunk")
         self.assertEqual(self.record(self.worktree)["base"], "trunk")
-        self.assertIn("este repo no tiene develop; parto de trunk", self.out)
+        self.assertNotIn("este repo no tiene develop", self.text())
 
     def test_a_missing_develop_fetch_failure_is_not_reported_when_falling_back(self):
         git = _Git()
@@ -349,26 +348,48 @@ class StartTests(DriverCase):
         self.assertEqual(code, 0)
         self.assertNotIn("no pude actualizar", self.text())
 
-    def test_only_a_local_develop_is_still_develop(self):
+    def test_a_local_develop_does_not_outrank_the_remote_default(self):
+        # was test_only_a_local_develop_is_still_develop: develop is no longer special
         git = _Git()
         git.local_refs = {"develop"}
         git.origin_head = "origin/main"
         git.remote_refs = {"main"}
         code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
-        self.assertEqual(self.base_branch_of(orca), "develop")
-        self.assertEqual(self.record(self.worktree)["base"], "develop")
-        self.assertNotIn("este repo no tiene develop", self.text())
+        self.assertEqual(self.base_branch_of(orca), "origin/main")
+        self.assertEqual(self.record(self.worktree)["base"], "main")
 
-    def test_develop_on_origin_wins_over_the_remote_default(self):
+    def test_origin_develop_beside_another_remote_default_is_ambiguous_and_refused(self):
+        # was test_develop_on_origin_wins_over_the_remote_default: Rein never guesses between the two
         git = _Git()
         git.local_refs = set()
         git.remote_refs = {"develop", "main"}
         git.origin_head = "origin/main"
         code, orca, _ = self.run_quick(git=git)
+        self.assertEqual(code, 2)
+        self.assertEqual(orca.launches(), [])
+        self.assertIn("both main and develop exist on the remote; declare gate.integrationBranch", self.text())
+        self.assertIn("--base", self.text())
+
+    def test_a_declared_integration_branch_settles_the_ambiguity(self):
+        git = _Git()
+        git.local_refs = set()
+        git.remote_refs = {"develop", "main"}
+        git.origin_head = "origin/main"
+        with open(os.path.join(self.repo_path, "flow.config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"gate": {"integrationBranch": "develop"}}, fh)
+        code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
         self.assertEqual(self.base_branch_of(orca), "origin/develop")
-        self.assertNotIn("este repo no tiene develop", self.text())
+
+    def test_an_explicit_base_needs_no_integration_branch(self):
+        git = _Git()
+        git.local_refs = set()
+        git.remote_refs = {"develop", "main"}
+        git.origin_head = "origin/main"  # ambiguous, but the owner named the base
+        code, orca, _ = self.run_quick(git=git, base="main")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.base_branch_of(orca), "origin/main")
 
     def test_no_develop_and_no_default_asks_for_base_and_calls_orca_not_at_all(self):
         git = _Git()

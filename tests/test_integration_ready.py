@@ -20,7 +20,9 @@ class IntegrationReadyTest(unittest.TestCase):
         self.hook.write_text('case "$1" in eligible) exit 0 ;; *) exit 75 ;; esac\n')
         self.config = self.root / "flow.config.json"
         self.command = ("sh", "scripts/queue.sh")
-        self.config.write_text(json.dumps({"gate": {"integrationReady": self.command}}))
+        # The fixture's host default is not develop while origin/develop exists: declared, never guessed.
+        self.config.write_text(json.dumps({"gate": {"integrationReady": self.command,
+                                                    "integrationBranch": "develop"}}))
         self.git("init", "-q")
         self.git("add", ".")
         self.git("-c", "user.name=Tester", "-c", "user.email=tester@example.com",

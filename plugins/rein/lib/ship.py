@@ -57,7 +57,6 @@ from orca_client import OrcaClient, OrcaError
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(PLUGIN, "bin", "rein")
 CONTRACT = "orchestration.contract.v1"
-DEFAULT_BASE_REF = "origin/develop"
 WAIT_MS = 15000      # bounded: gate-resolve sends no inbox message, so a wait must wake to poll (and to apply queued answers)
 GATE_WAIT_MS = 5000  # the Orca wait while a gate runs in the background, so its verdict is fed soon after it lands
 GATE_POLL_SECONDS = 1.0
@@ -1637,7 +1636,9 @@ class _Driver:
         for r, path in self.state.worktree_paths.items():
             if not path or not os.path.isdir(path):
                 continue
-            base = self.base_ref(r)
+            base, why = self.base_resolution(r)
+            if not base:
+                return {"error": "guard could not run: no integration base for %s: %s" % (r, why)}
             try:
                 config[path] = _guard.config_snapshot(path, base, _detect.resolve(path), inherited)
             except Exception as exc:  # noqa: BLE001 -- a look it cannot take is a guard that could not run, never "clean"
@@ -2426,10 +2427,17 @@ class _Driver:
             return ""
         return path
 
-    def base_ref(self, repo: str) -> str:
-        """What the repo's worktree branched from: Orca's worktreeBaseRef, else origin/develop."""
+    def base_resolution(self, repo: str) -> tuple:
+        """`(ref, why)`: what the repo's worktree branched from -- Orca's worktreeBaseRef, else the
+        project's integration branch (`integration_ready.resolve_branch`); `("", why)` when neither is known."""
         ctx = getattr(self, "ctx", None) or {}
-        return (ctx.get("repos", {}).get(repo) or {}).get("worktreeBaseRef") or DEFAULT_BASE_REF
+        entry = ctx.get("repos", {}).get(repo) or {}
+        if entry.get("worktreeBaseRef"):
+            return entry["worktreeBaseRef"], ""
+        return default_base_ref(str(entry.get("path") or ""))
+
+    def base_ref(self, repo: str) -> str:
+        return self.base_resolution(repo)[0]
 
     def change_base(self, task) -> str:
         """What the guard judges a task's change against: an audit-fix task's own round start, else
@@ -2496,9 +2504,12 @@ class _Driver:
         # an older Rein's action must still run, or hand on, what the repo's tasks deferred.
         deferred = [] if recheck else list(getattr(a, "deferred", ()) or sd.repo_deferred(self.state, a.repo))
         if not recheck:
-            base = _ready.base_commit(path, self.base_ref(repo))
+            ref, ref_why = self.base_resolution(repo)
+            base = _ready.base_commit(path, ref)
             bindings = getattr(self.state, "integration_bases", {})
             command, why = _ready.resolve(path, base)
+            if not ref:
+                why = "no integration base: %s" % ref_why
             if command:
                 # The certification runs the whole suite: this scoped run must not, even when the
                 # affected selection says "full" (rein gate --defer-full-test).
@@ -2604,6 +2615,9 @@ class _Driver:
         # The guard: what the change since the task's base must not do. Gate config only where this
         # task, or one already done in this repo, declares it (`Gate config:`).
         guard_base = self.change_base(task)
+        # A task is never judged against a branch nobody decided on: setup problem (126), with the reason.
+        no_base = "" if (guard_base and affected_base) else "no integration base for %s: %s" % (
+            repo, self.base_resolution(repo)[1])
         allowed = gate_config_allowed(getattr(self, "plan", None) or {}, self.state, task,
                                       (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         log, change = self.gate_log_path(), getattr(self, "change", "")
@@ -2624,6 +2638,8 @@ class _Driver:
             held, flagged, vchecks, vdefects, policy = [], False, [], [], []
             if not path:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
+            if no_base:
+                return sd.GateVerdict(task_id, 126, no_base, dispatch_id)
             if commits_only and not getattr(self, "dry_run", False):
                 code, reason = uncommitted_work(path, untracked_before)
                 if code:
@@ -2855,7 +2871,10 @@ class _Driver:
             bindings = getattr(self.state, "integration_bases", {})
             base = bindings.get(repo) or (self.ctx["repos"].get(repo) or {}).get("worktreeBaseRef")
             if not base:
-                base = DEFAULT_BASE_REF
+                base, why = default_base_ref(str((self.ctx["repos"].get(repo) or {}).get("path") or ""))
+                if not base:  # auditing nothing would pass an unreviewed change
+                    errors.append("%s (%s): no integration base to diff against: %s" % (repo, path, why))
+                    continue
                 self.say("warning: Orca has no worktreeBaseRef for %s; diffing %s against %s" % (repo, path, base))
             try:
                 files = changed_files(path, base)
@@ -3597,6 +3616,15 @@ def _ancestor_of(path: str, ancestor: str, descendant: str) -> bool:
     return proc.returncode == 0
 
 
+def default_base_ref(path: str) -> tuple:
+    """`(ref, why)`: the ref of the project's integration branch in the checkout `path`, for a repo Orca
+    reports no worktreeBaseRef for; `("", why)` when it cannot be decided. Never a guessed branch."""
+    if not path or not os.path.isdir(path):
+        return "", "no checkout of the repo is known"
+    decided = _ready.resolve_branch(path)
+    return decided["ref"], ("" if decided["ref"] else decided["reason"])
+
+
 def recorded_change_base(state, repo: str, path: str) -> str:
     """Where the change starts in `repo`, as the run recorded it: the oldest of `change_bases` and the
     gate bases of the repo's tasks -- the one every other is built on (a run upgraded mid-way recorded
@@ -3668,7 +3696,7 @@ def delivery_status(root: str, change: str, client=None, driver_alive=None) -> i
         # The base the run recorded, never the live base ref alone: once the change is integrated,
         # that ref contains the head and the check below could never pass.
         change_base = (recorded_change_base(state, repo, here) or state.integration_bases.get(repo, "")
-                       or _ready.base_commit(here, base_refs.get(repo) or DEFAULT_BASE_REF))
+                       or _ready.base_commit(here, base_refs.get(repo) or default_base_ref(here)[0]))
         if change_base and _ready.base_commit(here, head) == _ready.base_commit(here, change_base):
             lines.append((repo, repo_floor, "the recorded head %s is the change's base: no commit of the "
                                             "change to prove integrated" % head[:12]))
