@@ -9,7 +9,7 @@ overview. Historical evaluations are linked from the README.
 
 ## CLI
 
-`rein <command> --help` (or `-h`, anywhere among the arguments) prints that command's usage, exits 0 and does nothing else: it never runs a command or writes a gate-log entry. Every command below exists in `rein --help`. The help is the command list, **not** a complete flag reference: some flags are parsed but not shown there, and the syntax below is the one the code accepts.
+`rein <command> --help` (or `-h`, as the first argument after the command: later it is free text, as in `rein quick fix the -h flag`) prints that command's usage, exits 0 and does nothing else: it never runs a command or writes a gate-log entry. Every command below exists in `rein --help`. The help is the command list, **not** a complete flag reference: some flags are parsed but not shown there, and the syntax below is the one the code accepts.
 
 ```bash
 rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run | --detach] [--allow-temp-root]
@@ -300,7 +300,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
 | `gate.integrationReady` · `gate.integrationBranch` | unset · the remote's default branch; the current branch only when the repo has no remote and is not a linked worktree (a remote without a default, or a worktree, is `unresolved`: declare it) | Hand an independently approved change to the project's integration queue (see "Integration handoff"). Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
 | `gate.execution.cache` · `gate.cacheInputs` | `false` · unset | Opt in to the gate cache in a repo with an admission runner, and declare the ignored inputs and version commands its key hashes (see `gate.execution`) |
-| `review.required` | `risk` | `risk`, `always` or `never`: whether `rein status` demands a review. `risk`: only when the change's plan declares `Risk` on some task (no plan, or none declared: a missing review is shown as "not required (no declared risk)" and does not fail status). A review that exists must be current whatever the setting. Read by `rein status` only: `gate --require-review` and the drivers enforce what they always did. Any other value is a configuration error (`rein status` exits 126, `rein doctor` shows `CONFIG ERROR`) |
+| `review.required` | `risk` | `risk`, `always` or `never`: whether `rein status` demands a review. `risk`: only when the change's plan declares `Risk` on some task (a plan was read and declares none: a missing review is shown as "not required (no declared risk)" and does not fail status; with no plan read the risk is unknown, so the review is required). A review that exists must be current whatever the setting. Read by `rein status` only: `gate --require-review` and the drivers enforce what they always did. Any other value is a configuration error (`rein status` exits 126, `rein doctor` shows `CONFIG ERROR`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.heavy` | unset | List of exact commands (whitespace-normalized) the project declares heavy. Like `gate.fullVerify`, a task-tier Verification equal to one is candidate-level; `rein plan-check` suggests `Verification [full]:` for it. No heuristic decides what is heavy. A value that is not a command or a list of commands is a configuration error (exit 126), like the keys of "Declared verification" |
 | `gate.alwaysRun` | unset | Command or list of commands (invariant tests) that run in every gate, after the project's own slots and before `testIntegration`, as `alwaysRun#1`, `alwaysRun#2`... A red one is a red gate, named by that slot. A command the gate already runs is not run twice. `--only alwaysRun` selects them (see "Declared verification") |
@@ -539,11 +539,11 @@ tests at task level (lint and typecheck still run); more than `affectedMax` file
 dependencies or test configuration, or a strategy that cannot be applied runs the full `test` slot.
 
 "Nothing affected" is an answer only about files the mapper can reason about: Python and JS/TS sources, and
-files that are plainly not code (prose, images, fonts, `LICENSE`-like names). In a stack other than Python or Node
+files that are plainly not code (prose, images, fonts, `LICENSE`-like names). Outside Python and Node, such a file inside a `tests/`, `test/`, `fixtures/`, `testdata/`, `__snapshots__/` or `golden*` directory is not "plainly not code": a test reads it, so the whole `test` slot runs. In a stack other than Python or Node
 (Rust, Go, a project whose stack is unknown) a changed file outside those, including a manifest, a script or a
 config, runs the whole `test` slot, and the report says which files (`affected.reason`): a Rust test committed
 red can no longer pass the task gate. `rein detect` announces this in its `gate.affected strategy` entry, generated
-by the same function that decides it. Python and Node answer exactly as before.
+by the same function that decides it. Python and Node answer exactly as before; see the limit under "Operational limits".
 
 An Angular repo can send larger affected selections to a different scheduler profile.
 For example, with the following configuration, REIN uses `testOne` up to 16 specs and
@@ -1062,7 +1062,7 @@ slot carries the execution engine's state), `local` (REIN's own gate or driver r
 episode stamped with `rein_version`), `unknown` otherwise. Pipeline certification is not observed (that
 would run the project's command), so the guarantee is stated as "attested locally". Verification states:
 `passed` (tests ran at a full level: any tier but `task`, with the `test` slot `ok`), `partial` (a `task`-tier pass: shown as
-`task-tier only`, the tier is printed), `no_tests` (a pass whose `test` slot was skipped or absent: shown as `no tests ran`),
+`task-tier only`, the tier is printed), `no_tests` (a pass whose `test` slot was skipped, absent or ran no test: shown as `no tests ran`; the slot carries `zeroTests`),
 `deferred` (left to a certifier), `failed`, `stale`, `missing`, `undeterminable`; only `passed` stands. A later task gate on the
 same tree does not hide an earlier full pass, and a later red always counts. With no resolvable `commands.test` the status
 is `undeterminable` (exit 126, what `rein detect` announces). `rein status` rejects an unknown option or a flag without its
@@ -1189,9 +1189,18 @@ to clear it), transcripts, gate caches, baselines or saved reports.
   invisible, and a commit swept in by another identity is only flagged as unresolved. Declare the
   siblings a task really writes into (`gate.outsideWatch`); the rest is the owner's judgement.
 - **Config keys that do nothing yet.** `tracker.kind` is only displayed by `rein doctor` (no Beads sync).
+- **A Python or Node project with a changed file of another language still selects no tests.** The mapper
+  answers for Python and JS/TS sources only; a changed `.rs` or `.go` file in such a project selects nothing, as
+  before. Kept for compatibility: declare `gate.affected` or run `--tier full`.
+- **A zero-test run is judged per runner output.** The gate records a `test` slot that ran no test (`running 0 tests`
+  from cargo, `no test files` from go) as `zeroTests`: for cargo and go the gate is red (the exit code never says it), for jest, vitest and pytest it stays green; `rein status` does not stand on either. A chained
+  command (`pytest && cargo test`) is judged zero-test only if the cargo part reports zero; jest and pytest outputs are
+  unchanged.
+- **A repo with a remote but no `origin/HEAD` has no integration branch.** It resolves `unresolved`: declare
+  `gate.integrationBranch` or run `git remote set-head origin -a`.
 - **Help is incomplete.** `rein --help` omits flags the parsers accept (`gate --only/--timeout/--json/--render/
   --browser-tools/--url/--change`, `verify --plan`) and the `serve-probe` command; the CLI block above has them.
-  `rein <cmd> --help` prints the usage line for most commands and runs the command for a few (`gate`, `next`).
+  `rein <cmd> --help` prints that command's usage and runs nothing.
 - **The hook and auditor checks have edges.** Only `commit-msg` and `pre-commit` are re-run. The
   `pre-commit` re-run has the worker's ignored folders (cloned) but not its whole environment, and each
   re-run costs a clone and a hook run (up to 25 commits): a hook that needs something else it has only in
