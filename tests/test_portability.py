@@ -799,5 +799,75 @@ class TestStatusRejectsUnknownOptions(Project):
                 self.assertIn(self.run_status(*args).returncode, (0, 1), args)
 
 
+class TestGateAndStatusSeeZeroTests(Repo):
+    """R1: the gate's test slot and `rein status` must not count a run that ran no test as a pass."""
+
+    def project(self, sample):
+        self.write("out.txt", sample)
+        self.config(commands={"test": "cat out.txt"})
+        self.commit("base")
+
+    def gate(self, *extra):
+        res = self.rein("gate", self.root, "--only=test", "--no-cache", "--json", *extra)
+        return res.returncode, json.loads(res.stdout)
+
+    def test_a_cargo_run_with_no_test_is_not_a_pass(self):
+        self.project(CARGO_ZERO)
+        code, payload = self.gate()
+        slot = payload["report"]["results"]["test"]
+        self.assertEqual((code, slot["outcome"], slot["zeroTests"]), (1, "proves_nothing", "cargo"), payload)
+        self.assertIn("the test command ran no tests", payload["decision"]["reason"])
+        text = self.rein("gate", self.root, "--only=test", "--no-cache").stdout
+        self.assertIn("the test command ran no tests", text)
+
+    def test_a_go_run_with_no_test_is_not_a_pass(self):
+        self.project(GO_ZERO)
+        code, payload = self.gate()
+        self.assertEqual((code, payload["report"]["results"]["test"]["zeroTests"]), (1, "go"))
+
+    def test_a_cargo_run_that_ran_a_test_still_passes(self):
+        self.project(CARGO_REAL)
+        code, payload = self.gate()
+        self.assertEqual(code, 0, payload)
+        self.assertNotIn("zeroTests", payload["report"]["results"]["test"])
+
+    def test_the_gate_exit_for_jest_and_pytest_style_zero_tests_is_unchanged_but_the_fact_is_recorded(self):
+        for sample in ("No tests found, exiting with code 0\n", "collected 0 items\n"):
+            with self.subTest(sample=sample):
+                self.project(sample)
+                code, payload = self.gate()
+                self.assertEqual(code, 0, payload)  # --passWithNoTests must not turn red
+                self.assertEqual(payload["report"]["results"]["test"]["zeroTests"], "other")
+
+    def test_an_unknown_runner_that_exits_zero_is_a_pass_with_no_fact(self):
+        self.project("all fine\n")
+        code, payload = self.gate()
+        self.assertEqual(code, 0)
+        self.assertNotIn("zeroTests", payload["report"]["results"]["test"])
+
+    def test_status_does_not_stand_on_a_green_gate_that_ran_no_tests(self):
+        self.project("No tests found, exiting with code 0\n")
+        self.assertEqual(self.gate()[0], 0)
+        res = self.rein("status", self.root, "--json")
+        result = json.loads(res.stdout)
+        self.assertEqual((result["verification"]["state"], res.returncode), ("no_tests", 1), result)
+        self.assertIn("no tests ran", self.rein("status", self.root).stdout)
+
+    def test_status_still_stands_on_a_gate_that_ran_tests(self):
+        self.project("all fine\n")
+        self.gate()
+        result = json.loads(self.rein("status", self.root, "--json").stdout)
+        self.assertEqual(result["verification"]["state"], "passed")
+
+
+class TestStatusLevelFromZeroTestsFact(Project):
+    def test_a_full_tier_entry_whose_test_slot_ran_no_tests_is_no_tests_ran_for_every_runner(self):
+        for runner in ("cargo", "go", "other"):
+            with self.subTest(runner=runner):
+                self.log(tier="full", slots=[slot(zeroTests=runner)], at=time.time())
+                self.assertEqual(self.collect()["verification"]["state"], "no_tests")
+                shutil.rmtree(self.logs, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

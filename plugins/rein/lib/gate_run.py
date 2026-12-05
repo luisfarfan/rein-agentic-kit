@@ -412,7 +412,17 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         res = invoke(slot, command, configured, budget)
         entry = res.to_dict()
         entry["budgetSeconds"] = budget
-        if res.outcome != _verify.OUTCOME_OK:
+        # A test slot that exited 0 and ran no test: the fact is recorded whatever the runner (`rein status`
+        # reads it). For cargo and go, whose exit code never says it, it is not a pass either; the phrases of
+        # jest, vitest and pytest keep the gate's exit as it always was (`--passWithNoTests` stays green).
+        zero = _verify.zero_test_runner(res.output, res.output_head) \
+            if slot == "test" and res.outcome == _verify.OUTCOME_OK else ""
+        if zero:
+            entry["zeroTests"] = zero
+        if zero in ("cargo", "go"):
+            entry["outcome"] = _verify.OUTCOME_PROVES_NOTHING
+            entry["error"] = "the test command ran no tests"
+        if entry["outcome"] != _verify.OUTCOME_OK:
             entry["errorLines"] = _verify.failure_lines(res.output)
             entry.update(_triage.capture_evidence(res.output))  # the excerpt may leave it out
             if fail_fast:

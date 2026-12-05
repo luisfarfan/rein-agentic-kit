@@ -114,7 +114,7 @@ def _verification(root: str, change: str, tree: str) -> dict:
         out.update(state="partial", reason="task-tier only: the tests the change reaches ran, not the project's "
                    "full suite (run `rein gate --tier full`)")
     elif level == "no_tests":
-        out.update(state="no_tests", reason="no tests ran: the gate passed with its test slot skipped or absent")
+        out.update(state="no_tests", reason="no tests ran: the gate passed with its test slot skipped, absent or running no test")
     elif chosen["exit"] == _gate.EXIT_SETUP:
         out.update(state="undeterminable", reason="the last gate on this tree could not run (a setup problem)")
     else:
@@ -133,7 +133,7 @@ def _level(entry: dict) -> str:
     if _deferred(entry):
         return "deferred"
     if not any(isinstance(s, dict) and s.get("slot") == "test" and s.get("outcome") == "ok"
-               for s in entry.get("slots") or []):
+               and not s.get("zeroTests") for s in entry.get("slots") or []):
         return "no_tests"
     return "partial" if entry.get("tier") == "task" else "full"
 
