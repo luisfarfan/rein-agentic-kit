@@ -202,8 +202,8 @@ class TestDetach(UxCase):
         fake = FakeOrca(terminals=[live])
         code, out = self.detach(fake)
         self.assertEqual(code, 1)
-        self.assertIn("a 'rein ship demo' tab already exists in %s; if its run finished, "
-                      "close that tab and try again" % os.path.abspath(self.root), out)
+        self.assertIn("a 'rein ship demo' tab already exists in %s and no driver is running in it"
+                      % os.path.abspath(self.root), out)
         self.assertEqual(fake.commands("terminal", "create"), [])
 
     def test_a_dead_or_foreign_tab_does_not_block(self):
