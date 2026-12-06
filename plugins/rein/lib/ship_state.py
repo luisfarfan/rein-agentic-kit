@@ -99,7 +99,7 @@ class TaskState:
     starting: str = ""
     # When the current worker was launched (0.0 = the next Tick stamps it), whether it has shown a
     # sign of work since (a worktree change or a question), and its worktree's HEAD at launch.
-    # A worker with no sign for ship_decide.STALL_MINUTES opens a "stalled" gate.
+    # A worker with no sign for ship_decide.BRIEF_MINUTES after its brief (STALL_MINUTES after a `wait`) opens a "stalled" gate.
     launched_at: float = 0.0
     active: bool = False
     launch_head: str = ""

@@ -4,8 +4,9 @@ Codex opened on its "Hooks need review" dialog, never read its brief and sat the
 minutes; nothing told the owner. A worker shows a sign of work when its worktree changes
 (a new commit or an edited file) or it asks a question; Orca also says when a worker is
 parked on a prompt only a person can answer (`observation.agentWait`). With no sign for
-`ship_decide.STALL_MINUTES` (10) after its launch, or parked on such a prompt, ship opens a
-"stalled" gate: wait (ask again later) or retry (a fresh worker). `rein quick watch` prints the same alert for a quick task."""
+`ship_decide.BRIEF_MINUTES` (2) after its brief was sent (e2e D05: a dialog swallowed the brief and the
+owner heard of it 12 minutes later), or parked on such a prompt, ship opens a "stalled" gate; after a
+`wait` the next question comes `ship_decide.STALL_MINUTES` (10) later: wait (ask again later) or retry (a fresh worker). `rein quick watch` prints the same alert for a quick task."""
 
 from __future__ import annotations
 
@@ -62,8 +63,13 @@ class Decide(unittest.TestCase):
         self.assertEqual((new.tasks["T001"].launched_at, new.tasks["T001"].active), (NOW, False))
 
     def test_no_sign_within_the_stall_window_asks_nothing(self):
-        new, _ = tick(state(), now=NOW + 9 * 60)
+        new, _ = tick(state(), now=NOW + 30)  # launched at NOW - 60: 90 seconds
         self.assertEqual(stalled_gates(new), [])
+
+    def test_a_brief_nobody_acknowledged_in_two_minutes_asks_the_owner(self):
+        new, _ = tick(state(), now=NOW + 90)  # 150 seconds after the launch
+        [gate] = stalled_gates(new)
+        self.assertIn("2 minutes", gate["question"])
 
     def test_no_sign_past_the_stall_window_asks_the_owner(self):
         new, actions = tick(state(), now=NOW + 11 * 60)
@@ -110,6 +116,10 @@ class Answers(unittest.TestCase):
         self.assertEqual(new.tasks["T001"].launched_at, 0.0)
         new, _ = tick(new, now=NOW + 12 * 60)
         self.assertEqual(new.tasks["T001"].launched_at, NOW + 12 * 60)
+        new, _ = tick(new, now=NOW + 15 * 60)
+        self.assertEqual(stalled_gates(new), [], "after a wait the window is the long one, not 2 minutes")
+        new, _ = tick(new, now=NOW + 23 * 60)
+        self.assertEqual(len(stalled_gates(new)), 1)
 
     def test_retry_stops_the_worker_for_a_fresh_one(self):
         new, actions = resolved("retry")
@@ -219,8 +229,16 @@ class QuickWatch(Case):
         code, out = self.watch_once(1.0 + 12 * 60)
         self.assertEqual(code, 1, "reported once per window")
 
+    def test_a_brief_nobody_acknowledged_is_reported_after_two_minutes_then_every_ten(self):
+        code, out = self.watch_once(1.0 + 150)
+        self.assertEqual(code, 0, out)
+        self.assertIn("STALLED", out)
+        self.assertIn("2 minutes", out)
+        self.assertEqual(self.watch_once(1.0 + 150 + 5 * 60)[0], 1, "the next alert waits the long window")
+        self.assertEqual(self.watch_once(1.0 + 150 + 11 * 60)[0], 0)
+
     def test_within_the_window_nothing(self):
-        self.assertEqual(self.watch_once(1.0 + 5 * 60)[0], 1)
+        self.assertEqual(self.watch_once(1.0 + 60)[0], 1)
 
     def test_an_edit_is_a_sign_of_work(self):
         with open(os.path.join(self.ws, "x.py"), "w") as fh:

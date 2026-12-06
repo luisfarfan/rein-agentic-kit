@@ -7,7 +7,7 @@ terminal: `rein quick ask` records the question in the task's record (the one fi
 `rein quick answer` records the owner's answer and types it into the agent's terminal.
 
 The watch also notices an agent that never started: no commit, no edit and no question
-`ship_decide.STALL_MINUTES` after its launch -- typically a prompt that swallowed its brief.
+`ship_decide.BRIEF_MINUTES` after its brief was sent (then every `STALL_MINUTES`) -- typically a prompt that swallowed its brief.
 It says so once per window; the owner looks at the agent's tab.
 """
 
@@ -312,7 +312,8 @@ def _stall_of(workspace: str, record: dict, now: float):
     if (code == 0 and base and head.strip() != base) or (code2 == 0 and qd._is_dirty(porcelain)) \
             or questions(record):
         return None  # at work: no alert. Not written down here -- a watch never rewrites another quick's record
-    minutes = _sd.STALL_MINUTES
+    # The first alert comes soon after the brief was sent; the ones after it, a long window apart.
+    minutes = _sd.STALL_MINUTES if record.get("stall_alerted_at") else _sd.BRIEF_MINUTES
     since = max(float(record.get(k) or 0) for k in ("started_at", "stall_alerted_at"))
     if now - since < minutes * 60:
         return None

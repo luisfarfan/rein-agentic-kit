@@ -39,8 +39,10 @@ AUDIT_HOLDS = ("audit_failed", "audit_timeout", "audit_exhausted", "audit_guard"
 
 # --- configuration ----------------------------------------------------------
 
-# A running worker with no sign of work this long after its launch (no worktree change, no question)
-# is asked about: the one generic check that its brief arrived and it started.
+# A running worker with no sign of work (no worktree change, no question) is asked about: the one generic
+# check that its brief arrived and it started. BRIEF_MINUTES after the brief was sent -- a worker silent
+# that long most often never read it (a startup dialog took it) -- and STALL_MINUTES after each `wait`.
+BRIEF_MINUTES = 2
 STALL_MINUTES = 10
 
 
@@ -786,10 +788,12 @@ def _stall_clock(state: ShipState, now: float, cfg: ShipConfig, actions: list) -
             continue
         if not task.launched_at:
             task.launched_at = now  # launched before this was tracked, or re-armed by "wait"
-        elif now - task.launched_at > STALL_MINUTES * 60:
-            _ask_stalled(state, task, actions, "has shown no sign of work for %g minutes since it was "
-                                               "launched: no change in its worktree and no question"
-                         % STALL_MINUTES)
+        else:
+            minutes = STALL_MINUTES if task.stall_answered == task.dispatch_id else BRIEF_MINUTES
+            if now - task.launched_at > minutes * 60:
+                _ask_stalled(state, task, actions, "has shown no sign of work for %g minutes since %s: no "
+                             "change in its worktree and no question"
+                             % (minutes, "you said wait" if minutes == STALL_MINUTES else "its brief was sent"))
 
 
 def _on_worker_activity(state: ShipState, event: WorkerActivity, cfg: ShipConfig, actions: list) -> None:

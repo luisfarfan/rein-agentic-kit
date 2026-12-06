@@ -100,7 +100,7 @@ retrying. Every old name is an unknown command, flag or (for a config key) a con
 | `ship --stop-wait` | none (no automatic waits) |
 | `accept-outside --hook`, `quick done --accept-hook` | none (pre-commit is no longer re-run; commit-msg still is) |
 | `ship.launchProfile` | none |
-| `ship.stallMinutes` | fixed 10 minutes |
+| `ship.stallMinutes` | fixed: 2 minutes after the brief is sent, then 10 after each `wait` |
 | `ship.lanesPerRepo`, `ship.hostMaxWorkers`, `REIN_HOST_MAX_WORKERS` | `ship.maxConcurrentWorkers` (one task per repo) |
 | `ship.admissionWaitMinutes` | an engine queue timeout is a blocked check the owner answers |
 

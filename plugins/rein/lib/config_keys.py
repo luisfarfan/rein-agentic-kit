@@ -117,7 +117,7 @@ REMOVED = {
     "gate.execution.runEvidence": "delete it: there is no run evidence",
     "ship.riskyPaths": "use review.riskyPaths (globs added to REIN's built-in risk classes)",
     "ship.launchProfile": "delete it: there is no lean launch profile",
-    "ship.stallMinutes": "delete it: a worker with no sign of work is asked about after a fixed 10 minutes",
+    "ship.stallMinutes": "delete it: a worker with no sign of work is asked about 2 minutes after its brief, then every 10",
     "ship.lanesPerRepo": "delete it: one task per repo at a time; ship.maxConcurrentWorkers bounds the workers",
     "ship.hostMaxWorkers": "use ship.maxConcurrentWorkers",
     "ship.admissionWaitMinutes": "delete it: an engine queue timeout is a blocked check the owner answers",

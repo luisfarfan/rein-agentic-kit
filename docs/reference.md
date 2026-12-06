@@ -104,7 +104,7 @@ rein quick resolve [<path or quick-<slug>>] --id q1
                  # close a question WITHOUT telling the agent (answered in its own terminal)
 rein quick watch [<path or quick-<slug>>] [--once]
                  # block until a quick task needs the owner: a QUESTION, a REPORT, or STALLED
-                 # (no sign of work 10 minutes after launch); prints it, exit 0. --once exits 1
+                 # (no sign of work 2 minutes after its brief, then every 10); prints it, exit 0. --once exits 1
                  # when nothing is pending and lists what was told and is still open as STILL OPEN
 rein quick report "<text or file>"
                  # run by that agent when it finishes: its report, kept in the task's record
@@ -661,7 +661,7 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | `retry_exhausted` | a task is red after `maxRetries` | `retry` · `skip` |
 | `outside` | the guard left something unresolved: activity outside the worktree | `accept` · `retry` · `skip` |
 | `timeout` | a worker passed `taskTimeoutMinutes`, or Orca launched one `ship.models` does not authorize (stopped; its result is never taken) | `retry` · `skip` |
-| `stalled` | no sign of work 10 minutes after launch, or Orca reports it parked on a prompt | `wait` · `retry` |
+| `stalled` | no sign of work 2 minutes after its brief was sent (10 after each `wait`), or Orca reports it parked on a prompt | `wait` · `retry` |
 | `setup` | a launch Orca aborted (e.g. on the agent's startup dialog) | `retry` · `skip` |
 | `task_gate` | a check gave no verdict on the code: the gate exits 126 or passes `taskTimeoutMinutes`, or no check proved the code red and at least one was blocked, failed on infrastructure, is unclear or left an unreadable or incomplete report (see "What a red check proves"). When infrastructure is all there is, the check first runs again once by itself, with no worker and no retry spent | `retry` (the check again on the same work, no new worker) · `fix` (a worker takes it as a real failure) · `skip` |
 | `human_review` | a `Human review` task (below) | `approve` · `reject` |
@@ -697,9 +697,9 @@ worker runs. With a Verification, its gate runs first and, when green, you `appr
 gate writes a review sheet (`review-<task>.md`: acceptance criteria, Verification, files and commits)
 in `.rein/review/<change>/` and the question gives its path.
 
-**Startup dialogs.** A worker with no sign of work (no worktree change, no question) 10 minutes after
-launch — at once when Orca reports it parked on a prompt only a person can answer (`agentWait`) — opens a
-`stalled` gate: `wait` asks again after another window, `retry` stops it and starts a fresh worker. A
+**Startup dialogs.** A worker with no sign of work (no worktree change, no question) 2 minutes after
+its brief was sent — at once when Orca reports it parked on a prompt only a person can answer (`agentWait`) — opens a
+`stalled` gate: `wait` asks again 10 minutes later, `retry` stops it and starts a fresh worker. A
 launch Orca aborts (e.g. `agent-hooks-review-prompt`) opens one `setup` question naming the dialog, the
 repo and the worktree; you answer the dialog there, then `retry` (no retry spent) or `skip`. Rein never
 answers a dialog nor edits the agent's trust settings. A quick agent gets the same `STALLED` notice from
