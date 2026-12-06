@@ -207,7 +207,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `verify.mode` | `auto` | `auto` picks `rendered` for frontend subtypes, `plan-only` for infra without a test command, else `unit`. Asking for *less* than detected is ignored: the detected mode applies |
 | `verify.url` | detected | Dev-server URL for rendered checks (e.g. an app under a subpath) |
 | `ship.claudeWeeklyThreshold` | `60` | Claude weekly usage % above which implementation goes to Codex |
-| `ship.brakePercent` | `90` | Session or weekly usage % at which a provider is braked in ship and quick; number >0 and <=100. At `100`, usage below 100% is allowed. Invalid values keep the default |
+| `ship.brakePercent` | `90` | Session or weekly usage % at which a provider is braked in ship and quick; number from 1 to 100. At `100`, usage below 100% is allowed |
 | `ship.maxConcurrentWorkers` | `3` | Live workers at once, in this run (one task per repo worktree at a time); the quota brakes bound every start too |
 | `ship.maxRetries` | `2` | Fresh workers a red task gets before the owner is asked (`retry_exhausted`). A worker that fails exactly as the one before it (same failure once ids, shas, timings and temp paths are set aside) asks at once: another worker would meet it again, e.g. the guard's "wrote outside its worktree" about a commit in another checkout. The question says what a worker cannot do (`rein accept-outside` …); the text a retry is given has no colour codes |
 | `ship.maxAuditRounds` | `2` | Audit + fix rounds. When it runs out with blocking findings the gate offers `fix` (one more round), `accept` or `reject` |
@@ -239,10 +239,12 @@ the key and what to write instead. `rein context` shows each as `CONFIG ERROR`; 
 `status`, `env`, `done`, `quick` and `ship` print it and exit 126 without doing anything. `docs/migration-3.0.md`
 lists the removed keys.
 
-The numeric `ship.*` settings take the bounds above in one place (`lib/config_keys.py`): `maxConcurrentWorkers` an
-integer >= 1; `maxRetries`, `maxAuditRounds` and `largeChangeFiles` integers >= 0; `taskTimeoutMinutes` a number
-> 0; `claudeWeeklyThreshold` a number >= 0; `brakePercent` a number > 0 and <= 100. A value outside them keeps
-the default. `ship.requireReportedModel` that is not `true` or `false` launches nothing.
+The numeric `ship.*` settings have their type and bounds in one place (`lib/config_keys.py`):
+`maxConcurrentWorkers` an integer 1..16; `maxRetries` and `maxAuditRounds` integers 0..10; `largeChangeFiles` an
+integer 0..100000; `taskTimeoutMinutes` a number 1..1440; `claudeWeeklyThreshold` a number 0..100; `brakePercent`
+a number 1..100; `requireReportedModel` `true` or `false`. A value of another type or outside its bounds is a
+configuration error like an unknown key: every command that reads the file exits 126 naming it, and nothing is
+launched. There is no silent default.
 
 **What the plan root passes on.** In a ship run the `ship` block is read from the plan root. Of the `gate`
 block, a repo being judged also takes from the plan root: `gate.env` (the repo's own value wins),

@@ -258,6 +258,18 @@ class TestDriversRefuseABadConfig(unittest.TestCase):
             json.dump({"ship": {"maxRetries": 3}}, fh)
         self.assertEqual(ship.launch_config(self.root).config_errors, [])
 
+    def test_an_out_of_bounds_ship_number_is_a_config_error_for_every_reader(self):
+        import ship
+        for block in ({"brakePercent": 0}, {"maxConcurrentWorkers": 1000}, {"maxRetries": "2"},
+                      {"requireReportedModel": "yes"}):
+            with open(os.path.join(self.root, "flow.config.json"), "w") as fh:
+                json.dump({"ship": block}, fh)
+            name = "ship." + next(iter(block))
+            self.assertIn(name, " ".join(config_keys.errors({"ship": block})))
+            cfg = ship.launch_config(self.root)
+            self.assertEqual(len(cfg.config_errors), 1, cfg.config_errors)
+            self.assertIn(name, cfg.config_errors[0])
+
     def test_a_ship_preflight_refuses(self):
         import ship
         from test_ship import FakeOrca, ENV

@@ -293,7 +293,7 @@ class Identity(unittest.TestCase):
         for block, want, errors in (({}, False, 0), ({"requireReportedModel": True}, True, 0),
                                     ({"requireReportedModel": "yes"}, False, 1), ({"requireReportedModel": None}, False, 1)):
             cfg = sd.ShipConfig.from_flow_config({"ship": block})
-            self.assertEqual((cfg.require_reported_model, len(cfg.models_errors)), (want, errors), block)
+            self.assertEqual((cfg.require_reported_model, len(cfg.config_errors)), (want, errors), block)
 
 
 class AuditPolicy(unittest.TestCase):

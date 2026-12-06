@@ -84,8 +84,8 @@ class ShipConfig:
     @classmethod
     def from_flow_config(cls, cfg: dict) -> "ShipConfig":
         """Read the `ship` block of flow.config.json; absent keys keep their defaults. Each setting is read
-        through its entry in config_keys (type, bounds, default): a number that does not fit keeps the
-        default; a boolean restriction that is not one is an error that stops every launch, never "off"."""
+        through its entry in config_keys (type, bounds, default): a value that does not fit is a
+        configuration error that stops every launch (exit 126), never a silent default."""
         block = cfg.get("ship") if isinstance(cfg, dict) else None
         if not isinstance(block, dict):
             block = {}
@@ -94,16 +94,13 @@ class ShipConfig:
         kwargs["config_errors"] = [refusal] if refusal else []
         kwargs["models"], kwargs["models_errors"] = quota.parse_models(block.get("models"))
         for name, param in config_keys.params("ship").items():
-            if param.kind == "bool":
-                value = block.get(name, param.default)
-                if not param.accepts(value):
-                    kwargs["models_errors"].append("ship.%s must be true or false" % name)
-                    continue
-            else:
-                value = block.get(name)
-                if not param.accepts(value):
-                    continue
-            kwargs[_snake(name)] = value
+            if name not in block:
+                continue
+            misfit = param.misfit("ship." + name, block[name])
+            if not misfit:
+                kwargs[_snake(name)] = block[name]
+            elif not refusal:  # a config resolved from disk already carries it (configErrors)
+                kwargs["config_errors"].append(misfit)
         if block.get("auditExclude") is not None:
             kwargs["audit_exclude"], kwargs["audit_exclude_ignored"] = parse_audit_exclude(block["auditExclude"])
         review = _risk.read(cfg)

@@ -1030,18 +1030,29 @@ class Audit(unittest.TestCase):
 
 
 class Config(unittest.TestCase):
-    def test_brake_percent_default_valid_and_invalid(self):
+    def test_brake_percent_default_and_valid(self):
         self.assertEqual(sd.ShipConfig().brake_percent, 90)
         self.assertEqual(sd.ShipConfig.from_flow_config({}).brake_percent, 90)
-        for value in (0.1, 50, 100):
-            self.assertEqual(sd.ShipConfig.from_flow_config(
-                {"ship": {"brakePercent": value}}).brake_percent, value)
-        for bad in (0, -1, 100.1, "100", True, False, None, float("nan"),
-                    float("inf"), [], {}):
-            with self.subTest(value=bad):
-                self.assertEqual(sd.ShipConfig.from_flow_config(
-                    {"ship": {"brakePercent": bad}}).brake_percent, 90)
+        for value in (1, 50, 99.5, 100):
+            cfg = sd.ShipConfig.from_flow_config({"ship": {"brakePercent": value}})
+            self.assertEqual((cfg.brake_percent, cfg.config_errors), (value, []))
 
+    def test_a_ship_value_of_the_wrong_type_or_out_of_bounds_is_a_config_error_never_a_silent_default(self):
+        # A15: `brakePercent: 0` kept 90 (looser than asked), `maxConcurrentWorkers: 0` kept 3, no error.
+        bad = {"brakePercent": (0, 0.5, -1, 100.1, "50", True, None, float("nan"), float("inf"), [], {}),
+               "maxConcurrentWorkers": (0, -1, 17, 1000, 1.5, True, None, "2"),
+               "maxRetries": (-1, 11, 10 ** 6, True, 1.5),
+               "maxAuditRounds": (-1, 11, 10 ** 6, "2"),
+               "taskTimeoutMinutes": (0, -5, 1e-6, 1e9, True),
+               "largeChangeFiles": (-1, 10 ** 9, 2.5),
+               "claudeWeeklyThreshold": (-1, 101, 1000, True, "60"),
+               "requireReportedModel": ("yes", None, 1, [])}
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    cfg = sd.ShipConfig.from_flow_config({"ship": {key: value}})
+                    self.assertEqual(len(cfg.config_errors), 1, cfg.config_errors)
+                    self.assertIn("ship." + key, cfg.config_errors[0])
 
     def test_every_setting_is_read_through_the_one_table_with_its_bounds(self):
         import config_keys
@@ -1055,29 +1066,22 @@ class Config(unittest.TestCase):
         for key, attr in names.items():
             param = table[key]
             self.assertEqual(getattr(fresh, attr), param.default, key)  # one default, in the table
+            self.assertIsNotNone(param.max, key)  # every number is bounded above too
             with self.subTest(key=key):
                 good = 7 if param.kind == "int" else 7.5
-                self.assertEqual(getattr(sd.ShipConfig.from_flow_config({"ship": {key: good}}), attr), good)
-                for bad in ("7", True, [], {}, float("nan"), float("inf"), -1, None) + (
-                        (1.5,) if param.kind == "int" else ()):
-                    if param.accepts(bad):
-                        continue
-                    self.assertEqual(getattr(sd.ShipConfig.from_flow_config({"ship": {key: bad}}), attr),
-                                     param.default, (key, bad))
+                cfg = sd.ShipConfig.from_flow_config({"ship": {key: good}})
+                self.assertEqual((getattr(cfg, attr), cfg.config_errors), (good, []))
 
     def test_bounds_of_each_setting(self):
-        for key, attr, value, kept in (("maxConcurrentWorkers", "max_concurrent_workers", 0, 3),
-                                       ("maxRetries", "max_retries", 0, 0), ("maxRetries", "max_retries", -1, 2),
-                                       ("taskTimeoutMinutes", "task_timeout_minutes", 0, 45),
-                                       ("claudeWeeklyThreshold", "claude_weekly_threshold", 0, 0)):
-            got = getattr(sd.ShipConfig.from_flow_config({"ship": {key: value}}), attr)
-            self.assertEqual(got, kept, (key, value))
-
-    def test_a_malformed_restriction_is_an_error_and_never_read_as_off(self):
-        for bad in ("yes", None, 1, []):
-            cfg = sd.ShipConfig.from_flow_config({"ship": {"requireReportedModel": bad}})
-            self.assertEqual((cfg.require_reported_model, cfg.models_errors),
-                             (False, ["ship.requireReportedModel must be true or false"]), bad)
+        for key, attr, value in (("maxConcurrentWorkers", "max_concurrent_workers", 1),
+                                 ("maxConcurrentWorkers", "max_concurrent_workers", 16),
+                                 ("maxRetries", "max_retries", 0), ("maxAuditRounds", "max_audit_rounds", 0),
+                                 ("taskTimeoutMinutes", "task_timeout_minutes", 1),
+                                 ("claudeWeeklyThreshold", "claude_weekly_threshold", 0),
+                                 ("claudeWeeklyThreshold", "claude_weekly_threshold", 100),
+                                 ("largeChangeFiles", "large_change_files", 0)):
+            cfg = sd.ShipConfig.from_flow_config({"ship": {key: value}})
+            self.assertEqual((getattr(cfg, attr), cfg.config_errors), (value, []), (key, value))
 
     def test_defaults(self):
         c = sd.ShipConfig()
@@ -1098,7 +1102,7 @@ class Config(unittest.TestCase):
         self.assertEqual(c.risky_paths, [])
 
     def test_from_flow_config_tolerates_missing_or_malformed_block(self):
-        for cfg in ({}, {"ship": None}, {"ship": []}, {"ship": {"maxRetries": None}}):
+        for cfg in ({}, {"ship": None}, {"ship": []}):
             self.assertEqual(sd.ShipConfig.from_flow_config(cfg), sd.ShipConfig())
 
     def test_config_values_drive_decisions(self):

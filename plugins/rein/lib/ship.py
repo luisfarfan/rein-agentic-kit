@@ -1202,8 +1202,8 @@ class _Driver:
         if not root or not os.path.isdir(root):
             return
         fresh = launch_config(root)
-        self.cfg.models_errors = list(fresh.models_errors)
-        if not fresh.models_errors:  # who may audit, as the owner left it; implementers stay as started
+        self.cfg.models_errors = list(fresh.config_errors + fresh.models_errors)
+        if not self.cfg.models_errors:  # who may audit, as the owner left it; implementers stay as started
             kept = {k: v for k, v in self.cfg.models.items() if k not in AUDIT_LISTS}
             self.cfg.models = {**kept, **{k: v for k, v in fresh.models.items() if k in AUDIT_LISTS}}
         changed = fresh.audit_exclude != self.cfg.audit_exclude

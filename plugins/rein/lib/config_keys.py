@@ -8,8 +8,8 @@ run on a non-empty `errors` (exit 126); `rein context` prints them.
 
 Keys that begin with `$` are comments, anywhere. An object marked FREE has entries the project names
 itself (`commands.<slot>`, `gate.env.<VAR>`, `gate.areas.<glob>`, ...). A Param is a scalar the ship
-and quick drivers read, with the bounds and default their parser (`ship_decide.ShipConfig`) applies.
-Values are checked by the readers; this module only knows which names exist. Pure: no I/O.
+and quick drivers read, with its type, bounds and default: a value that does not fit is an error here,
+like an unknown key. Every other value is checked by its reader. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -22,13 +22,12 @@ FREE = "free"
 
 
 class Param(NamedTuple):
-    """A numeric or boolean setting: `kind` is "int", "number" or "bool"; `min`/`max` bound a number
-    (`min_open`: a value equal to `min` is refused); a value that does not fit keeps `default`."""
+    """A numeric or boolean setting: `kind` is "int", "number" or "bool"; `min`..`max` bound a number
+    (both inclusive). A value that does not fit is a configuration error (`misfit`), never the default."""
     kind: str
     default: object
     min: float = None
     max: float = None
-    min_open: bool = False
 
     def accepts(self, value) -> bool:
         if self.kind == "bool":
@@ -37,11 +36,16 @@ class Param(NamedTuple):
             return False
         if self.kind == "int" and not isinstance(value, int):
             return False
-        if value != value or abs(value) == float("inf"):
-            return False
-        if self.min is not None and (value <= self.min if self.min_open else value < self.min):
-            return False
-        return self.max is None or value <= self.max
+        return self.min <= value <= self.max  # false for NaN
+
+    def misfit(self, path: str, value) -> str:
+        """Why `value` is refused for `path`; "" when it fits."""
+        if self.accepts(value):
+            return ""
+        if self.kind == "bool":
+            return "%s must be true or false, not %r" % (path, value)
+        return "%s must be %s from %s to %s, not %r" % (
+            path, "an integer" if self.kind == "int" else "a number", self.min, self.max, value)
 
 
 KEYS = {
@@ -71,13 +75,13 @@ KEYS = {
     "gate.execution.runner": None,
     "gate.execution.slots": FREE,
     "gate.execution.queueTimeoutSeconds": None,
-    "ship.claudeWeeklyThreshold": Param("number", 60, min=0),
-    "ship.brakePercent": Param("number", 90.0, min=0, max=100, min_open=True),
-    "ship.maxConcurrentWorkers": Param("int", 3, min=1),
-    "ship.maxRetries": Param("int", 2, min=0),
-    "ship.maxAuditRounds": Param("int", 2, min=0),
-    "ship.taskTimeoutMinutes": Param("number", 45, min=0, min_open=True),
-    "ship.largeChangeFiles": Param("int", 25, min=0),
+    "ship.claudeWeeklyThreshold": Param("number", 60, min=0, max=100),
+    "ship.brakePercent": Param("number", 90.0, min=1, max=100),
+    "ship.maxConcurrentWorkers": Param("int", 3, min=1, max=16),
+    "ship.maxRetries": Param("int", 2, min=0, max=10),
+    "ship.maxAuditRounds": Param("int", 2, min=0, max=10),
+    "ship.taskTimeoutMinutes": Param("number", 45, min=1, max=1440),
+    "ship.largeChangeFiles": Param("int", 25, min=0, max=100000),
     "ship.auditExclude": None,
     "ship.requireReportedModel": Param("bool", False),
     "ship.models.implement": None,
@@ -170,7 +174,10 @@ def _walk(node: dict, prefix: str, out: list) -> None:
             if text:
                 out.append("%s: %r was removed: %s" % (path, value, text))
         elif path in KEYS:
-            if KEYS[path] == FREE and isinstance(value, dict):
+            if isinstance(KEYS[path], Param):
+                if KEYS[path].misfit(path, value):
+                    out.append(KEYS[path].misfit(path, value))
+            elif KEYS[path] == FREE and isinstance(value, dict):
                 _walk(value, path + ".", out)  # only to refuse a removed value
         elif path in CONTAINERS:
             if isinstance(value, dict):
