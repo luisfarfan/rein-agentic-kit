@@ -687,7 +687,7 @@ Beyond `Type`, `Repo`, `Depends on`, `Paths`, `Gate`, `Human review` and `Accept
 - **`Unit: U1`** (`unit`, `""` when absent): the execution unit the planner proposes. Without `Unit`, a
   repo's tasks are one sequential unit.
 - **`Risk: money, persistence`** (`risk`, a list of lowercase tokens): `money`, `persistence`, `permissions`,
-  `concurrency`, `contract`, `irreversible`.
+  `concurrency`, `contract`, `irreversible`, `pipeline`.
 
 A `Risk:`, `Unit:` or `Verification [full]:` line nested under `Acceptance:` stays a criterion.
 
@@ -766,12 +766,19 @@ invalid gate configuration: ...` (JSON: `report.configErrors`) and exits 126 bef
 
 One rule, `lib/risk.py`, used by `rein status`, `rein plan --check`, `rein quick done` and Ship. A change is
 risky when the plan declares `Risk` on any task, OR a file changed since the base (or a task's `Paths:` glob)
-falls in a path class: permissions (`auth`, `authz`, `permission`, `acl`, `session`, `token`, `secret`...),
-money (`payment`, `billing`, `invoice`, `charge`, `refund`, `price`, `ledger`), persistence (`migration`,
-`schema`, `sql`, `alembic`, `prisma`), concurrency (`lock`, `mutex`, `queue`, `worker`), contract (`openapi`,
-`swagger`, `proto`, `graphql`). The classes match file names as well as directories, case-insensitively,
-by whole word (`src/authz/policy.py`, `src/permissions.py`, `db/schema.sql` match; `author.py` and
-`package-lock.json` do not), and `review.riskyPaths` globs add to them. `review.required: risk` (the default)
+falls in a path class: permissions (`auth`, `authz`, `permission`, `acl`, `session`, `token`, `secret`,
+`oauth`, `login`, `password`, `passwd`, `jwt`, `security`, `crypto`, `sso`, `saml`...), money (`payment`,
+`billing`, `invoice`, `charge`, `refund`, `price`, `ledger`, `stripe`, `paypal`, `checkout`, `payout`,
+`wallet`, `tax`), persistence (`migration`, `schema`, `sql`, `alembic`, `prisma`), concurrency (`lock`,
+`mutex`, `queue`, `worker`), contract (`openapi`, `swagger`, `proto`, `graphql`), and pipeline, matched by
+the path's shape: `.github/workflows/`, `.gitlab-ci*`, `Jenkinsfile*`, `.circleci/`, `lefthook.*`,
+`.lefthook/`, `.pre-commit-config*`, `.husky/`, `flow.config.json`, `Dockerfile*`, `*.dockerfile`, `*.tf`,
+`*.tfvars`. The word classes match file names as well as directories, by whole word, on NFKC-casefolded
+path segments (`src/authz/policy.py`, `src/permissions.py`, `db/schema.sql`, `SRC/LOGIN.PY` match;
+`author.py` and `package-lock.json` do not), and `review.riskyPaths` globs add to them. The classes are a
+list of names, not an analysis: a risky file called `admin.py`, `models.py` or `webhooks.py`, or one whose
+name uses look-alike letters of another script, falls in none; declare `Risk` in the plan or add the path
+to `review.riskyPaths`. `review.required: risk` (the default)
 requires a review for a risky change; `always` for every change; `never` for none. With no plan read, the
 changed paths alone decide.
 

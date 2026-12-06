@@ -699,6 +699,41 @@ class RiskPaths(P0):
         self.assertEqual(risk.read({"review": {"riskyPaths": []}})["extra"], [])  # and an empty list removes nothing
         self.assertTrue(quick.needs_audit(["auth/x.py"], risk.read({"review": {"riskyPaths": []}})["extra"]))
 
+    def test_C13_the_classes_name_more_of_what_is_risky_and_the_pipeline(self):
+        """A14: oauth.py, stripe.py, Dockerfile, a workflow and flow.config.json fell in no class."""
+        import plan_check
+        import risk
+        for path in ("src/oauth.py", "src/login.py", "app/password_reset.py", "etc/passwd.py", "lib/jwt.py",
+                     "src/security/policy.py", "src/crypto.py", "src/sso/saml.py", "src/OAuth2Client.java",
+                     "src/\uff41\uff55\uff54\uff48.py", "SRC/LOGIN.PY", "src/Stra\u00dfe/JWT.py"):
+            self.assertIn("permissions", risk.classes_of(path), path)
+        for path in ("src/stripe.py", "src/paypal/client.ts", "src/checkout.ts", "jobs/payouts.py", "src/wallet.py",
+                     "src/taxes.py"):
+            self.assertIn("money", risk.classes_of(path), path)
+        for path in (".github/workflows/deploy.yml", ".gitlab-ci.yml", "Jenkinsfile", "ci/Jenkinsfile.release",
+                     ".circleci/config.yml", "lefthook.yml", ".lefthook/pre-commit/x.sh", ".pre-commit-config.yaml",
+                     ".husky/pre-commit", "flow.config.json", "Dockerfile", "docker/Dockerfile.dev",
+                     "api.dockerfile", "infra/terraform/main.tf", "INFRA/MAIN.TF"):
+            self.assertEqual(risk.classes_of(path), ["pipeline"], path)
+        for path in ("README.md", "src/syntax.py", "src/workflows/run.py", ".github/CODEOWNERS", "src/taxonomy.py",
+                     "docs/logins.md.bak/x", "src/tf_utils.py"):
+            self.assertNotIn("pipeline", risk.classes_of(path), path)
+        self.assertEqual(risk.classes_of("src/syntax.py"), [])
+        self.assertEqual(risk.glob_classes(".github/workflows/**"), ["pipeline"])
+        self.assertEqual(risk.glob_classes("infra/**/*.tf"), ["pipeline"])
+        plan = "# Change\n- [ ] T001 x\n  - Risk: pipeline\n  - Paths: .github/workflows/**\n  - Verification: `true`"
+        self.assertEqual([f for f in plan_check.mechanical_findings(plan) if "Risk" in f.get("text", "")], [])
+
+    def test_C13_a_change_to_the_pipeline_requires_a_review(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put(".github/workflows/ci.yml", "on: push")
+        self.commit("ci")
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertFailsClosed(self.status(), ".github/workflows/ci.yml (pipeline)")
+
     def test_3d_quick_reads_the_risky_paths_from_the_base_not_the_worktree(self):
         import risk
         self.cfg({"review": {"riskyPaths": ["vendor/**"]}})
