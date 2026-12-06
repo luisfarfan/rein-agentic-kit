@@ -94,9 +94,9 @@ retrying. Every old name is an unknown command, flag or (for a config key) a con
 
 | 2.5.2 | 3.0 |
 | --- | --- |
-| `quick resend` | the stall gate's `retry` (a stalled worker is asked about after a fixed 10 minutes: `wait` or `retry`) |
+| `quick resend` | none as a command: `rein quick watch` reports a worker that never acknowledged its brief (STALLED, after 2 minutes); close its tab and start the task again. In `rein ship` it is the stall gate's `retry` |
 | `quick allow-config` | `--allow-config <path,...>` when the task starts |
-| `ship --status` | `rein status` (reports delivery: queued, verifying, integrated, published) |
+| `ship --status` | `rein watch <change> --once` (the run: tasks, questions, delivery state, and each worktree) + `rein status <worktree>` (the evidence on that tree) |
 | `ship --stop-wait` | none (no automatic waits) |
 | `accept-outside --hook`, `quick done --accept-hook` | none (pre-commit is no longer re-run; commit-msg still is) |
 | `ship.launchProfile` | none |

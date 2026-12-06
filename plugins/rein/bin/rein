@@ -710,12 +710,43 @@ def _flag_missing_value(argv: list[str], names: tuple) -> bool:
     return False
 
 
+# What 2.5.2 accepted after each driver command and 3.0 does not: a usage error that names the
+# replacement, never a task sentence or a change name.
+_REMOVED_ARGS = {
+    "quick": {
+        "resend": "a worker that shows no sign of work is reported by `rein quick watch` (STALLED): "
+                  "close its tab and start the task again (in `rein ship`, the stall gate's `retry`)",
+        "allow-config": "pass --allow-config <path,...> when the task starts",
+        "--accept-hook": "none: pre-commit is no longer re-run; commit-msg still is",
+    },
+    "ship": {
+        "--status": "`rein watch <change> --once` shows the run and its delivery; `rein status <worktree>` the evidence",
+        "--stop-wait": "none: there are no automatic waits",
+    },
+    "accept-outside": {"--hook": "none: pre-commit is no longer re-run; commit-msg still is"},
+}
+
+
+def _removed_arg(command: str, argv: list) -> bool:
+    """Print the refusal and return True when argv starts with a removed subcommand of `command` or
+    holds one of its removed options."""
+    table = _REMOVED_ARGS[command]
+    for i, a in enumerate(argv):
+        name = a.split("=")[0]
+        if name in table and (name.startswith("-") or i == 0):
+            print("rein %s %s was removed: %s" % (command, name, table[name]))
+            return True
+    return False
+
+
 def cmd_ship(argv: list[str]) -> int:
     """Run a planned change through Orca workers, resuming from .rein/ship/<change>.json.
 
     Put the change name first: `_positional` treats the word after a bare flag
     as that flag's value, so `--dry-run <change>` is filtered out below.
     """
+    if _removed_arg("ship", argv):
+        return 2
     change = _positional([a for a in argv if a not in ("--dry-run", "--detach", "--allow-temp-root")])
     agent, model = _opt(argv, "agent"), _opt(argv, "model")
     detach = "--detach" in argv
@@ -936,6 +967,8 @@ def _take_accepts(argv: list, flags: tuple) -> tuple:
 def cmd_accept_outside(argv: list[str]) -> int:
     """`rein accept-outside [--root DIR] (--path P | --commit SHA)...`: the ship owner's registered
     exit for a real change in a watched checkout that is another session's, not a worker's."""
+    if _removed_arg("accept-outside", argv):
+        return 2
     paths, commits, rest, bad = _take_accepts(argv, ("--path", "--commit"))
     root = "."
     while rest and not bad:
@@ -972,6 +1005,8 @@ def cmd_quick(argv: list[str]) -> int:
     # `close` is the subcommand only when what follows is flags, one path, one quick-* name or
     # nothing; anything else ("close the modal") is a task sentence and falls through.
     # `close` followed by any other flag is a malformed close, never a task called "close".
+    if _removed_arg("quick", argv):
+        return 2
     inbox = _quick_inbox(argv)
     if inbox is not None:
         return inbox
