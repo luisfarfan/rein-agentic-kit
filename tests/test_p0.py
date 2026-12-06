@@ -222,6 +222,40 @@ class TreeIdentity(P0):
         self.assertIn("src.py", out)
         self.assertFailsClosed(self.status())
 
+    def test_C6_an_edit_git_was_told_not_to_look_at_still_moves_the_tree(self):
+        """A10: `git update-index --assume-unchanged/--skip-worktree` hid a tracked edit from the identity."""
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                root = self.repo("r" + flag.strip("-"))
+                self.cfg({"commands": {"test": "python3 t.py"}}, root)
+                self.put("src.py", "x = 1", root)
+                self.put("t.py", 'import src, sys\nprint("1 test ok" if src.x == 1 else "FAIL")\nsys.exit(src.x != 1)', root)
+                self.commit("init", root)
+                self.put("note.txt", "work", root)
+                self.assertEqual(self.rein("gate", cwd=root)[0], 0)
+                self.assertEqual(self.rein("status", cwd=root)[0], 0)
+                self.git("update-index", flag, "src.py", cwd=root)
+                self.assertEqual(self.rein("gate", cwd=root)[0], 0)
+                self.assertEqual(self.rein("status", cwd=root)[0], 0)
+                self.put("src.py", "x = 2", root)
+                self.assertEqual(self.git("status", "--porcelain", "src.py", cwd=root), "")
+                self.assertFailsClosed(self.rein("status", cwd=root), "no gate evidence is recorded for this tree")
+
+    def test_C6_a_tracked_file_under_dot_rein_is_part_of_the_tree(self):
+        """A11: everything under `.rein/` was left out, tracked code included."""
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put(".rein/impl.py", "x = 1")
+        self.put("t.py", 'import sys\nsys.path.insert(0, ".rein")\nimport impl\n'
+                         'print("1 test ok" if impl.x == 1 else "FAIL")\nsys.exit(impl.x != 1)')
+        self.commit("init")
+        self.put("note.txt", "work")
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertEqual(self.status()[0], 0)
+        self.put(".rein/reviews/x/notes.txt", "REIN's own untracked state moves nothing")
+        self.assertEqual(self.status()[0], 0)
+        self.put(".rein/impl.py", "x = 2")
+        self.assertFailsClosed(self.status(), "no gate evidence is recorded for this tree")
+
     def test_2c_ignored_files_are_a_documented_limit_and_nothing_replays_a_stale_pass(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put(".gitignore", "local.cfg")

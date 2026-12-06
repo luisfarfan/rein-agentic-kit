@@ -3,7 +3,9 @@
 `snapshot` is the identity of a tree: HEAD plus the status, the tracked diff and every untracked
 file's content, the contents of submodules (recursively: HEAD, diff, untracked of each) and of the
 targets of tracked symlinks that resolve outside the root. Any edit, commit, new file or mode change
-moves it. Rein's own `.rein/` is left out: writing ship state or a review must not move it.
+moves it, including an edit to a file git was told not to look at (`--assume-unchanged`, `--skip-worktree`).
+Rein's own untracked state under `.rein/` is left out: writing ship state or a review must not move it. A
+TRACKED file under `.rein/` is the project's and counts.
 
 NOT part of the identity, and no attestation covers them: git-ignored files, the process
 environment, installed toolchains and external services (docs/reference.md, "what an attestation
@@ -98,20 +100,28 @@ def snapshot(root: str):
     status = gitcmd.out(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
     if status is None:
         return None
-    kept = [e for e in status.split(b"\0") if e and not _ours(e[3:].decode("utf-8", "replace"))]
+    # Only REIN's own UNTRACKED state is left out: a tracked file under `.rein/` is the project's code.
+    kept = [e for e in status.split(b"\0")
+            if e and not (e[:2] == b"??" and _ours(e[3:].decode("utf-8", "replace")))]
     h.update(b"status:" + hashlib.sha256(b"\0".join(kept)).digest())
-    diff = (gitcmd.out(root, "diff", "HEAD", "--binary", "--", ".", ":(exclude).rein") if head else
-            gitcmd.out(root, "diff", "--cached", "--binary"))
-    names = (gitcmd.out(root, "diff", "HEAD", "--name-only", "-z", "--", ".", ":(exclude).rein") if head else
+    diff = gitcmd.out(root, "diff", "HEAD", "--binary") if head else gitcmd.out(root, "diff", "--cached", "--binary")
+    names = (gitcmd.out(root, "diff", "HEAD", "--name-only", "-z") if head else
              gitcmd.out(root, "diff", "--cached", "--name-only", "-z"))
     untracked = gitcmd.out(root, "ls-files", "--others", "--exclude-standard", "-z")
     staged = gitcmd.out(root, "ls-files", "--stage", "-z")
-    if None in (diff, names, untracked, staged):
+    flagged = gitcmd.out(root, "ls-files", "-v", "-z")
+    if None in (diff, names, untracked, staged, flagged):
         return None
     h.update(b"diff:" + hashlib.sha256(diff).digest())
     files = {}
     for rel in sorted({n.decode("utf-8", "replace") for n in names.split(b"\0") if n}):
         files[rel] = _file_digest(os.path.join(root, rel))
+    # `git update-index --assume-unchanged` (a lower-case tag) and `--skip-worktree` (S) tell git not to look
+    # at a file, so neither status nor diff shows an edit to it: its content is read here instead.
+    for entry in sorted(e for e in flagged.split(b"\0") if e[:1].islower() or e[:1] == b"S"):
+        name = entry[2:].decode("utf-8", "replace")
+        files[name] = _file_digest(os.path.join(root, name))
+        h.update(b"flagged:" + entry[2:] + b"\0" + files[name].encode())
     for rel in sorted(p for p in untracked.split(b"\0") if p):
         name = rel.decode("utf-8", "replace")
         if _ours(name):
