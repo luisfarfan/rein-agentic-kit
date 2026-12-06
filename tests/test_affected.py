@@ -328,6 +328,32 @@ class TestJs(Repo):
         self.assertEqual(out["command"], "npx ng test --watch=false --include src/a.spec.ts")
         self.assertEqual(self.compute(["src/b.tsx"], cfg)["mode"], "none")
 
+    def test_a_glued_flag_repeats_per_test_and_per_file_as_it_does_for_target(self):
+        self.write("src/b.spec.tsx", "")
+        cfg = {**self.NODE, "commands": {"test": "ng test"}}
+        tests = {**cfg, "gate": {"affected": {"node": "npx ng test --include={tests} --watch=false"}}}
+        out = self.compute(["src/a.ts", "src/b.tsx"], tests)
+        self.assertEqual(out["command"],
+                         "npx ng test --include=src/a.spec.ts --include=src/b.spec.tsx --watch=false")
+        files = {**cfg, "gate": {"affected": "run-related --only={files}"}}
+        out = self.compute(["src/a.ts", "src/b.tsx"], files)
+        self.assertEqual(out["command"], "run-related --only=src/a.ts --only=src/b.tsx")
+        quoted = {**cfg, "gate": {"affected": 'run-related --only="{files}"'}}
+        self.assertEqual(self.compute(["src/a.ts", "src/b.tsx"], quoted)["command"],
+                         'run-related --only="src/a.ts" --only="src/b.tsx"')
+
+    def test_a_placeholder_in_a_quoted_script_is_expanded_once_for_every_name(self):
+        self.write("src/c d.ts", "")
+        cfg = {**self.NODE, "gate": {"affected": "sh -c 'printf \"%s|\" {files}'"}}
+        command = self.compute(["src/a.ts", "src/c d.ts"], cfg)["command"]
+        out = subprocess.run(command, shell=True, capture_output=True, text=True, cwd=self.root).stdout
+        self.assertEqual(out, "src/a.ts|src/c d.ts|")
+
+    def test_the_three_placeholders_share_one_expansion(self):
+        for placeholder in ("{target}", "{tests}", "{files}"):
+            self.assertEqual(affected.expand("x --f=%s" % placeholder, placeholder, ["a", "b"]), "x --f=a --f=b")
+            self.assertEqual(affected.expand("x %s" % placeholder, placeholder, ["a", "b c"]), "x a 'b c'")
+
     def test_a_subproject_runs_from_its_directory(self):
         self.write("web/src/c.ts", "")
         cfg = {**self.NODE, "subproject": "web"}

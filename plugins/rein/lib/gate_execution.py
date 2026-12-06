@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from affected import expand_target, split_target_template
+from affected import expand, split_target_template
 
 QUEUE_TIMEOUT = 90.0
 WATCHDOG_GRACE = 15.0
@@ -118,7 +118,7 @@ def _matches_targets(template: str, command: str) -> bool:
     if not args or not all(arg.startswith(argument_prefix) for arg in args):
         return False
     targets = [arg[len(argument_prefix):] for arg in args]
-    return all(targets) and expand_target(template, targets) == command
+    return all(targets) and expand(template, "{target}", targets) == command
 
 
 def verification_slot(settings_: object, commands: dict, command: str) -> str:

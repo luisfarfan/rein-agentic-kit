@@ -154,7 +154,7 @@ class ScriptFlag(unittest.TestCase):
             fh.write("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
 
     def argv(self, template, targets):
-        cmd = affected.expand_target(template.replace("PROBE", "%s %s" % (sys.executable, self.probe)), targets)
+        cmd = affected.expand(template.replace("PROBE", "%s %s" % (sys.executable, self.probe)), "{target}", targets)
         out = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=self.tmp).stdout
         return json.loads(out.strip().splitlines()[-1])
 

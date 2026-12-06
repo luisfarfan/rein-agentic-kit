@@ -397,7 +397,9 @@ the integration branch waits for that change's `integrated`, by the owner.
 - `vitest` / `jest` — the runner's own graph: `vitest related --run <files>`,
   `jest --findRelatedTests <files>`.
 - a command with `{tests}` (mapped test files, e.g. sibling `*.spec.ts`) or `{files}` (the changed
-  files), e.g. `"npx ng test --watch=false --include {tests}"`.
+  files), e.g. `"npx ng test --watch=false --include {tests}"`. As for `{target}`, a flag glued to the
+  placeholder repeats per item (`--include={tests}` becomes one `--include=<spec>` per test), inside
+  `sh -c '…'` too.
 - `angular` was removed. A project that needs framework-aware selection sets `gate.affected` to its
   own command template (above); a config that still says `"angular"` is a configuration error that says so.
 - `testOne` (mapped test files through `commands.testOne`) or `full` (the `test` slot).

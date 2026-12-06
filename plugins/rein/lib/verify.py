@@ -696,7 +696,7 @@ def expand_verifications(verifications, commands: dict | None = None) -> dict:
                                 "Verification as a backticked command" % ", ".join(targets))
                 out["run"] = []
                 return out
-            command = _affected.expand_target(template, targets)
+            command = _affected.expand(template, "{target}", targets)
             refused = verification_refusal(command)
             if refused:
                 out["notRun"].append({"raw": raw, "why": "refused: %s" % refused})

@@ -9,7 +9,8 @@ from flow.config.json, per language, or is detected:
 - `pytest`: changed test files, plus tests mapped from each changed module by
   name (`tests/**/test_<module>.py`, preferring a directory that mirrors the
   module's), plus tests that import the module (a grep of its dotted path).
-  They run through `commands.testOne`, `{target}` receiving every file (a flag glued to it is repeated per file).
+  They run through `commands.testOne`, `{target}` receiving every file (a flag glued to it is repeated per file,
+  as for `{tests}` and `{files}` below).
 - `vitest` / `jest`: the runner's own dependency graph (`vitest related --run`,
   `jest --findRelatedTests`) over the changed source files. Detected only when the
   repo's test command (or the package script it names) is exactly one direct
@@ -420,26 +421,26 @@ def _quoted_segments(word: str) -> list:
     return segments
 
 
-def _is_script(word: str) -> bool:
-    """`{target}` sits in a quoted string that holds more than the placeholder and flag-like glue:
+def _is_script(word: str, placeholder: str) -> bool:
+    """The placeholder sits in a quoted string that holds more than itself and flag-like glue:
     a script (`sh -c 'pytest {target}'`), one argument whatever the number of files."""
-    return any("{target}" in seg and re.search(r"\s", seg.replace("{target}", ""))
+    return any(placeholder in seg and re.search(r"\s", seg.replace(placeholder, ""))
                for seg in _quoted_segments(word))
 
 
-def _fill(word: str, value: str, prequoted: bool = False) -> str:
-    """`word` with `{target}` replaced by `value`, escaped for the quoting it sits in. `value` is a
+def _fill(word: str, placeholder: str, value: str, prequoted: bool = False) -> str:
+    """`word` with the placeholder replaced by `value`, escaped for the quoting it sits in. `value` is a
     path, or with `prequoted` text already quoted for a shell (several paths for a script)."""
     out, quote, i = [], None, 0
     while i < len(word):
-        if word.startswith("{target}", i):
+        if word.startswith(placeholder, i):
             if quote == "'":
                 out.append(value.replace("'", "'\\''"))
             elif quote == '"':
                 out.append(re.sub(r'(["\\$`])', r"\\\1", value))
             else:
                 out.append(value if prequoted else shlex.quote(value))
-            i += len("{target}")
+            i += len(placeholder)
             continue
         c = word[i]
         if quote:
@@ -470,7 +471,7 @@ def _escape(text: str, quote: str) -> str:
     return text.replace("'", "'\\''") if quote == "'" else re.sub(r'(["\\$`])', r"\\\1", text)
 
 
-def _expand_script(word: str, targets: list) -> str:
+def _expand_script(word: str, placeholder: str, items: list) -> str:
     """A word with a quoted script (`sh -c 'ng test --include={target}'`): each script that holds the
     placeholder beside other words is expanded as a command line of its own (so a glued flag repeats,
     a loose placeholder joins), then quoted again for the quote around it."""
@@ -482,8 +483,8 @@ def _expand_script(word: str, targets: list) -> str:
             while j < len(word) and word[j] != c:
                 j += 2 if (c == '"' and word[j] == "\\") else 1
             content = word[i + 1:j]
-            if "{target}" in content and re.search(r"\s", content.replace("{target}", "")):
-                inner = expand_target(_unescape(content, c), targets)
+            if placeholder in content and re.search(r"\s", content.replace(placeholder, "")):
+                inner = expand(_unescape(content, c), placeholder, items)
                 out.append(c + _escape(inner, c) + c)
             else:
                 out.append(word[i:j + 1])
@@ -496,28 +497,28 @@ def _expand_script(word: str, targets: list) -> str:
             while j < len(word) and word[j] not in "'\"\\":
                 j += 1
             chunk = word[i:j]
-            out.append(_fill(chunk, _quoted(targets), prequoted=True) if "{target}" in chunk else chunk)
+            out.append(_fill(chunk, placeholder, _quoted(items), prequoted=True) if placeholder in chunk else chunk)
             i = j
     return "".join(out)
 
 
-def expand_target(template: str, targets: list) -> str:
-    """`template` with its `{target}` given every file, judged per shell word. A word that is just
-    `{target}` becomes the files joined by spaces (`pytest -q a b`); a word that carries it glued to
-    something (`--include={target}`, `--include="{target}"`) is repeated whole per file, each file
-    escaped for the quoting around it; one inside a quoted script (`sh -c 'pytest {target}'`) is
-    replaced there once by all the files. Operators (`;`, `&&`, `|`...) and every other word stay as
+def expand(template: str, placeholder: str, items: list) -> str:
+    """`template` with `placeholder` (`{target}`, `{tests}` or `{files}`) given every item, judged per shell
+    word. A word that is just the placeholder becomes the items joined by spaces (`pytest -q a b`); a word
+    that carries it glued to something (`--include={tests}`, `--include="{tests}"`) is repeated whole per
+    item, each escaped for the quoting around it; one inside a quoted script (`sh -c 'pytest {target}'`)
+    is replaced there once by all the items. Operators (`;`, `&&`, `|`...) and every other word stay as
     written."""
     out = []
     for text, is_word in _shell_words(template):
-        if not is_word or "{target}" not in text:
+        if not is_word or placeholder not in text:
             out.append(text)
-        elif text == "{target}":
-            out.append(_quoted(targets))
-        elif _is_script(text):  # one script argument: the script is expanded as a command of its own
-            out.append(_expand_script(text, targets))
+        elif text == placeholder:
+            out.append(_quoted(items))
+        elif _is_script(text, placeholder):  # one script argument: the script is expanded as a command of its own
+            out.append(_expand_script(text, placeholder, items))
         else:
-            out.append(" ".join(_fill(text, t) for t in targets))
+            out.append(" ".join(_fill(text, placeholder, item) for item in items))
     return "".join(out)
 
 
@@ -586,7 +587,7 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
                 targets = sorted(set(targets) | set(py))
         if why:
             return full(why)
-        return run(targets, expand_target(one, targets), one)
+        return run(targets, expand(one, "{target}", targets), one)
     if how in ("vitest", "jest"):
         sources, why = _js_sources(base, rel)
         if why:
@@ -596,7 +597,7 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
             template = "%s%s vitest related --run {files}" % (prefix, runner)
         else:
             template = "%s%s jest --findRelatedTests {files}" % (prefix, runner)
-        return run(sources, template.replace("{files}", _quoted(sources)), template)
+        return run(sources, expand(template, "{files}", sources), template)
     if "{tests}" in how or "{files}" in how:
         if "{tests}" in how:
             targets = _sibling_tests(base, rel)
@@ -605,10 +606,10 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
                 if why:
                     return full(why)
                 targets = sorted(set(targets) | set(py))
-            return run(targets, how.replace("{tests}", _quoted(targets)), how)
+            return run(targets, expand(how, "{tests}", targets), how)
         if any(not os.path.isfile(os.path.join(base, path)) for path in rel):
             return full("the affected-test command cannot represent removed or missing paths")
-        return run(rel, how.replace("{files}", _quoted(rel)), how)
+        return run(rel, expand(how, "{files}", rel), how)
     return full("unknown gate.affected strategy %r" % how)
 
 
