@@ -6,6 +6,7 @@ exactly is answered from it, and every other question is the owner's, as it alwa
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -77,7 +78,7 @@ class BriefCase(ShipCase):
     def fresh(self):
         """Another run in the same project. Never `setUp()` again: it would stack its patches of the
         module (ShipCase saves what it replaces), and the second restore would leave them in place."""
-        shutil.rmtree(os.path.join(self.root, ".rein"), ignore_errors=True)
+        shutil.rmtree(_state.folder(self.root), ignore_errors=True)
 
     def state(self):
         return ss.load(self.state_file)

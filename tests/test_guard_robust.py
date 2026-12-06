@@ -7,6 +7,7 @@ now, and any error inside the guard is reported as the environment's (126), not 
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil

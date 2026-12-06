@@ -9,6 +9,7 @@ of -- is the agent's or Orca's to provide; this is detection.)"""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -209,8 +210,8 @@ class Ship(ShipCase):
         with open(os.path.join(self.root, ".gitignore"), "w") as fh:
             fh.write(".rein/\n")
         make_repo(self.root, hook=False)  # the plan root is a checkout the guard watches
-        os.makedirs(os.path.join(self.root, ".rein", "ship"), exist_ok=True)
-        with open(os.path.join(self.root, ".rein", "ship", "other.json"), "w") as fh:
+        os.makedirs(_state.ship(self.root), exist_ok=True)
+        with open(os.path.join(_state.ship(self.root), "other.json"), "w") as fh:
             json.dump({"change": "other", "plan_path": other, "tasks": {
                 t: {"id": t, "status": "done" if t in done else "pending"} for t in ("T001", "T002")}}, fh)
         fake = FakeOrca(self.root, repos=("proxima-api",))

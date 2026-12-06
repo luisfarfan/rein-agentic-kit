@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import importlib.util
 import os
 import unittest

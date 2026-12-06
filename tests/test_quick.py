@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import unittest
@@ -154,7 +155,6 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(rec["audit_rounds"], 0)
         self.assertEqual(rec["started_at"], 1700000000.0)
         self.assertEqual(rec["base_sha"], "abc123")
-        self.assertEqual(quick.RECORD, ".rein/quick.json")
 
 
 class FakeResult:

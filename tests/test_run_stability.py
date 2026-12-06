@@ -4,6 +4,7 @@ Deterministic: no agent, no network. tests/test_check_evidence.py covers the sam
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import ast
 import json
 import os

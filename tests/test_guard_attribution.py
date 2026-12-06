@@ -9,6 +9,7 @@ owner when the caller asks for one, never a failure and never silence."""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import shutil
 import subprocess

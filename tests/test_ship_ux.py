@@ -5,6 +5,7 @@ A fake runner records argv and answers like Orca; nothing shells out to `orca`.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import io
 import json
 import os
@@ -353,7 +354,7 @@ class TestAnswerList(UxCase):
 
     def test_a_corrupt_state_file_is_left_alone(self):
         self.write_state("demo", {"g1": "question"})
-        bad = os.path.join(self.root, ".rein", "ship", "bad.json")
+        bad = os.path.join(_state.ship(self.root), "bad.json")
         with open(bad, "w") as fh:
             fh.write("{nope")
         fake = FakeOrca(gates=[_gate("g1")])

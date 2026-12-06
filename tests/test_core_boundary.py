@@ -7,6 +7,7 @@ the boundary was crossed (`verify` imported `ship` inside a function).
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import ast
 import json
 import os
@@ -124,16 +125,15 @@ class TestCoreCommandsLoadNoDriver(unittest.TestCase):
             ship.run_ship = saved
 
 
-class TestSharedRulesStayOneRule(unittest.TestCase):
-    """What the core now owns for itself must give the answers the driver gave."""
-
-    def test_the_ship_state_path_is_one_rule(self):
-        import gate_log
+class TestDriverStateIsOutsideEveryCheckout(unittest.TestCase):
+    def test_no_driver_state_path_is_under_the_checkout_it_describes(self):
+        import guard
+        import quick_driver
         import ship_state
-        for change in ("add-cart", "a/b", "..", ".", "", "x y!"):
-            self.assertEqual(ship_state.state_path("/r", change), gate_log.ship_state_path("/r", change))
-        self.assertEqual(gate_log.ship_state_path("/r", "add-cart"),
-                         os.path.join("/r", ".rein", "ship", "add-cart.json"))
+        for path in (ship_state.state_path("/r", "add-cart"), ship_state.answers_dir("/r", "add-cart"),
+                     guard.accept_file("/r"), quick_driver.record_path("/r"), quick_driver.report_path("/r")):
+            self.assertFalse(os.path.realpath(path).startswith(os.path.realpath("/r") + os.sep), path)
+            self.assertTrue(path.startswith(ship_state.state_home() + os.sep), path)
 
 
 if __name__ == "__main__":

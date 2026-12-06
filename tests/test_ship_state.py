@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import tempfile
@@ -154,14 +155,13 @@ class PersistenceTests(unittest.TestCase):
                 ship_state.load(p)
 
     def test_state_path_is_per_change(self):
-        self.assertEqual(
-            ship_state.state_path("/r", "add-cart"), os.path.join("/r", ".rein", "ship", "add-cart.json"))
+        self.assertEqual(ship_state.state_path("/r", "add-cart"), os.path.join(_state.ship("/r"), "add-cart.json"))
         self.assertNotEqual(ship_state.state_path("/r", "a"), ship_state.state_path("/r", "b"))
 
     def test_state_path_cannot_escape_the_ship_directory(self):
         for change in ("../x", "a/b", "..", "", "."):
             path = ship_state.state_path("/r", change)
-            self.assertEqual(os.path.dirname(path), os.path.join("/r", ".rein", "ship"), change)
+            self.assertEqual(os.path.dirname(path), _state.ship("/r"), change)
 
     def test_from_plan_prefers_the_requested_change_name(self):
         plan = _plan(_task("T001"), change="")

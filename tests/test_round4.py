@@ -7,6 +7,7 @@ glued to {target} repeats per file inside `sh -c '...'` too. M2 the acceptance i
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import subprocess

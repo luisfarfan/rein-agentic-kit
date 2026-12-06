@@ -3,6 +3,7 @@ quick close, R4 report delivered once."""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import contextlib
 import io
 import json
@@ -24,7 +25,7 @@ from orca_client import OrcaClient  # noqa: E402
 from test_guard import commit, make_repo, run_git  # noqa: E402
 from test_guard_attribution import other_session_commit  # noqa: E402
 from test_guard_outside import write  # noqa: E402
-from test_quick_close_record import RefusesUntracked  # noqa: E402
+from test_quick_close_record import WatchesTheRecord  # noqa: E402
 from test_quick_inbox import Case, Orca  # noqa: E402
 from test_ship_done import QuickCloseBase  # noqa: E402
 
@@ -136,7 +137,7 @@ class R3(QuickCloseBase):
         self.record(path)
         self.assertEqual(quick_inbox.report(path, "Final report; tests pass", say=lambda *_: None), 0)
 
-        class Strict(RefusesUntracked):
+        class Strict(WatchesTheRecord):
             def __call__(self, argv):
                 if argv[1:3] == ["worktree", "rm"]:
                     wt = argv[4][len("path:"):]
@@ -151,14 +152,14 @@ class R3(QuickCloseBase):
         self.assertEqual(code, 0, self.text())
         self.assertIn("removed worktree %s" % path, self.text())
 
-    def test_a_failed_remove_puts_the_report_back(self):
+    def test_a_failed_remove_keeps_the_report(self):
         from test_ship_done import FakeOrca
         path, _ = self.linked("fix")
         self.record(path)
         quick_inbox.report(path, "Final report", say=lambda *_: None)
         code, _ = self.close(arg=path, orca=FakeOrca(fail_rm=(path,)))
         self.assertEqual(code, 126)
-        with open(os.path.join(path, ".rein", "quick-report.md")) as fh:
+        with open(_state.report(path)) as fh:
             self.assertIn("Final report", fh.read())
 
 

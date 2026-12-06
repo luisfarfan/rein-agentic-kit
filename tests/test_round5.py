@@ -5,6 +5,7 @@ A  the outside guard watches the checkouts of the task (a quick's repo, a plan's
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import contextlib
 import io
 import json
@@ -360,7 +361,7 @@ class WatchAndOldQuestions(InboxCase):
     `rein quick ask --replaces` does; watch leaves the records of quicks that are fine alone."""
 
     def bytes_of(self):
-        with open(os.path.join(self.ws, _quick.RECORD), "rb") as fh:
+        with open(_state.record(self.ws), "rb") as fh:
             return fh.read()
 
     def watch(self, workspaces=None):
@@ -377,11 +378,11 @@ class WatchAndOldQuestions(InboxCase):
     def test_the_record_of_a_quick_that_is_fine_is_not_rewritten_by_a_watch(self):
         write(self.ws, "src.py", "x = 1\n")  # edits in progress: a sign of work
         before = self.bytes_of()
-        mtime = os.stat(os.path.join(self.ws, _quick.RECORD)).st_mtime_ns
+        mtime = os.stat(_state.record(self.ws)).st_mtime_ns
         for _ in range(3):
             self.watch()
         self.assertEqual(self.bytes_of(), before)
-        self.assertEqual(os.stat(os.path.join(self.ws, _quick.RECORD)).st_mtime_ns, mtime)
+        self.assertEqual(os.stat(_state.record(self.ws)).st_mtime_ns, mtime)
 
     def test_a_question_is_announced_once_then_listed_as_still_open(self):
         quick_inbox.ask(self.ws, "¿payload?", now=lambda: 9e9, say=self.out.append)
@@ -449,8 +450,7 @@ class WatchAndOldQuestions(InboxCase):
         run_git(other, "commit", "-q", "--allow-empty", "-m", "base")
         sha = run_git(other, "rev-parse", "HEAD").strip()
         record = _quick.new_record("api", other, "develop", sha, "codex", "gpt", "otra", "", 1.0)
-        os.makedirs(os.path.join(other, ".rein"))
-        with open(os.path.join(other, _quick.RECORD), "w") as fh:
+        with open(_state.record(other), "w") as fh:
             json.dump(record, fh)
         quick_inbox.report(other, "listo: cambié x", now=lambda: 5.0, say=self.out.append)
         code, out = self.watch([self.ws, other])
@@ -529,13 +529,12 @@ class ResolveIdentity(InboxCase):
         run_git(path, "init", "-q")
         run_git(path, "commit", "-q", "--allow-empty", "-m", "base")
         sha = run_git(path, "rev-parse", "HEAD").strip()
-        os.makedirs(os.path.join(path, ".rein"))
-        with open(os.path.join(path, _quick.RECORD), "w") as fh:
+        with open(_state.record(path), "w") as fh:
             json.dump(_quick.new_record("api", path, "develop", sha, "codex", "gpt", "otra", "", 1.0), fh)
         return path
 
     def state(self, path):
-        with open(os.path.join(path, _quick.RECORD)) as fh:
+        with open(_state.record(path)) as fh:
             return json.load(fh).get("questions", [])
 
     def cli(self, argv, cwd, worktrees):

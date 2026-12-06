@@ -43,6 +43,7 @@ import hashlib
 import tempfile
 
 import detect as _detect
+import ship_state as _ship_state
 
 
 class GuardError(RuntimeError):
@@ -759,7 +760,8 @@ def unmatched_accepts(accept, accepted) -> list:
 
 
 def accept_file(root: str) -> str:
-    return os.path.join(root, ".rein", "outside-accept.json")
+    """The owner's acceptances for the plan root `root`: in the drivers' state folder, never in a checkout."""
+    return os.path.join(_ship_state.checkout_dir(root), "outside-accept.json")
 
 
 def load_accepts(root: str) -> dict:

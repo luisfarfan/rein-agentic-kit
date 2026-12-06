@@ -6,6 +6,7 @@ list plus the state mutation. Nothing here touches Orca, a clock or a disk.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import unittest

@@ -6,6 +6,7 @@ Every key is opt-in. The first group pins how they are read and refused when mal
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil

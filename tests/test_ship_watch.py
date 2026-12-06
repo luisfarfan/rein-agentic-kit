@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import io
 import os
 import sys
@@ -44,7 +45,7 @@ class WatchCase(UxCase):
         ship_state.save(state, path)
 
     def seen(self, change="demo"):
-        with open(os.path.join(self.root, ".rein", "ship", change + ".seen"), encoding="utf-8") as fh:
+        with open(os.path.join(_state.ship(self.root), change + ".seen"), encoding="utf-8") as fh:
             return fh.read().split()
 
 
@@ -73,7 +74,7 @@ class TestWatchGates(WatchCase):
             code, out = self.watch(fake)
             self.assertEqual(code, 0, out)
             self.assertIn("PENDING g1 (question)", out)
-        self.assertFalse(os.path.exists(os.path.join(self.root, ".rein", "ship", "demo.seen")))
+        self.assertFalse(os.path.exists(os.path.join(_state.ship(self.root), "demo.seen")))
 
     def test_an_ignored_queued_answer_reappears_once_its_file_is_gone(self):
         self.write_state("demo", {"g1": "question"})

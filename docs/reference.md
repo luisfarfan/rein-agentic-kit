@@ -28,7 +28,7 @@ rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run 
                  # fail alone: a GATE<n>-<repo> fix task) or INCONCLUSIVE (you decide).
                  # Gates run in the background: the loop keeps handling workers, gates and
                  # answers meanwhile. taskTimeoutMinutes covers a task's gating too.
-                 # Resumes from <root>/.rein/ship/<change>.json. --dry-run prints every orca call
+                 # Resumes from its state file (outside every checkout; see "Where the drivers keep their state"). --dry-run prints every orca call
                  # and runs nothing. Never pushes, merges or deploys.
                  # --agent alone uses that agent's default model; --model needs --agent.
                  # Exit: 0 shipped and approved · 1 failed tasks or rejected audit
@@ -45,8 +45,8 @@ rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
                  # No text: list the owner gates a running ship is waiting on (question,
                  # options). With text: resolve one (option gates take one of their options,
                  # case-insensitive). Never touches the ship state; the driver picks it up. From inside
-                 # another Orca terminal (which Orca fences) the answer is queued under
-                 # .rein/ship/<change>.answers/ and the driver applies it within ~15 s.
+                 # another Orca terminal (which Orca fences) the answer is queued next to the run's
+                 # state and the driver applies it within ~15 s.
                  # Exit: 0 ok (listing with nothing pending prints `no questions pending` and is still 0) ·
                  # 1 Orca error, or text given with no question pending · 2 usage (ambiguous or invalid)
                  # A listing also prints `status:` lines for automatic capacity waits: not questions.
@@ -66,7 +66,7 @@ rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip 
                  # --skip hides deferred gate ids (FINISHED/STOPPED/new gates still wake it).
                  # --once polls once: exit 1 if nothing pending · 126 Orca cannot be asked · 2 usage
 rein accept-outside [--root <plan repo>] (--path <abs path> | --commit <sha>)...
-                 # ship: record, in <plan repo>/.rein/outside-accept.json, that a change in a watched
+                 # ship: record, in the plan repo's state folder, that a change in a watched
                  # checkout is another session's work, so no task of that plan is held for it.
                  # Verified when each task is judged, and logged (see "Writes outside the worktree")
 rein done <change> [--root <plan repo>] [--dry-run] [--yes]
@@ -87,7 +87,7 @@ rein quick "<sentence>" [--repo <name>] [--base <branch>] [--here [--dirty-ok]] 
                  # uncommitted work). --allow-config: the gate config this task may change.
                  # Never pushes or merges. Exit: 0 started · 1 failed · 2 usage · 126 environment
 rein quick ask "<question>" [--replaces q1]
-                 # run by that agent when it needs the owner: the question goes to .rein/quick.json;
+                 # run by that agent when it needs the owner: the question goes to the task's record;
                  # it then waits. Start the question with its class, `operational:` · `scope:` ·
                  # `product:` (see "The project brief and worker questions"). --replaces closes its own earlier open question (it must exist and
                  # be open here, else exit 2 and nothing is recorded)
@@ -101,8 +101,8 @@ rein quick watch [<path or quick-<slug>>] [--once]
                  # (no sign of work 10 minutes after launch); prints it, exit 0. --once exits 1
                  # when nothing is pending and lists what was told and is still open as STILL OPEN
 rein quick report "<text or file>"
-                 # run by that agent when it finishes: its report, kept in .rein/quick.json
-                 # (and .rein/quick-report.md); `rein quick watch` prints it (REPORT)
+                 # run by that agent when it finishes: its report, kept in the task's record
+                 # (and quick-report.md next to it); `rein quick watch` prints it (REPORT)
 rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
                  # run by that agent on "listo": lint/typecheck plus the tests the change reaches
                  # (gate.affected), stopping at the first failure, with gate.env;
@@ -256,10 +256,27 @@ repository's own `flow.config.json`.
 
 ### Plan roots in a temporary directory
 
-`rein ship` keeps its state, gate log and answers in `<root>/.rein/`; a root under `/tmp`,
-`/private/tmp`, `/var/folders` or `$TMPDIR` loses all of it on reboot. `rein ship` refuses such a
+A plan root under `/tmp`, `/private/tmp`, `/var/folders` or `$TMPDIR` is deleted on reboot, with the plan
+and the path its run is keyed by. `rein ship` refuses such a
 root unless you pass `--allow-temp-root`; `rein quick` (from a temp checkout) and
 `rein plan --check --root` warn.
+
+### Where the drivers keep their state
+
+Everything `rein ship` and `rein quick` decide from is kept outside every checkout, under
+`$REIN_STATE_DIR` (default `~/.claude/rein/state`), in one folder per checkout named
+`<folder name>-<hash of its real path>`:
+
+- a plan root: `ship/<change>.json` (the run), `ship/<change>.answers/` (queued owner answers),
+  `ship/<change>.gates.jsonl` (the driver's gate log), `ship/archive/` (closed runs) and
+  `outside-accept.json` (`rein accept-outside`);
+- a quick workspace: `quick.json` (the record: base commit, questions, the audit the driver ran) and
+  `quick-report.md`.
+
+Nothing under a worktree's or the plan root's `.rein/` is read as driver state. What still lives in a
+checkout: review episodes (`.rein/reviews/`, written by `rein review record` in the audit worktree) and the
+`human_review` sheets (`<plan root>/.rein/review/<change>/`). Moving or renaming a plan root or a workspace
+changes its folder: finish or close its runs first.
 
 ### Provider selection and capacity
 
@@ -493,7 +510,7 @@ arrived by a merge) is a visible `guard warning`.
 - **Certain** (the file really differs) — not the agent's to revert if it is another session's work (a
   legitimate integration, a regenerated file): the owner names it. `rein quick done --accept-path
   /abs/checkout/path --accept-commit <sha>` (repeatable) and, for ship, `rein accept-outside --root
-  <plan repo> --path … --commit …` (stored in `<plan repo>/.rein/outside-accept.json`, applied when each
+  <plan repo> --path … --commit …` (stored in the plan repo's state folder, applied when each
   task is judged) accept exactly those paths and commits, **only if they are real changes at that
   moment**; anything else named is itself a red verdict, and a commit prefix needs 7+ characters. A
   path's identity is its checkout plus its git entry, without resolving a final symlink: accepting link
@@ -788,7 +805,7 @@ none` is the recorded waiver), for a line that looks like `Risk` and is not read
    if the fetch fails it uses the stored `origin/<base>` as it was, or the local branch when there is no
    remote one, and says so — or, with `--here`,
    uses your checkout on its current branch, even a local-only one (`--dirty-ok` if it has uncommitted
-   work) — launches the agent in a tab and writes `.rein/quick.json`. It snapshots the watched
+   work) — launches the agent in a tab and writes the task's record (in the state folder, not in the worktree). It snapshots the watched
    checkouts for the guard. Two repos in one sentence: use `/rein:rein-plan` instead.
 2. **Talk to it.** The agent asks through `rein quick ask`, never only in its terminal. `rein quick
    watch` (run it in the background) prints what needs you — a **QUESTION**, a **REPORT** (the agent's
@@ -814,7 +831,7 @@ none` is the recorded waiver), for a line that looks like `Risk` and is not read
 ## Which REIN wrote a record
 
 Every record REIN writes names its version, additively: `reinVersion` in the ship state
-(`.rein/ship/<change>.json`, the REIN that last saved it), each gate-log line and `.rein/quick.json`;
+(the REIN that last saved it), each gate-log line and the quick record;
 `rein_version` in a review episode (`.rein/reviews/*/episode.json`, whose other keys are unchanged).
 `ship_state.load` only reads: a state it cannot read, including one with a field this REIN does not know, raises
 `ShipStateCorrupt` and stays where it is (the driver refuses to start a second Run over it; move it aside to start over).

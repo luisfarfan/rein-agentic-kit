@@ -8,6 +8,7 @@ and `[full]` lines do not run at the task tier but are owed at the repo's full g
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import sys

@@ -3,6 +3,7 @@ for quick done nor ship; R2 a placeholder inside a shell script string is substi
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import subprocess
 import sys

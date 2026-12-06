@@ -13,6 +13,7 @@ glob over what actually ships, not a restatement of it.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import glob
 import os
 import unittest

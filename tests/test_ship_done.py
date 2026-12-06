@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -197,8 +198,7 @@ class DoneTests(Env):
     def test_rein_dir_is_not_dirty(self):
         root = self.plan_repo()
         wt = self.worktree()
-        os.makedirs(os.path.join(wt, ".rein"))
-        with open(os.path.join(wt, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(wt), "w") as fh:
             fh.write("{}")
         self.state(root, {"api": wt})
         code, orca = self.run_done(root)
@@ -246,7 +246,7 @@ class DoneTests(Env):
         self.assertEqual(git(root, "log", "-1", "--format=%s").strip(), "ignore", "the plan repo gets no commit")
         self.assertEqual(git(root, "status", "--porcelain").strip(), "")
         self.assertFalse(os.path.exists(ship_state.state_path(root, CHANGE)))
-        self.assertTrue(os.path.isfile(os.path.join(root, ".rein", "ship", "archive", CHANGE + ".json")))
+        self.assertTrue(os.path.isfile(os.path.join(_state.ship(root), "archive", CHANGE + ".json")))
         self.assertFalse(os.path.exists(ship_state.answers_dir(root, CHANGE)))
 
 
@@ -297,8 +297,7 @@ class DoneTests(Env):
 class QuickCloseBase(Env):
     def record(self, workspace, base="develop", at_base=True):
         sha = git(workspace, "rev-parse", "HEAD").strip()
-        os.makedirs(os.path.join(workspace, ".rein"), exist_ok=True)
-        with open(os.path.join(workspace, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(workspace), "w") as fh:
             json.dump({"repo": "api", "workspace": workspace, "base": base, "base_sha": sha}, fh)
 
     def quick_wt(self, name="quick-fix"):
@@ -337,7 +336,7 @@ class QuickCloseTests(QuickCloseBase):
         code, orca = self.close(arg=path)
         self.assertEqual(code, 1)
         self.assertEqual(orca.rm_paths(), [])
-        self.assertTrue(os.path.isfile(os.path.join(path, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(path)))
 
     def test_unmerged_blocks(self):
         path, _ = self.linked("fix")
@@ -362,7 +361,7 @@ class QuickCloseTests(QuickCloseBase):
         code, orca = self.close(arg=main)
         self.assertEqual(code, 0, self.text())
         self.assertEqual(orca.rm_paths(), [])
-        self.assertFalse(os.path.exists(os.path.join(main, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(main)))
         self.assertTrue(os.path.isdir(main))
 
     def test_here_record_unmerged_is_kept(self):
@@ -373,7 +372,7 @@ class QuickCloseTests(QuickCloseBase):
         commit_file(main, "new.txt")
         code, _ = self.close(arg=main)
         self.assertEqual(code, 1)
-        self.assertTrue(os.path.isfile(os.path.join(main, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(main)))
 
     def test_no_argument_scans_orca_worktrees_and_cwd(self):
         a, _ = self.linked("a")
@@ -390,8 +389,8 @@ class QuickCloseTests(QuickCloseBase):
         code, orca = self.close(cwd=here, orca=orca)
         self.assertEqual(code, 1)
         self.assertEqual(orca.rm_paths(), [a])
-        self.assertFalse(os.path.exists(os.path.join(here, ".rein", "quick.json")))
-        self.assertTrue(os.path.isfile(os.path.join(b, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(here)))
+        self.assertTrue(os.path.isfile(_state.record(b)))
         self.assertIn(b, self.text())
 
     def test_argument_by_name(self):
@@ -408,14 +407,14 @@ class QuickCloseTests(QuickCloseBase):
         code, orca = self.close(arg=a, dry=True)
         self.assertEqual(code, 0)
         self.assertEqual(orca.rm_paths(), [])
-        self.assertTrue(os.path.isfile(os.path.join(a, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(a)))
 
     def test_orca_error_is_126(self):
         a, _ = self.linked("a")
         self.record(a)
         code, _ = self.close(arg=a, orca=FakeOrca(fail_rm=(a,)))
         self.assertEqual(code, 126)
-        self.assertTrue(os.path.isfile(os.path.join(a, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(a)))
 
     def test_unknown_argument(self):
         code, _ = self.close(arg="nope")
@@ -606,14 +605,14 @@ class NoiseTests(Env):
         path = os.path.join(self.tmp, "quick-x")
         git(main, "worktree", "add", "-q", "-b", "quick-x", path, "origin/develop")
         sha = git(path, "rev-parse", "HEAD").strip()
-        self.write(path, ".rein/quick.json", json.dumps({"base": "ship/some-change", "base_sha": "0" * 40}))
+        _state.write_record(path, json.dumps({"base": "ship/some-change", "base_sha": "0" * 40}))
         client = OrcaClient(executable="ORCA", runner=FakeOrca())
         code = ship_done.run_quick_close(path, client, cwd=self.tmp, say=self.say)
         self.assertEqual(code, 0, self.text())
         self.assertIn("origin/develop", self.text())
         # an unmerged commit still blocks under the fallback ref
         self.out.clear()
-        self.write(path, ".rein/quick.json", json.dumps({"base": "ship/some-change", "base_sha": "0" * 40}))
+        _state.write_record(path, json.dumps({"base": "ship/some-change", "base_sha": "0" * 40}))
         commit_file(path, "new.txt")
         code = ship_done.run_quick_close(path, client, cwd=self.tmp, say=self.say)
         self.assertEqual(code, 1)
@@ -711,8 +710,7 @@ class MergeIntegrationTests(Env):
         path = os.path.join(self.tmp, "quick-m")
         git(main, "worktree", "add", "-q", "-b", "quick-m", path, "origin/develop")
         sha = git(path, "rev-parse", "HEAD").strip()
-        os.makedirs(os.path.join(path, ".rein"))
-        with open(os.path.join(path, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(path), "w") as fh:
             json.dump({"base": "develop", "base_sha": sha}, fh)
         self.advance_develop()
         git(path, "fetch", "-q", "origin")
@@ -724,7 +722,7 @@ class MergeIntegrationTests(Env):
         client = OrcaClient(executable="ORCA", runner=FakeOrca())
         code = ship_done.run_quick_close(path, client, cwd=self.tmp, say=self.say)
         self.assertEqual(code, 1, self.text())
-        self.assertTrue(os.path.isfile(os.path.join(path, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(path)))
 
     def no_merge_tree(self, path, *args):
         if args[:1] == ("merge-tree",):
@@ -824,7 +822,7 @@ class WarningScopeTests(QuickCloseBase):
         code, orca = self.close(arg=main)
         self.assertEqual(code, 0, self.text())
         self.assertNotIn("WARNING", self.text())
-        self.assertFalse(os.path.exists(os.path.join(main, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(main)))
         self.assertTrue(os.path.isfile(os.path.join(main, ".env")))
 
     def test_warnings_of_a_kept_target_do_not_block_others(self):
@@ -854,7 +852,7 @@ class WarningScopeTests(QuickCloseBase):
         self.assertEqual(orca.rm_paths(), [c])
         self.assertIn("WARNING", self.text())
         self.assertIn("--yes", self.text())
-        self.assertTrue(os.path.isfile(os.path.join(a, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(a)))
 
     def test_os_junk_is_not_warned(self):
         a, _ = self.linked("a")
@@ -901,7 +899,7 @@ class QuickCloseSafetyTests(QuickCloseBase):
         code, orca = self.close(arg=path)
         self.assertEqual(code, 0, self.text())
         self.assertEqual(orca.rm_paths(), [])
-        self.assertFalse(os.path.exists(os.path.join(path, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(path)))
         self.assertTrue(os.path.isdir(path))
 
     def test_orca_main_flag_never_removed(self):

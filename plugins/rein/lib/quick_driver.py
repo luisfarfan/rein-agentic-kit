@@ -1,7 +1,7 @@
 """Quick lane driver: `rein quick "<sentence>"`.
 
 Resolves the repo, picks the implementer by quota, checks the workspace,
-launches the agent through Orca and writes `.rein/quick.json`. Every
+launches the agent through Orca and writes the task's record (`record_path`). Every
 decision comes from `quick.py` and `quota.py`; this module owns the side
 effects: Orca calls, git and the record. `done_quick` closes the task: the
 light gate, the audit of risky changes and the summary.
@@ -15,7 +15,6 @@ the owner must decide), 2 no quick task here, 126 not a verdict on the code
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import shlex
@@ -48,6 +47,7 @@ import risk as _risk
 import quota
 import ship
 import ship_decide
+import ship_state as _ship_state
 import verify
 from orca_client import OrcaClient, OrcaError
 from version import VERSION as REIN_VERSION
@@ -175,43 +175,37 @@ def _braked_lines(limits: dict, threshold: float, max_pct: float, preferred=()) 
     return lines
 
 
-def _exclude_file(git: Callable[..., tuple], workspace: str) -> str:
-    """The exclude file git reads for `workspace`; in a linked worktree that is the
-    common dir's, not `<workspace>/.git/info/exclude` (there `.git` is a file)."""
-    code, out = git(workspace, "rev-parse", "--git-path", "info/exclude")
-    found = out.strip() if code == 0 else ""
-    if not found:
-        return "%s/.git/info/exclude" % workspace
-    return os.path.join(workspace, found)  # a relative answer is relative to the workspace
+def record_path(workspace: str) -> str:
+    """The quick task's record: in the drivers' state folder for this workspace, never inside it. What
+    `done` decides from (the base, the audit the driver ran) is not a file the agent's worktree holds."""
+    return os.path.join(_ship_state.checkout_dir(workspace), "quick.json")
+
+
+def report_path(workspace: str) -> str:
+    """The agent's report as a file (`rein quick report`), next to the record."""
+    return os.path.join(_ship_state.checkout_dir(workspace), "quick-report.md")
+
+
+def has_record(workspace: str) -> bool:
+    return os.path.isfile(record_path(workspace))
 
 
 def _write_record(workspace: str, record: dict) -> None:
     """Replace the record atomically. Call it under `record_lock`, or through `update_record`."""
-    folder = os.path.join(workspace, ".rein")
+    folder = os.path.dirname(record_path(workspace))
     os.makedirs(folder, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".quick.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({**record, "reinVersion": REIN_VERSION}, fh, indent=2)
             fh.write("\n")
-        os.replace(tmp, os.path.join(workspace, quick.RECORD))
+        os.replace(tmp, record_path(workspace))
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
-
-
-def _lock_path(workspace: str) -> str:
-    """The record's lock: in the checkout's git dir (gone with the worktree, never an untracked file
-    in the tree that would stop `orca worktree rm`); else in the temp dir, keyed by the path."""
-    code, out = run_git(workspace, "rev-parse", "--git-path", "rein-quick.lock")
-    found = out.strip() if code == 0 else ""
-    if found:
-        return found if os.path.isabs(found) else os.path.join(workspace, found)
-    digest = hashlib.sha256(os.path.realpath(workspace).encode("utf-8")).hexdigest()[:16]
-    return os.path.join(tempfile.gettempdir(), "rein-quick-%s.lock" % digest)
 
 
 @contextlib.contextmanager
@@ -221,7 +215,8 @@ def record_lock(workspace: str):
     fh = None
     if fcntl is not None:
         try:
-            fh = open(_lock_path(workspace), "a")
+            os.makedirs(os.path.dirname(record_path(workspace)), exist_ok=True)
+            fh = open(record_path(workspace) + ".lock", "a")
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         except OSError:
             if fh is not None:
@@ -301,11 +296,9 @@ def start_quick(
     if refusal:
         say(refusal)
         return 2
-    if here and os.path.exists(os.path.join(here_path, quick.RECORD)):
-        record_path = os.path.join(here_path, quick.RECORD)
-        say("%s already has %s: one quick task per workspace; "
-            "borra %s cuando la tarea anterior esté commiteada"
-            % (here_path, quick.RECORD, record_path))
+    if here and has_record(here_path):
+        say("%s already has a quick task: one per workspace; close it with `rein quick close %s` "
+            "once it is committed" % (here_path, here_path))
         return 2
 
     # 3. Implementer. An explicit provider selects the model, not a quota bypass.
@@ -448,12 +441,8 @@ def start_quick(
         with record_lock(workspace):
             _write_record(workspace, record)
     except OSError as error:
-        say("the agent started but %s could not be written in %s: %s"
-            % (quick.RECORD, workspace, error))
+        say("the agent started but its record %s could not be written: %s" % (record_path(workspace), error))
         return 126
-    code, _ = git(workspace, "check-ignore", "-q", quick.RECORD)
-    if code != 0:
-        say('add ".rein/" to %s' % _exclude_file(git, workspace))
 
     # 6. Report
     say("agent: %s" % agent)
@@ -473,17 +462,16 @@ _CHECK_MS = 60000
 
 def _load_record(workspace: str):
     """`(record, "")`, or `(None, why)` when it is missing or unusable."""
-    path = os.path.join(workspace, quick.RECORD)
+    path = record_path(workspace)
     if not os.path.isfile(path):
-        return None, ("no quick task here (%s not found); start one with `rein quick`"
-                      % quick.RECORD)
+        return None, "no quick task for %s; start one with `rein quick`" % workspace
     try:
         with open(path, encoding="utf-8") as fh:
             record = json.load(fh)
     except (OSError, ValueError) as error:
-        return None, "cannot read %s: %s" % (quick.RECORD, error)
+        return None, "cannot read %s: %s" % (path, error)
     if not isinstance(record, dict) or not isinstance(record.get("base_sha"), str):
-        return None, "%s has no base_sha: start the task again with `rein quick`" % quick.RECORD
+        return None, "%s has no base_sha: start the task again with `rein quick`" % path
     return record, ""
 
 
@@ -745,7 +733,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
             if not guard_before.get("error"):
                 update_record(workspace, keep)
         except OSError as error:
-            say("cannot update %s in %s: %s" % (quick.RECORD, workspace, error))
+            say("cannot update %s: %s" % (record_path(workspace), error))
         say("the audit recorded %s, but it is not taken: Rein's guard says the auditor broke a rule" % found)
         for problem in problems:
             say("guard: %s" % problem)
@@ -781,7 +769,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
         try:
             update_record(workspace, spend)
         except OSError as error:
-            say("cannot update %s in %s: %s" % (quick.RECORD, workspace, error))
+            say("cannot update %s: %s" % (record_path(workspace), error))
         return 1
     say("the audit recorded an unknown verdict %r" % found)
     return 126
@@ -800,7 +788,7 @@ def _recheck_breach(workspace: str, record: dict, accept_outside: bool, say, acc
         try:
             update_record(workspace, lambda fresh: fresh.pop("audit_breach", None) and None)
         except OSError as error:
-            say("cannot update %s in %s: %s" % (quick.RECORD, workspace, error))
+            say("cannot update %s: %s" % (record_path(workspace), error))
     return ["(audit) %s" % p for p in again], pending, broken
 
 
@@ -1049,5 +1037,5 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     except OrcaError as error:
         return _failed(say, error)
     except OSError as error:
-        say("cannot update %s in %s: %s" % (quick.RECORD, workspace, error))
+        say("cannot update %s: %s" % (record_path(workspace), error))
         return 126

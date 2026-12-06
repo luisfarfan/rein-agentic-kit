@@ -6,6 +6,7 @@ the repo's affected tests (testOne) for those files, else its full suite."""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil

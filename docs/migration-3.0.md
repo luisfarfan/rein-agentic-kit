@@ -84,7 +84,7 @@ judges the tree against the same list (reference, "Evidence status").
 - `rein done` refuses to remove anything without a recorded, approved audit result.
 - A repo that integrates on `develop` while its host's default branch is another must declare
   `gate.integrationBranch`.
-- A corrupt `.rein/ship/<change>.json` is not renamed for you: `rein ship` refuses until you move
+- A corrupt ship state file (`$REIN_STATE_DIR/<plan root>-<hash>/ship/<change>.json`) is not renamed for you: `rein ship` refuses until you move
   it aside.
 
 ## Driver

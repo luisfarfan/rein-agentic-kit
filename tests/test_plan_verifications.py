@@ -4,6 +4,7 @@ All additive: every key a task had before keeps its value (pinned against a snap
 parser as it was before these fields), and `verification` / `verificationRaw` stay "the last
 Verification line", which is what the drivers read."""
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import glob
 import json
 import os

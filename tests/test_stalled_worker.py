@@ -9,6 +9,7 @@ parked on a prompt only a person can answer (`observation.agentWait`). With no s
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import contextlib
 import io
 import os
@@ -224,11 +225,11 @@ class QuickWatch(Case):
     def test_an_edit_is_a_sign_of_work(self):
         with open(os.path.join(self.ws, "x.py"), "w") as fh:
             fh.write("x")
-        with open(os.path.join(self.ws, quick.RECORD), "rb") as fh:
+        with open(_state.record(self.ws), "rb") as fh:
             before = fh.read()
         self.assertEqual(self.watch_once(1.0 + 60 * 60)[0], 1)
         self.assertEqual(self.watch_once(1.0 + 120 * 60)[0], 1, "never alerted, however long")
-        with open(os.path.join(self.ws, quick.RECORD), "rb") as fh:
+        with open(_state.record(self.ws), "rb") as fh:
             self.assertEqual(fh.read(), before, "a watch does not rewrite a record that is fine")
 
 

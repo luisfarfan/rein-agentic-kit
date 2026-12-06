@@ -2,7 +2,7 @@
 
 `rein quick` hands a task to an agent in its own tab and returns; nobody supervises it the
 way the ship driver supervises a worker. So the agent asks through Rein, never only in its
-terminal: `rein quick ask` records the question in `.rein/quick.json` (the one file
+terminal: `rein quick ask` records the question in the task's record (the one file
 `rein quick close` deletes), the orchestrator's `rein quick watch` prints it, and
 `rein quick answer` records the owner's answer and types it into the agent's terminal.
 
@@ -55,7 +55,7 @@ def targets(arg: str, client: OrcaClient, cwd: str = ".") -> list:
     argument, every Orca worktree and the checkout `cwd` is in that holds a record."""
     if arg and os.path.isdir(arg):
         top = workspace_of(arg) or os.path.abspath(arg)
-        return [top] if os.path.isfile(os.path.join(top, quick.RECORD)) else []
+        return [top] if qd.has_record(top) else []
     try:
         listed = [str(w.get("path")) for w in client.worktree_list().get("worktrees") or []
                   if isinstance(w, dict) and w.get("path")]
@@ -63,11 +63,11 @@ def targets(arg: str, client: OrcaClient, cwd: str = ".") -> list:
         listed = []
     if arg:
         return [p for p in listed if os.path.basename(p.rstrip("/")) == arg
-                and os.path.isfile(os.path.join(p, quick.RECORD))]
+                and qd.has_record(p)]
     found, seen = [], set()
     for path in listed + [workspace_of(cwd)]:
         real = os.path.realpath(path) if path else ""
-        if real and real not in seen and os.path.isfile(os.path.join(path, quick.RECORD)):
+        if real and real not in seen and qd.has_record(path):
             seen.add(real)
             found.append(path)
     return found
@@ -145,7 +145,7 @@ def resolve(arg: str, qids, client: OrcaClient, *, cwd: str = ".", now: Callable
         return 2
     # Which quick comes first, from its identity alone: never from which one happens to hold the id.
     here = workspace_of(cwd)
-    if not arg and here and os.path.isfile(os.path.join(here, quick.RECORD)):
+    if not arg and here and qd.has_record(here):
         found = [here]  # inside a quick, the implicit target is that quick
     else:
         found = targets(arg, client, cwd)
@@ -175,7 +175,6 @@ def resolve(arg: str, qids, client: OrcaClient, *, cwd: str = ".", now: Callable
     return 0 if closed else 1
 
 
-REPORT_FILE = quick.REPORT_FILE
 REPORT_CAP = 20000  # characters kept of one report
 
 
@@ -187,7 +186,7 @@ def reports(record: dict) -> list:
 def report(cwd: str, text: str, *, now: Callable[[], float] = time.time,
            say: Callable[[str], None] = print) -> int:
     """`rein quick report "<text or file>"`: the agent's final report, as text. A path to a file
-    reads that file. Kept in the record (`rein quick watch` prints it) and in `.rein/quick-report.md`,
+    reads that file. Kept in the record (`rein quick watch` prints it) and in a file next to it (`report_path`),
     so nobody has to read the agent's screen. 0 recorded, 2 nothing to report or no quick task here."""
     text = str(text or "")
     if os.path.isfile(text.strip()):
@@ -215,10 +214,10 @@ def report(cwd: str, text: str, *, now: Callable[[], float] = time.time,
         say(why)
         return 2
     try:
-        with open(os.path.join(workspace, REPORT_FILE), "w", encoding="utf-8") as fh:
+        with open(qd.report_path(workspace), "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
     except OSError as exc:  # the record has it: the file is a convenience
-        say("could not write %s: %s" % (REPORT_FILE, exc))
+        say("could not write %s: %s" % (qd.report_path(workspace), exc))
     say("informe %s registrado: el orquestador lo lee con `rein quick watch`." % added["id"])
     return 0
 

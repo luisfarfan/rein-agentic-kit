@@ -6,6 +6,7 @@ runner and a scripted callable is the gate runner.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import io
 import json
 import os
@@ -311,7 +312,7 @@ class ShipCase(unittest.TestCase):
         self.root = os.path.join(self.tmp.name, "plan-repo")
         os.makedirs(self.root)
         self.write_plan(PLAN)
-        self.state_file = os.path.join(self.root, ".rein", "ship", "demo.json")
+        self.state_file = os.path.join(_state.ship(self.root), "demo.json")
         self.wt = os.path.join(self.tmp.name, "wt")
         self._saved = (ship.changed_files, ship.run_task_verification)
         ship.changed_files = lambda path, base: ["src/%s.py" % os.path.basename(path)]
@@ -1384,7 +1385,7 @@ class TestStatePerChange(ShipCase):
         buf = io.StringIO()
         with redirect_stdout(buf), self.assertRaises(Drained):
             ship.run_ship(self.root, "demo", client, scripted_gate(), env=ENV, clock=self.clock)
-        self.assertTrue(os.path.isfile(os.path.join(self.root, ".rein", "ship", "demo.json")))
+        self.assertTrue(os.path.isfile(os.path.join(_state.ship(self.root), "demo.json")))
         self.assertFalse(os.path.exists(os.path.join(self.root, ".rein", "ship-state.json")))
 
     def test_a_state_of_another_change_is_refused_with_126(self):

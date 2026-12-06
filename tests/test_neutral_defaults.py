@@ -8,6 +8,7 @@ hosted with main as its default) and which declares nothing.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import subprocess
@@ -240,8 +241,7 @@ class TestQuickClose(AmbiguousRepo):
         from test_ship_done import FakeOrca
         path = os.path.join(self.tmp.name, "quick-x")
         git(self.repo, "worktree", "add", "-q", "-b", "quick-x", path, "origin/develop")
-        os.makedirs(os.path.join(path, ".rein"))
-        with open(os.path.join(path, ".rein", "quick.json"), "w", encoding="utf-8") as fh:
+        with open(_state.record(path), "w", encoding="utf-8") as fh:
             json.dump({"base_sha": "0" * 40}, fh)
         said = []
         code = ship_done.run_quick_close(path, OrcaClient(executable="ORCA", runner=FakeOrca()),

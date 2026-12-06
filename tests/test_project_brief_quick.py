@@ -6,6 +6,7 @@ decision of the owner). Every other question is recorded and waits for the owner
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import sys

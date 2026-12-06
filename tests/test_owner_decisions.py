@@ -7,6 +7,7 @@ re-audit briefs list them as binding."""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import unittest

@@ -7,6 +7,7 @@ and 74% of the test failures handed to a retry carried ANSI colour codes.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import unittest

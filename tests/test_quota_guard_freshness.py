@@ -1,4 +1,5 @@
 """Execution-event quota guard: captured numbers are not timeless capacity."""
+import _state  # noqa: F401  (isolates the drivers' state home)
 import copy
 from pathlib import Path
 import sys

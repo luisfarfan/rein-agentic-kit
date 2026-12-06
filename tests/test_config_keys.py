@@ -4,6 +4,7 @@ A silently ignored key can switch a policy off (`ship.riskyPaths` after 3.0, `re
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import re
@@ -282,8 +283,7 @@ class TestDriversRefuseABadConfig(unittest.TestCase):
     def test_a_quick_done_refuses_before_any_verdict(self):
         import quick_driver
         subprocess.run(["git", "init", "-q", self.root], check=True)
-        os.makedirs(os.path.join(self.root, ".rein"))
-        with open(os.path.join(self.root, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(self.root), "w") as fh:
             json.dump({"base_sha": "0" * 40}, fh)
         said = []
         code = quick_driver.done_quick(cwd=self.root, client=None, say=said.append)
@@ -298,8 +298,7 @@ class TestDriversRefuseABadConfig(unittest.TestCase):
 
     def test_a_quick_close_refuses(self):
         import ship_done
-        os.makedirs(os.path.join(self.root, ".rein"))
-        with open(os.path.join(self.root, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(self.root), "w") as fh:
             json.dump({"base_sha": "0" * 40}, fh)
 
         class Orca:

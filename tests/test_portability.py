@@ -7,6 +7,7 @@ here is a negative control: a red test must turn the barrier red, or the barrier
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil

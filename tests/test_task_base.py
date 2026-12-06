@@ -7,6 +7,7 @@ The guard and the repo gate keep the change's base: whole-change validation stay
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import subprocess
 import sys

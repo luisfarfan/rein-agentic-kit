@@ -1,3 +1,4 @@
+import _state  # noqa: F401  (isolates the drivers' state home)
 import sys
 from pathlib import Path
 import unittest

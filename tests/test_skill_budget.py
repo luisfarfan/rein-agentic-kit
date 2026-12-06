@@ -9,6 +9,7 @@ where the binary had to be hunted for and every invocation was recorded.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import glob
 import os
 import sys

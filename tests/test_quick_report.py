@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import contextlib
 import io
 import json
@@ -65,7 +66,7 @@ class Report(Case):
         self.assertEqual(code, 0, self.text())
         [r] = self.record()["reports"]
         self.assertEqual((r["id"], r["text"], r["at"]), ("r1", "Cambié foo.ts; tests verdes.", 9.0))
-        with open(os.path.join(self.ws, ".rein", "quick-report.md")) as fh:
+        with open(_state.report(self.ws)) as fh:
             self.assertIn("Cambié foo.ts", fh.read())
 
     def test_a_file_argument_is_read(self):
@@ -82,7 +83,7 @@ class Report(Case):
 
     def test_empty_or_no_quick_task_is_usage(self):
         self.assertEqual(quick_inbox.report(self.ws, " ", say=self.out.append), 2)
-        os.remove(os.path.join(self.ws, quick.RECORD))
+        os.remove(_state.record(self.ws))
         self.assertEqual(quick_inbox.report(self.ws, "x", say=self.out.append), 2)
 
     def test_watch_prints_each_report_once(self):

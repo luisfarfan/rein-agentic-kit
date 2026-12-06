@@ -425,7 +425,7 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         say("orca could not close the tab '%s': %s" % (title, exc.message))
 
     try:
-        dest = os.path.join(root, ".rein", "ship", "archive", os.path.basename(state_file))
+        dest = os.path.join(ss.ship_dir(root), "archive", os.path.basename(state_file))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.move(state_file, dest)
         gates = _gate_log.ship_log_path(state_file)
@@ -441,10 +441,6 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
 
 # --- `rein quick close` -------------------------------------------------------
 
-def _has_record(path: str) -> bool:
-    return os.path.isfile(os.path.join(path, quick.RECORD))
-
-
 def _toplevel(cwd: str, git: Callable[..., tuple]) -> str:
     code, out = git(cwd, "rev-parse", "--show-toplevel")
     return out.strip() if code == 0 else ""
@@ -453,16 +449,6 @@ def _toplevel(cwd: str, git: Callable[..., tuple]) -> str:
 def _inside(cwd: str, path: str) -> bool:
     here, target = os.path.realpath(cwd or "."), os.path.realpath(path)
     return here == target or here.startswith(target.rstrip(os.sep) + os.sep)
-
-
-def _restore(record_path: str, data: bytes, say: Callable[[str], None]) -> None:
-    """Put the record back after a failed remove: the task is still open."""
-    try:
-        os.makedirs(os.path.dirname(record_path), exist_ok=True)
-        with open(record_path, "wb") as fh:
-            fh.write(data)
-    except OSError as exc:
-        say("could not restore %s: %s" % (record_path, exc))
 
 
 def run_quick_close(arg: str, client: OrcaClient, *, cwd: str = ".", dry_run: bool = False, yes: bool = False,
@@ -479,10 +465,10 @@ def run_quick_close(arg: str, client: OrcaClient, *, cwd: str = ".", dry_run: bo
             return 126
     listed = [str(r["path"]) for r in rows.values()]
     if arg:
-        if os.path.isdir(arg) and _has_record(arg):
+        if os.path.isdir(arg) and qd.has_record(arg):
             targets = [os.path.abspath(arg)]
         else:
-            targets = [p for p in listed if os.path.basename(p.rstrip("/")) == arg and _has_record(p)]
+            targets = [p for p in listed if os.path.basename(p.rstrip("/")) == arg and qd.has_record(p)]
         if not targets:
             say("rein quick close: no quick task found for %r" % arg)
             return 1
@@ -494,7 +480,7 @@ def run_quick_close(arg: str, client: OrcaClient, *, cwd: str = ".", dry_run: bo
         targets, seen = [], set()
         for path in candidates:
             real = os.path.realpath(path)
-            if real not in seen and _has_record(path):
+            if real not in seen and qd.has_record(path):
                 seen.add(real)
                 targets.append(path)
         if not targets:
@@ -555,31 +541,22 @@ def run_quick_close(arg: str, client: OrcaClient, *, cwd: str = ".", dry_run: bo
             say("would %s" % ("remove worktree %s" % path if removable else "delete the record in %s" % path))
             closed += 1
             continue
-        # The record first: Orca refuses a worktree with an untracked file, and the record (and the
-        # agent's report file) are some wherever `.rein/` is not ignored. Only those files: `.rein/`
-        # may hold tracked files.
-        kept = {}
-        for rel in (quick.RECORD, quick.REPORT_FILE):
-            own = os.path.join(path, rel)
-            try:
-                with open(own, "rb") as fh:
-                    content = fh.read()
-                os.unlink(own)
-                kept[own] = content
-            except OSError:
-                pass
+        own = [qd.record_path(path), qd.report_path(path), qd.record_path(path) + ".lock"]
         if removable:
             try:
                 client.worktree_rm("path:" + path)
             except OrcaError as exc:
                 errors += 1
                 say("orca could not remove %s: %s" % (path, exc.message))
-                for own, content in kept.items():
-                    _restore(own, content, say)
                 continue
             say("removed worktree %s" % path)
         else:
-            say("kept the checkout %s (main checkout or not a quick-* branch); deleted its quick record" % path)
+            say("kept the checkout %s (main checkout or not a quick-* branch); closed its quick task" % path)
+        for name in own:  # only once the worktree is gone: a failed remove leaves the task open
+            try:
+                os.unlink(name)
+            except OSError:
+                pass
         closed += 1
     say("closed %d, kept %d" % (closed, blocked))
     return 126 if errors else (1 if blocked else 0)

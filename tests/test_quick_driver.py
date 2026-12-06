@@ -7,6 +7,7 @@ The workspaces are temp dirs so the record can be really written.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -192,7 +193,7 @@ class DriverCase(unittest.TestCase):
         return code, orca, git
 
     def record(self, workspace):
-        with open(os.path.join(workspace, ".rein", "quick.json"), encoding="utf-8") as fh:
+        with open(_state.record(workspace), encoding="utf-8") as fh:
             return json.load(fh)
 
     def text(self):
@@ -561,7 +562,7 @@ class AgentTests(DriverCase):
         self.assertEqual(code, 1)
         self.assertTrue(orca.called("account", "list"))
         self.assertFalse(orca.launches())
-        self.assertFalse(os.path.exists(os.path.join(self.worktree, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(self.worktree)))
 
     def test_override_keeps_explicit_model_when_capacity_is_known(self):
         orca = _Orca(self.repos, _limits(20, 20), self.worktree)
@@ -592,16 +593,14 @@ class PlacementTests(DriverCase):
         self.assertEqual(argv[argv.index("--name") + 1], "quick-arregla-el-boton-3")
 
     def test_existing_record_refuses(self):
-        os.makedirs(os.path.join(self.repo_path, ".rein"))
-        with open(os.path.join(self.repo_path, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(self.repo_path), "w") as fh:
             fh.write("{}")
         code, orca, _ = self.run_quick(here=True)
         self.assertEqual(code, 2)
-        self.assertIn("quick.json", self.text())
-        self.assertIn("borra %s cuando la tarea anterior esté commiteada"
-                      % os.path.join(self.repo_path, ".rein", "quick.json"), self.text())
+        self.assertIn("already has a quick task", self.text())
+        self.assertIn("rein quick close %s" % self.repo_path, self.text())
         self.assertEqual(orca.launches(), [])
-        self.assertTrue(os.path.exists(os.path.join(self.repo_path, ".rein", "quick.json")))
+        self.assertTrue(os.path.exists(_state.record(self.repo_path)))
 
     def test_the_brief_names_this_checkouts_rein_as_the_fallback(self):
         _, orca, _ = self.run_quick()
@@ -629,30 +628,12 @@ class PlacementTests(DriverCase):
         self.assertEqual(code, 126)
         self.assertIn("no orca", self.text())
 
-    def test_unignored_rein_prints_the_exclude_line(self):
+    def test_the_task_leaves_nothing_in_the_worktree_so_no_exclude_hint_is_needed(self):
         code, _, _ = self.run_quick(git=_Git(ignored=False))
         self.assertEqual(code, 0)
-        self.assertIn('add ".rein/" to %s/.git/info/exclude' % self.worktree, self.text())
-        self.assertFalse(os.path.exists(os.path.join(self.worktree, ".git")))
-
-    def test_linked_worktree_hint_names_the_common_dirs_exclude(self):
-        git = _Git(ignored=False)
-        git.exclude = "/repos/proxima-api/.git/info/exclude"
-        code, _, _ = self.run_quick(git=git)
-        self.assertEqual(code, 0)
-        self.assertIn('add ".rein/" to /repos/proxima-api/.git/info/exclude', self.text())
-        self.assertNotIn(self.worktree + "/.git/info/exclude", self.text())
-
-    def test_relative_exclude_path_is_made_absolute(self):
-        git = _Git(ignored=False)
-        git.exclude = ".git/info/exclude"
-        self.run_quick(git=git)
-        self.assertIn('add ".rein/" to %s' % os.path.join(self.worktree, ".git/info/exclude"),
-                      self.text())
-
-    def test_ignored_rein_prints_no_exclude_line(self):
-        self.run_quick(git=_Git(ignored=True))
         self.assertNotIn("info/exclude", self.text())
+        self.assertFalse(os.path.exists(os.path.join(self.worktree, ".rein")))
+        self.assertTrue(os.path.isfile(_state.record(self.worktree)))
 
     def test_brief_is_one_argv_element(self):
         sentence = 'arregla "el boton" $(rm -rf ~) y `id`; \'x\''
@@ -832,16 +813,16 @@ class DoneCase(unittest.TestCase):
             rec = quick.new_record("proxima-api", self.ws, "develop", code, "claude", "sonnet",
                                    "arregla el login", "", 1.0)
             rec.update(record_fields)
-            self.write(".rein/quick.json", json.dumps(rec))
+            _state.write_record(self.ws, json.dumps(rec))
 
     def audit_rounds(self):
-        with open(os.path.join(self.ws, ".rein", "quick.json"), encoding="utf-8") as fh:
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
             return json.load(fh)["audit_rounds"]
 
     def reviewer(self, verdict, findings=(), files=("src/auth/login.ts",)):
         def play():
             # A real schema-3 episode, judged from the base the quick record carries.
-            with open(os.path.join(self.ws, ".rein", "quick.json"), encoding="utf-8") as fh:
+            with open(_state.record(self.ws), encoding="utf-8") as fh:
                 base = json.load(fh)["base_sha"]
             gate.record_review(self.ws, "quick-quick-fix", verdict, list(files), list(findings),
                                "opus-reviewer", base=base)
@@ -875,7 +856,7 @@ class DoneGateTests(DoneCase):
         self.assertEqual(code, 0)
         self.assertIn("delivery: implemented (not integrated yet)", self.text())
         self.assertIn("integration handoff unavailable (gate.certifier is not configured)", self.text())
-        with open(os.path.join(self.ws, ".rein", "quick.json"), encoding="utf-8") as fh:
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["delivery"], "implemented")
 
     def test_no_record_is_usage(self):
@@ -892,10 +873,10 @@ class DoneGateTests(DoneCase):
 
     def test_unreadable_record_is_usage(self):
         self.make_repo()
-        self.write(".rein/quick.json", "{not json")
+        _state.write_record(self.ws, "{not json")
         code, _, _ = self.done()
         self.assertEqual(code, 2)
-        self.assertIn(quick.RECORD, self.text())
+        self.assertIn(_state.record(self.ws), self.text())
 
     def test_finds_the_record_from_a_subdirectory(self):
         self.make_repo()
@@ -1096,7 +1077,7 @@ class DoneAuditTests(DoneCase):
         self.assertIn("Run the rein-audit skill on " + self.ws, spec)
         self.assertIn("--change quick-quick-fix", spec)
         self.assertIn("src/auth/login.ts", spec)
-        with open(os.path.join(self.ws, quick.RECORD), encoding="utf-8") as fh:
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
             self.assertIn("--base %s " % json.load(fh)["base_sha"], spec)  # the record covers what changed
         [start] = orca.called("orchestration", "worker-start")
         for flag, value in (("--worktree", "path:" + self.ws), ("--agent", "claude"),
@@ -1107,7 +1088,7 @@ class DoneAuditTests(DoneCase):
         self.assertEqual([c[c.index("--ack") + 1] for c in acks], ["d1"])
         self.assertEqual(self.audit_rounds(), 0)  # an approval spends no round
         self.assertIn("APPROVED", self.text())
-        self.assertTrue(os.path.exists(os.path.join(self.ws, quick.RECORD)))  # never deleted
+        self.assertTrue(os.path.exists(_state.record(self.ws)))  # never deleted
 
     def test_changes_requested_is_red_and_counts_a_round(self):
         self.risky()
@@ -1425,7 +1406,7 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
         return code, orca
 
     def record(self, path):
-        with open(os.path.join(path, ".rein", "quick.json"), encoding="utf-8") as fh:
+        with open(_state.record(path), encoding="utf-8") as fh:
             return json.load(fh)
 
     def test_here_in_a_linked_worktree_uses_it_and_its_local_branch(self):
@@ -1439,7 +1420,7 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
         self.assertEqual(rec["base_sha"], self.g(self.linked, "rev-parse", "HEAD").strip())
         self.assertEqual(rec["workspace"], self.linked)
         self.assertEqual(self.fetches, [])
-        self.assertFalse(os.path.exists(os.path.join(self.main, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(self.main)))
 
     def test_here_from_a_subdirectory_with_the_repo_named(self):
         sub = os.path.join(self.linked, "src")

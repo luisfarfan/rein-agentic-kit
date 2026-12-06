@@ -7,6 +7,7 @@ predates it must still load a record that has it.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ import ship_state  # noqa: E402
 import version  # noqa: E402
 
 
-def _state():
+def _fresh():
     return ship_state.from_plan({"tasks": []}, "repo", "demo")
 
 
@@ -48,12 +49,12 @@ class TestShipState(unittest.TestCase):
         self.path = os.path.join(self.tmp.name, "demo.json")
 
     def test_save_writes_the_version(self):
-        ship_state.save(_state(), self.path)
+        ship_state.save(_fresh(), self.path)
         with open(self.path, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["reinVersion"], version.VERSION)
 
     def test_a_state_without_it_still_loads(self):
-        ship_state.save(_state(), self.path)
+        ship_state.save(_fresh(), self.path)
         with open(self.path, encoding="utf-8") as fh:
             data = json.load(fh)
         del data["reinVersion"]
@@ -62,7 +63,7 @@ class TestShipState(unittest.TestCase):
         self.assertEqual(ship_state.load(self.path).change, "demo")
 
     def test_a_state_with_a_field_this_rein_does_not_know_is_unreadable_not_guessed(self):
-        ship_state.save(_state(), self.path)
+        ship_state.save(_fresh(), self.path)
         with open(self.path, encoding="utf-8") as fh:
             data = json.load(fh)
         data["fieldOfAnotherRein"] = 1
@@ -89,7 +90,7 @@ class TestQuickRecord(unittest.TestCase):
     def test_the_record_is_stamped_and_an_unstamped_one_loads(self):
         with tempfile.TemporaryDirectory() as ws:
             quick_driver._write_record(ws, {"base_sha": "abc", "repo": "r"})
-            path = os.path.join(ws, ".rein", "quick.json")
+            path = _state.record(ws)
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
             self.assertEqual(data["reinVersion"], version.VERSION)

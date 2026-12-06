@@ -7,6 +7,7 @@ round did the same over minutes: it kept the record it read when `done` started.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import threading
@@ -64,7 +65,8 @@ class TwoAsks(Case):
 class TheLockLivesOutsideTheTree(Case):
     def test_no_lock_file_is_left_in_the_worktree(self):
         quick_inbox.ask(self.ws, "¿x?", say=lambda _l: None)
-        self.assertEqual(sorted(os.listdir(os.path.join(self.ws, ".rein"))), ["quick.json"])
+        self.assertFalse(os.path.exists(os.path.join(self.ws, ".rein")), "nothing of the task is in the worktree")
+        self.assertEqual(sorted(os.listdir(_state.folder(self.ws))), ["quick.json", "quick.json.lock"])
 
 
 class AuditRound(DoneCase):

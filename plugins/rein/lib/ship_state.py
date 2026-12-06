@@ -7,6 +7,7 @@ exactly where an interrupted one stopped.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -15,7 +16,6 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
-import gate_log as _gate_log
 import verify as _verify
 from version import VERSION
 
@@ -211,19 +211,42 @@ class ShipState:
     deferred_unrun: dict = field(default_factory=dict)
 
 
+def state_home() -> str:
+    """Where the drivers keep everything a decision depends on (ship state, the owner's answers, the
+    quick record, acceptances): `$REIN_STATE_DIR`, else `~/.claude/rein/state`. Outside every checkout on
+    purpose: nothing under a worktree's `.rein/`, which a worker can write, is ever read as driver state."""
+    return os.environ.get("REIN_STATE_DIR") or os.path.expanduser("~/.claude/rein/state")
+
+
+def checkout_dir(root: str) -> str:
+    """The state folder of one checkout (a plan root, a quick workspace): `<home>/<name>-<hash of its
+    real path>`."""
+    real = os.path.realpath(root)
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(real.rstrip(os.sep))) or "root"
+    return os.path.join(state_home(), "%s-%s" % (name, hashlib.sha256(real.encode("utf-8")).hexdigest()[:16]))
+
+
+def ship_dir(repo_root: str) -> str:
+    """Where the ship runs of the plan root `repo_root` are kept."""
+    return os.path.join(checkout_dir(repo_root), "ship")
+
+
 def state_path(repo_root: str, change: str) -> str:
-    """One file per change: `<root>/.rein/ship/<change>.json`.
+    """One file per change: `<state home>/<plan root>/ship/<change>.json`.
 
     A second change shipped from the same plan repo must never pick up (or
     overwrite) the first one's Run.
     """
-    return _gate_log.ship_state_path(repo_root, change)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", change or "")
+    if name in ("", ".", ".."):
+        name = "_" + name
+    return os.path.join(ship_dir(repo_root), name + ".json")
 
 
 # -- the owner's answers: `rein answer` from a terminal Orca fences queues them here ------------
 
 def answers_dir(repo_root: str, change: str) -> str:
-    """`<root>/.rein/ship/<change>.answers/`, next to the state file."""
+    """`<change>.answers/`, next to the state file."""
     return state_path(repo_root, change)[: -len(".json")] + ".answers"
 
 

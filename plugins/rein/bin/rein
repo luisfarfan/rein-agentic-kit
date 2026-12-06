@@ -30,8 +30,8 @@ Subcommands:
                       [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run | --detach]
                       [--allow-temp-root]
                       --agent alone uses that agent's default model.
-                      A plan root in a temporary directory (/tmp, /var/folders, $TMPDIR) loses
-                      its .rein/ state on reboot: ship refuses it unless --allow-temp-root;
+                      A plan root in a temporary directory (/tmp, /var/folders, $TMPDIR) is
+                      deleted on reboot: ship refuses it unless --allow-temp-root;
                       quick and plan --check warn.
                       --detach opens a new Orca tab that runs the loop, then returns
                       exit 0 shipped and approved / 1 failed tasks or rejected audit /
@@ -57,7 +57,7 @@ Subcommands:
   rein quick ask "<question>" [--replaces q1]
   rein quick resolve [<path or quick-<slug>>] --id q1   (close a question answered in the agent's terminal)
                       run by that agent when it needs the owner: the question goes to
-                      .rein/quick.json for the orchestrator; it then waits for the answer
+                      the task's record for the orchestrator; it then waits for the answer
   rein quick answer [<path or quick-<slug>>] "<text>" [--id q1]
                       record the owner's answer and type it into the agent's terminal.
                       Exit 0 sent / 1 no open question / 2 usage / 126 recorded, not sent
@@ -67,7 +67,7 @@ Subcommands:
                       its brief?) -- print it, exit 0; --once exits 1 when nothing is pending
   rein quick report "<text or file>"
                       run by that agent when it finishes: its report as text, kept in
-                      .rein/quick.json (and .rein/quick-report.md); `rein quick watch`
+                      the task's record (outside the worktree); `rein quick watch`
                       prints it (REPORT), so nobody reads the agent's screen
   rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
                       run by that agent when you say "listo": light gate on the
@@ -740,7 +740,7 @@ def _removed_arg(command: str, argv: list) -> bool:
 
 
 def cmd_ship(argv: list[str]) -> int:
-    """Run a planned change through Orca workers, resuming from .rein/ship/<change>.json.
+    """Run a planned change through Orca workers, resuming from its state file (ship_state.state_path).
 
     Put the change name first: `_positional` treats the word after a bare flag
     as that flag's value, so `--dry-run <change>` is filtered out below.

@@ -1,7 +1,8 @@
-"""A plan root in a temporary directory loses `.rein/` on reboot: ship refuses, quick and plan warn."""
+"""A plan root in a temporary directory is deleted on reboot: ship refuses, quick and plan warn."""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import subprocess
@@ -44,7 +45,7 @@ class Detect(unittest.TestCase):
         self.assertEqual(tmproot.temp_root("/tmpfoo/x"), "")
 
     def test_the_warning_says_what_is_lost(self):
-        self.assertIn(".rein", tmproot.warning("/tmp/x"))
+        self.assertIn("lost when the machine restarts", tmproot.warning("/tmp/x"))
 
 
 class Ship(unittest.TestCase):

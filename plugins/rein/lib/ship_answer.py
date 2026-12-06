@@ -1,7 +1,7 @@
 """`rein answer`: show and resolve the owner gates of a `rein ship` run in plain language.
 
 Read-only on the ship state: the running driver notices a resolution by polling
-`gate-list`, so this module only asks Orca. It reads `<root>/.rein/ship/*.json`
+`gate-list`, so this module only asks Orca. It reads the plan root's state files (`ship_state.ship_dir`)
 as plain JSON (not through `ship_state.load`, which refuses a file it
 cannot parse) and resolves a gate as the run's coordinator terminal, which is
 what `gate-resolve --from` requires when the caller is another terminal.
@@ -35,9 +35,9 @@ def _read_state(path: str) -> Optional[dict]:
 
 
 def _state_files(root: str) -> list:
-    """`(change, state)` for every readable state file under `<root>/.rein/ship/`."""
+    """`(change, state)` for every readable state file of the plan root `root`."""
     found = []
-    for path in sorted(glob.glob(os.path.join(root, ".rein", "ship", "*.json"))):
+    for path in sorted(glob.glob(os.path.join(ss.ship_dir(root), "*.json"))):
         data = _read_state(path)
         if data is not None:
             found.append((str(data.get("change") or os.path.basename(path)[:-5]), data))

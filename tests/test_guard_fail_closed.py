@@ -7,6 +7,7 @@ Every silent `except`/`return` of the guard is covered here, one path per test."
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import builtins
 import json
 import os

@@ -5,6 +5,7 @@ Decide-level cases build a ShipState by hand; driver-level cases reuse test_ship
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import sys
@@ -393,7 +394,7 @@ class ResumeLimitIsPerIncident(ShipCase):
     def test_restarts_spread_over_a_long_run_each_resume(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
         with open(os.path.join(self.root, "flow.config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"ship": {"taskTimeoutMinutes": 10 ** 6}}, fh)
+            json.dump({"ship": {"taskTimeoutMinutes": 1440}}, fh)
         fake = SpacedRestarts(self.root)
         fake.on_audit = self.approve_audit()
 

@@ -7,6 +7,7 @@ driver now appends one line per gate next to the change's state, `rein gate` and
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -116,7 +117,7 @@ class Archived(DoneEnv):
         gate_log.append(gate_log.ship_log_path(state), {"kind": "task", "task": "T001", "slots": []})
         code, _ = self.run_done(root)
         self.assertEqual(code, 0, self.text())
-        archived = os.path.join(root, ".rein", "ship", "archive", "demo.gates.jsonl")
+        archived = os.path.join(_state.ship(root), "archive", "demo.gates.jsonl")
         self.assertEqual(gate_log.read(archived)[0]["task"], "T001")
 
 
