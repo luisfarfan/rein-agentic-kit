@@ -80,7 +80,7 @@ REVIEWER_PROFILE = (
     "implementer, and the record command refuses `implementer` as the actor. An `APPROVED` verdict "
     "requires the mechanical part green and is valid **only for the exact state reviewed** and, recorded "
     "with `--base`, the files changed since it: if the code changes afterwards the review is stale and "
-    "must be re-run (`" + REIN + " review check` enforces this). One recorded without `--base` never approves. "
+    "must be re-run (`" + REIN + " review check` enforces this). "
     "Re-review loops are bounded at 2 rounds."
 )
 
@@ -364,8 +364,7 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
         lines += ["  " + line for line in (project_briefs or {}).get(path) or []]
         if (gate_commands or {}).get(path):
             lines.append("  Mechanical checks: run `%s` -- not the test, lint or typecheck commands "
-                         "themselves, and never with a shorter --timeout. A check that passed on this "
-                        "exact state is reused (printed `cached`)." % gate_commands[path])
+                         "themselves, and never with a shorter --timeout." % gate_commands[path])
         # Files outside the audit worktree are listed absolute, so --files can name them.
         lines += ["  changed: %s" % (f if path == audit_root else os.path.join(path, f)) for f in files[:50]]
     record = ("  " + worker_rein("audit") + " review record --root %s --change %s --verdict <APPROVED|CHANGES_REQUESTED> "
@@ -398,10 +397,13 @@ def env_eval_lines(repo: str, env_root: str = "") -> list:
     return ['eval "$(%s)"' % shlex.join(argv)]
 
 
-def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "") -> str:
+def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "",
+                       change: str = "") -> str:
     """The `rein gate` an auditor runs on a worktree: the same checks and env as Rein's own full gate
     before the audit."""
     argv = ["%s=audit" % ss.WORKER_ENV, sys.executable, BIN, "gate", path]
+    if change:  # a plan.path with {change} cannot be read without it (exit 126)
+        argv += ["--change", change]
     if repo:
         argv += ["--repo", repo]
     if env_root:
@@ -761,8 +763,9 @@ def _gate_process(argv: list, timeout: float, cancel=None):
 
 def default_gate_runner(path: str, timeout: float = 900.0, *,
                         repo: str = "", env_root: str = "", tier: str = "", base: str = "",
-                        cancel=None, keep_policy: bool = False, defer_full_test: bool = False) -> tuple:
-    """`rein gate <path> --json --timeout <s>`, with this process's Python and this checkout's bin.
+                        cancel=None, keep_policy: bool = False, defer_full_test: bool = False,
+                        change: str = "") -> tuple:
+    """`rein gate <path> --json --timeout <s> [--change <name>]`, with this process's Python and this checkout's bin.
 
     `timeout` is the per-command budget `rein gate` gives each configured command;
     the subprocess itself gets an outer bound so a hung gate cannot hang the driver.
@@ -772,6 +775,8 @@ def default_gate_runner(path: str, timeout: float = 900.0, *,
     (a threading.Event) stops it.
     """
     argv = [sys.executable, BIN, "gate", path, "--json", "--timeout", "%g" % timeout]
+    if change:  # a plan.path with {change} cannot be read without it (exit 126)
+        argv += ["--change", change]
     if repo:
         argv += ["--repo", repo]
     if env_root:
@@ -2057,7 +2062,7 @@ class _Driver:
             # whole verification.
             own_run = bool(deferred) and not owned
             try:
-                code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, **options)
+                code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, change=self.state.change, **options)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             say("%s %s gate exit %s" % (repo, options["tier"], code))
@@ -2131,7 +2136,7 @@ class _Driver:
             if no_base:
                 return sd.GateVerdict(task_id, 126, no_base, dispatch_id)
             try:
-                code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, **tier)
+                code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, change=self.state.change, **tier)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             gate_code = code  # the gate's own: the Verification and the guard may change `code`
@@ -2373,7 +2378,7 @@ class _Driver:
         for path in self.changed_by_wt:
             gate_repo = repo_of.get(path, "")
             scoped = getattr(self.state, "integration_bases", {}).get(gate_repo, "")
-            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped)
+            gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped, change=self.state.change)
         # Saved with the start below, before the worker exists: a resume reads the same round's verdict.
         token = audit_token()
         audit_base = _ready.base_commit(audit_root, self.base_ref(repo))

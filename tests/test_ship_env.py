@@ -99,6 +99,6 @@ class TestAuditGateCommand(ShipCase):
         audit = next(t["spec"] for t in fake.tasks.values() if "rein-audit" in t["spec"])
         api = self.wtpath("proxima-api")
         # The default `rein gate` is the whole gate: 3.0 has no `--tier full` for the auditor to pass.
-        self.assertIn("gate %s --repo proxima-api --env-root %s`" % (api, os.path.abspath(self.root)), audit)
+        self.assertIn("gate %s --change demo --repo proxima-api --env-root %s`" % (api, os.path.abspath(self.root)), audit)
         self.assertNotIn("--tier full", audit)
-        self.assertIn("gate %s --repo proxima-admin" % self.wtpath("proxima-admin"), audit)
+        self.assertIn("gate %s --change demo --repo proxima-admin" % self.wtpath("proxima-admin"), audit)

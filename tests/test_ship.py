@@ -2059,7 +2059,7 @@ class TestFailureDetail(ShipCase):
             pass
         drv = ship._Driver.__new__(ship._Driver)
         task = T(); task.repo = "r"; task.id = "T001"; task.verification = ""; task.type = "implementation"
-        drv.state = T(); drv.state.tasks = {"T001": task}; drv.state.worktree_paths = {"r": "/wt"}
+        drv.state = T(); drv.state.change = "demo"; drv.state.tasks = {"T001": task}; drv.state.worktree_paths = {"r": "/wt"}
         drv.gate_runner = lambda path, timeout=900.0: (1, out)
         drv.cfg = T(); drv.cfg.gate_timeout_seconds = 900.0
         drv.ctx = {"repos": {"r": {"worktreeBaseRef": "origin/main"}}}  # a base: without one the gate refuses

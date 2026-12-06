@@ -642,7 +642,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     spec = ship.build_audit_spec(
         {"why": record.get("sentence") or ""}, {workspace: changed}, ship.REVIEWER_PROFILE, workspace, change,
         env_lines={workspace: _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=repo))},
-        gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base)},
+        gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base, change=change)},
         owner_decisions=quick.owner_decisions(record), audit_base=str(record.get("base_sha") or ""),
         reviewer=token)
     # The auditor is a reviewer: it must not write outside its worktree or edit protected config.
