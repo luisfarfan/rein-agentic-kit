@@ -97,7 +97,7 @@ class TestCoreCommandsLoadNoDriver(unittest.TestCase):
         for argv in (("context", self.root), ("context", self.root, "--json"),
                      ("env", self.root),
                      ("plan", self.root), ("plan", "--plan", plan, "--check"), ("plan", "--plan", plan, "--gate"),
-                     ("review", self.root), ("verify", self.root),
+                     ("review", self.root),
                      ("gate", self.root), ("status", self.root), ("status", self.root, "--json")):
             with self.subTest(argv=argv[0] + " " + " ".join(a for a in argv[1:] if a != self.root)):
                 found = self.run_probe(*argv)

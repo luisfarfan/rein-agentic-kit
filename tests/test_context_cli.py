@@ -1,12 +1,8 @@
-"""Subprocess-level tests for `rein context`'s per-command verification line
-(finding 1, round-1 review of T002/T004): a persisted `rein verify` report
-must only be trusted when it was recorded against the SAME command `context`
-is currently printing -- a `flow.config.json` edit, a lockfile-driven
-autodetect change, or a newly-set `subproject` key can all rewrite the
-resolved command out from under an already-persisted report.
+"""Subprocess-level tests for `rein context`'s per-command line: where a command came from, and that
+`verified` comes from the gate's history, never from a command `context` runs (it runs nothing).
 
-Runs the real CLI as a subprocess with HOME pointed at a tmpdir, so the
-real ~/.claude/rein/verify state is never touched.
+Runs the real CLI as a subprocess with HOME pointed at a tmpdir, so the real ~/.claude/rein state is never
+touched.
 """
 
 from __future__ import annotations
@@ -14,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -27,7 +22,7 @@ REIN_PLUGIN_DIR = os.path.join(REPO_ROOT, "plugins", "rein")
 
 
 class ContextCliFixture(unittest.TestCase):
-    """A tmp HOME (own ~/.claude/rein/verify) and a throwaway project root."""
+    """A tmp HOME  and a throwaway project root."""
 
     def setUp(self):
         self.home_tmp = tempfile.TemporaryDirectory()
@@ -69,58 +64,16 @@ class ContextCliFixture(unittest.TestCase):
         self.fail(f"no context line for slot {slot!r} in:\n{stdout}")
 
 
-class TestFreshVerificationIsShown(ContextCliFixture):
-    def test_outcome_shown_right_after_verify(self):
-        verify = self._run("verify", self.root)
-        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
-
+class TestContextRunsNothing(ContextCliFixture):
+    def test_the_command_line_says_where_it_came_from_and_nothing_ran(self):
         doctor = self._run("context", self.root)
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
         line = self._line_for(doctor.stdout, "test")
-        self.assertIn("rein verify: ok (exit=0)", line)
-        self.assertNotIn("stale", line)
-
-
-class TestChangedCommandIsStale(ContextCliFixture):
-    def test_command_changed_underneath_reports_stale_not_the_old_outcome(self):
-        verify = self._run("verify", self.root)
-        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
-
-        # The resolved command changes underneath the persisted report --
-        # here via flow.config.json, the same mechanism a lockfile-driven
-        # autodetect change or a new `subproject` key would trigger.
-        self._write_script("other.sh", "#!/bin/sh\nexit 0\n")
-        self._write_config({"commands": {"test": "./other.sh"}})
-
-        doctor = self._run("context", self.root)
-        line = self._line_for(doctor.stdout, "test")
-        self.assertIn("rein verify: stale", line)
-        self.assertIn("the command changed", line)
-        # Must NOT assert the old (now-stale) outcome as if it still applied.
-        self.assertNotIn("rein verify: ok (exit=0)", line)
-
-
-class TestNeverVerifiedSaysNothingAboutIt(ContextCliFixture):
-    def test_no_prior_verify_reports_only_where_the_command_came_from(self):
-        doctor = self._run("context", self.root)
-        line = self._line_for(doctor.stdout, "test")
-        self.assertNotIn("rein verify", line)
         self.assertIn("declared", line)
+        self.assertNotIn("verified", line)
 
-
-class TestTestOneStaysCurrentDespiteSyntheticTargetPath(ContextCliFixture):
-    """The regression this fix specifically has to avoid: comparing against
-    the EXECUTED command (which embeds a fresh temp path every run) would
-    make every `testOne` verification report stale forever, even when
-    nothing about the configured command changed.
-    """
-
-    def test_testOne_with_target_placeholder_is_not_perpetually_stale(self):
-        self._write_config({"commands": {"test": "./ok.sh", "testOne": "./ok.sh {target}"}})
-        verify = self._run("verify", self.root)
-        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
-
-        doctor = self._run("context", self.root)
-        line = self._line_for(doctor.stdout, "testOne")
-        self.assertIn("rein verify: ok (exit=0)", line)
-        self.assertNotIn("stale", line)
+    def test_there_is_no_verify_command(self):
+        res = self._run("verify", self.root)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("unknown subcommand: verify", res.stdout)
+        self.assertNotIn("verifyState", self._run("context", self.root, "--json").stdout)

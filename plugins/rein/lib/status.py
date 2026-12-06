@@ -16,7 +16,6 @@ Exit: 0 it stands, 1 something is missing, stale or not observed, 126 it cannot 
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import shutil
 import tempfile

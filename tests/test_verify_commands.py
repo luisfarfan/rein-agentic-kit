@@ -1,4 +1,4 @@
-"""Tests for `verify.py` -- a resolved command is an inference until run (T002).
+"""Tests for `verify.py`: running one command and telling a setup problem from a code failure.
 
 stdlib unittest, throwaway temp directories only. Commands are tiny shell
 scripts built INSIDE the temp fixture -- nothing here depends on what is
@@ -43,30 +43,21 @@ class Project:
         self.tmp.cleanup()
 
 
-def _snapshot(root: str) -> dict:
-    """path -> (mtime_ns, size) for every file under root, recursively.
-
-    Cheap, reliable "did anything change" fingerprint -- used to prove verify
-    never writes to the repo (D2 / acceptance 5), without depending on git.
-    """
-    out = {}
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames.sort()
-        for name in sorted(filenames):
-            p = os.path.join(dirpath, name)
-            st = os.stat(p)
-            out[os.path.relpath(p, root)] = (st.st_mtime_ns, st.st_size)
-    return out
-
-
 def _resolved(root: str, commands: dict[str, str]) -> dict:
     return {"root": root, "commands": commands}
+
+
+def _report(resolved: dict, timeout: float = 30) -> dict:
+    """Each command through `run_one`, as one report: what the gate does per slot."""
+    results = {slot: verify.run_one(slot, cmd, resolved["root"], timeout).to_dict()
+               for slot, cmd in resolved["commands"].items()}
+    return {"results": results, "allInvocable": all(r["invocable"] for r in results.values())}
 
 
 class TestInvocable(unittest.TestCase):
     def test_ok_command_reports_invocable_and_exit_zero(self):
         with Project({"ok.sh": "#!/bin/sh\necho hello\nexit 0\n"}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./ok.sh"}))
+            report = _report(_resolved(root, {"test": "./ok.sh"}))
         res = report["results"]["test"]
         self.assertTrue(res["invocable"])
         self.assertEqual(res["outcome"], verify.OUTCOME_OK)
@@ -93,7 +84,7 @@ class TestFullOutput(unittest.TestCase):
 class TestMissingBinary(unittest.TestCase):
     def test_missing_binary_is_not_invocable_not_failed(self):
         with Project({}) as root:
-            report = verify.verify_commands(
+            report = _report(
                 _resolved(root, {"lint": "definitely-not-a-real-binary-rein-xyz --version"})
             )
         res = report["results"]["lint"]
@@ -109,7 +100,7 @@ class TestMissingBinary(unittest.TestCase):
         to remove.
         """
         with Project({"fail.sh": "#!/bin/sh\necho boom\nexit 1\n"}) as root:
-            report = verify.verify_commands(
+            report = _report(
                 _resolved(
                     root,
                     {
@@ -127,7 +118,7 @@ class TestMissingBinary(unittest.TestCase):
 class TestRunsAndFails(unittest.TestCase):
     def test_nonzero_exit_is_failed_and_still_invocable(self):
         with Project({"fail.sh": "#!/bin/sh\necho oops\nexit 3\n"}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./fail.sh"}))
+            report = _report(_resolved(root, {"test": "./fail.sh"}))
         res = report["results"]["test"]
         self.assertTrue(res["invocable"])
         self.assertEqual(res["outcome"], verify.OUTCOME_FAILED)
@@ -141,7 +132,7 @@ class TestRunsAndFails(unittest.TestCase):
 class TestTimeout(unittest.TestCase):
     def test_hanging_command_reports_timeout_not_failure_or_pass(self):
         with Project({"hang.sh": "#!/bin/sh\nsleep 30\n"}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./hang.sh"}), timeout=0.3)
+            report = _report(_resolved(root, {"test": "./hang.sh"}), timeout=0.3)
         res = report["results"]["test"]
         self.assertEqual(res["outcome"], verify.OUTCOME_TIMEOUT)
         self.assertNotEqual(res["outcome"], verify.OUTCOME_FAILED)
@@ -151,166 +142,6 @@ class TestTimeout(unittest.TestCase):
         # "not invocable" bucket a missing binary falls into.
         self.assertTrue(res["invocable"])
         self.assertTrue(report["allInvocable"])
-
-
-class TestOneCheapTarget(unittest.TestCase):
-    def test_target_is_substituted_with_a_real_cheap_path_outside_the_repo(self):
-        # capture.sh writes the path it was called with to a file OUTSIDE the
-        # project tree, so the test can inspect what {target} resolved to
-        # without that inspection itself perturbing the "no write" guarantee.
-        capture_dir = tempfile.mkdtemp()
-        capture_file = os.path.join(capture_dir, "captured.txt")
-        script = (
-            "#!/bin/sh\n"
-            f'printf "%s" "$1" > "{capture_file}"\n'
-            'test -f "$1"\n'  # cheap sanity check the substituted path is real
-            "exit 0\n"
-        )
-        try:
-            with Project({"one.sh": script}) as root:
-                report = verify.verify_commands(_resolved(root, {"testOne": "./one.sh {target}"}))
-            res = report["results"]["testOne"]
-            self.assertEqual(res["outcome"], verify.OUTCOME_OK)
-            with open(capture_file, encoding="utf-8") as fh:
-                target_path = fh.read()
-            self.assertTrue(target_path, "the {target} placeholder was never substituted")
-            # capture.sh's own `test -f "$1"` ran successfully (outcome OK
-            # above) -- proof the substituted path existed and was readable
-            # AT THE TIME THE COMMAND RAN. verify_commands cleans the scratch
-            # file up afterwards, so it is gone by now; that cleanup is the
-            # point, not something to assert away.
-            self.assertFalse(
-                os.path.abspath(target_path).startswith(os.path.abspath(root) + os.sep),
-                "testOne's cheap target must never be written inside the repo",
-            )
-            self.assertFalse(os.path.exists(target_path), "the scratch target should be cleaned up afterwards")
-        finally:
-            if os.path.exists(capture_file):
-                os.remove(capture_file)
-            os.rmdir(capture_dir)
-
-    def test_testOne_never_runs_the_whole_suite(self):
-        """A command containing {target} must always receive a substituted
-        single path -- never fall back to the bare command (which would, for
-        a real test runner, run everything).
-        """
-        with Project({"one.sh": "#!/bin/sh\necho \"args: $#\"\nexit 0\n"}) as root:
-            report = verify.verify_commands(_resolved(root, {"testOne": "./one.sh {target}"}))
-        res = report["results"]["testOne"]
-        self.assertEqual(res["outputHead"], ["args: 1"])
-
-
-class TestNoWriteGuarantee(unittest.TestCase):
-    def test_working_tree_is_unchanged_after_a_run(self):
-        with Project(
-            {
-                "ok.sh": "#!/bin/sh\necho fine\nexit 0\n",
-                "fail.sh": "#!/bin/sh\nexit 1\n",
-                "one.sh": "#!/bin/sh\nexit 0\n",
-            }
-        ) as root:
-            before = _snapshot(root)
-            report = verify.verify_commands(
-                _resolved(
-                    root,
-                    {
-                        "test": "./ok.sh",
-                        "lint": "./fail.sh",
-                        "testOne": "./one.sh {target}",
-                    },
-                )
-            )
-            after = _snapshot(root)
-            self.assertEqual(before, after)
-            self.assertEqual(set(report["results"]), {"test", "lint", "testOne"})
-
-    def test_write_state_persists_outside_the_repo_only(self):
-        with Project({"ok.sh": "#!/bin/sh\nexit 0\n"}) as root:
-            before = _snapshot(root)
-            report = verify.verify_commands(_resolved(root, {"test": "./ok.sh"}))
-            state_path = verify.write_state(root, report)
-            try:
-                self.assertFalse(
-                    os.path.abspath(state_path).startswith(os.path.abspath(root) + os.sep),
-                    "verify state must never be written inside the repo",
-                )
-                after = _snapshot(root)
-                self.assertEqual(before, after)
-                restored = verify.read_state(root)
-                self.assertIsNotNone(restored)
-                self.assertEqual(restored["results"]["test"]["outcome"], verify.OUTCOME_OK)
-            finally:
-                if os.path.exists(state_path):
-                    os.remove(state_path)
-
-
-class TestSkippedServe(unittest.TestCase):
-    def test_serve_is_skipped_not_run_to_completion(self):
-        with Project({}) as root:
-            report = verify.verify_commands(_resolved(root, {"serve": "npm run dev"}))
-        res = report["results"]["serve"]
-        self.assertEqual(res["outcome"], verify.OUTCOME_SKIPPED)
-        self.assertTrue(res["invocable"])
-        self.assertTrue(report["allInvocable"])
-
-
-class TestEmptyCommandsSkipped(unittest.TestCase):
-    def test_blank_command_slots_are_not_reported(self):
-        with Project({}) as root:
-            report = verify.verify_commands(_resolved(root, {"build": "", "test": "   "}))
-        self.assertEqual(report["results"], {})
-        self.assertTrue(report["allInvocable"])
-
-
-class TestConfiguredVsExecutedCommand(unittest.TestCase):
-    """`command` must stay the CONFIGURED (pre-substitution) command -- what
-    `doctor` compares against `detect.resolve()`'s current output -- and the
-    ACTUAL, substituted invocation must still be recoverable separately
-    (finding 1). Comparing against the executed command would never match
-    for `testOne` again: its target is a fresh temp path every run.
-    """
-
-    def test_command_field_is_configured_not_substituted(self):
-        with Project({"one.sh": "#!/bin/sh\nexit 0\n"}) as root:
-            report = verify.verify_commands(_resolved(root, {"testOne": "./one.sh {target}"}))
-        res = report["results"]["testOne"]
-        self.assertEqual(res["command"], "./one.sh {target}")
-        self.assertIn("{target}", res["command"])
-        self.assertNotIn("{target}", res["executedCommand"])
-        self.assertIn("./one.sh ", res["executedCommand"])
-
-    def test_ordinary_command_has_matching_configured_and_executed(self):
-        with Project({"ok.sh": "#!/bin/sh\nexit 0\n"}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./ok.sh"}))
-        res = report["results"]["test"]
-        self.assertEqual(res["command"], "./ok.sh")
-        self.assertEqual(res["executedCommand"], "./ok.sh")
-
-
-class TestOnlyFilter(unittest.TestCase):
-    """`only` restricts execution to the given slots -- what the loop's
-    Prepare precheck needs (finding 3): it consumes test/lint/typecheck only
-    and must not pay for `build` running in the operator's main checkout.
-    """
-
-    def test_only_runs_the_named_slots(self):
-        with Project(
-            {
-                "test.sh": "#!/bin/sh\nexit 0\n",
-                "lint.sh": "#!/bin/sh\nexit 0\n",
-                "build.sh": "#!/bin/sh\nexit 0\n",
-            }
-        ) as root:
-            report = verify.verify_commands(
-                _resolved(root, {"test": "./test.sh", "lint": "./lint.sh", "build": "./build.sh"}),
-                only={"test", "lint"},
-            )
-        self.assertEqual(set(report["results"]), {"test", "lint"})
-
-    def test_only_with_no_matching_slots_runs_nothing(self):
-        with Project({"build.sh": "#!/bin/sh\nexit 0\n"}) as root:
-            report = verify.verify_commands(_resolved(root, {"build": "./build.sh"}), only={"test"})
-        self.assertEqual(report["results"], {})
 
 
 class TestWrapperRunnerSetupFailure(unittest.TestCase):
@@ -323,7 +154,7 @@ class TestWrapperRunnerSetupFailure(unittest.TestCase):
     def test_poetry_style_command_not_found_is_not_invocable(self):
         script = "#!/bin/sh\necho 'Command not found: pytest'\nexit 1\n"
         with Project({"poetry.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./poetry.sh"}))
+            report = _report(_resolved(root, {"test": "./poetry.sh"}))
         res = report["results"]["test"]
         self.assertFalse(res["invocable"])
         self.assertEqual(res["outcome"], verify.OUTCOME_NOT_INVOCABLE)
@@ -332,7 +163,7 @@ class TestWrapperRunnerSetupFailure(unittest.TestCase):
     def test_uv_style_failed_to_spawn_is_not_invocable(self):
         script = "#!/bin/sh\necho 'error: Failed to spawn: \\`pytest\\`'\nexit 2\n"
         with Project({"uv.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./uv.sh"}))
+            report = _report(_resolved(root, {"test": "./uv.sh"}))
         res = report["results"]["test"]
         self.assertFalse(res["invocable"])
         self.assertEqual(res["outcome"], verify.OUTCOME_NOT_INVOCABLE)
@@ -340,7 +171,7 @@ class TestWrapperRunnerSetupFailure(unittest.TestCase):
     def test_npm_missing_script_is_not_invocable(self):
         script = "#!/bin/sh\necho 'npm ERR! Missing script: \"test\"'\nexit 1\n"
         with Project({"npm.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./npm.sh"}))
+            report = _report(_resolved(root, {"test": "./npm.sh"}))
         res = report["results"]["test"]
         self.assertFalse(res["invocable"])
         self.assertEqual(res["outcome"], verify.OUTCOME_NOT_INVOCABLE)
@@ -351,7 +182,7 @@ class TestWrapperRunnerSetupFailure(unittest.TestCase):
         """
         script = "#!/bin/sh\necho 'AssertionError: 1 != 2'\nexit 1\n"
         with Project({"fail.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./fail.sh"}))
+            report = _report(_resolved(root, {"test": "./fail.sh"}))
         res = report["results"]["test"]
         self.assertTrue(res["invocable"])
         self.assertEqual(res["outcome"], verify.OUTCOME_FAILED)
@@ -372,7 +203,7 @@ class TestWrapperRunnerSetupFailure(unittest.TestCase):
             "echo 'FAILED (failures=1)'\nexit 1\n"
         )
         with Project({"suite.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./suite.sh"}))
+            report = _report(_resolved(root, {"test": "./suite.sh"}))
         res = report["results"]["test"]
         self.assertEqual(res["outcome"], verify.OUTCOME_FAILED)
         self.assertTrue(res["invocable"])
@@ -389,62 +220,10 @@ class TestWrapperRunnerSetupFailure(unittest.TestCase):
             "echo 'Command not found: pytest'\nexit 1\n"
         )
         with Project({"poetry.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./poetry.sh"}))
+            report = _report(_resolved(root, {"test": "./poetry.sh"}))
         res = report["results"]["test"]
         self.assertEqual(res["outcome"], verify.OUTCOME_NOT_INVOCABLE)
         self.assertIn("command not found", "\n".join(res["outputHead"]).lower())
-
-
-class TestInconclusiveTestOne(unittest.TestCase):
-    """`testOne`'s cheap synthetic `{target}` is real but owned by no actual
-    test suite -- a runner reporting "nothing to run" for it must not be
-    read as the configured command having failed (finding 5).
-    """
-
-    def test_pytest_style_not_found_target_is_inconclusive_not_failed(self):
-        script = '#!/bin/sh\necho "ERROR: not found: $1"\nexit 4\n'
-        with Project({"pytest.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"testOne": "./pytest.sh {target}"}))
-        res = report["results"]["testOne"]
-        self.assertEqual(res["outcome"], verify.OUTCOME_INCONCLUSIVE)
-        self.assertNotEqual(res["outcome"], verify.OUTCOME_FAILED)
-        self.assertTrue(res["invocable"])
-
-    def test_vitest_style_no_test_files_found_is_inconclusive(self):
-        script = "#!/bin/sh\necho 'No test files found, exiting with code 1'\nexit 1\n"
-        with Project({"vitest.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"testOne": "./vitest.sh {target}"}))
-        res = report["results"]["testOne"]
-        self.assertEqual(res["outcome"], verify.OUTCOME_INCONCLUSIVE)
-
-    def test_a_real_testOne_failure_still_reports_failed(self):
-        """A genuine failure of the CONFIGURED testOne command (not "found
-        nothing to run") must still be reported as `failed`.
-        """
-        script = "#!/bin/sh\necho 'AssertionError: 1 != 2'\nexit 1\n"
-        with Project({"one.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"testOne": "./one.sh {target}"}))
-        res = report["results"]["testOne"]
-        self.assertEqual(res["outcome"], verify.OUTCOME_FAILED)
-
-    def test_inconclusive_does_not_flip_allInvocable(self):
-        script = '#!/bin/sh\necho "no tests found"\nexit 1\n'
-        with Project({"one.sh": script}) as root:
-            report = verify.verify_commands(_resolved(root, {"testOne": "./one.sh {target}"}))
-        self.assertTrue(report["allInvocable"])
-
-
-class TestErrorLines(unittest.TestCase):
-    def test_failed_slot_carries_error_lines_ok_slot_does_not(self):
-        script = "i=1; while [ $i -le 30 ]; do echo filler $i; i=$((i+1)); done; echo 'AssertionError: deep boom'; exit 1"
-        with Project({"ok.sh": "#!/bin/sh\nexit 0\n", "bad.sh": "#!/bin/sh\n" + script + "\n"}) as root:
-            report = verify.verify_commands(_resolved(root, {"test": "./bad.sh", "lint": "./ok.sh"}))
-        bad, ok = report["results"]["test"], report["results"]["lint"]
-        self.assertNotIn("errorLines", ok)
-        self.assertTrue(any("deep boom" in line for line in bad["errorLines"]))
-        self.assertFalse(any("deep boom" in line for line in bad["outputHead"]))
-        for key in ("slot", "command", "outcome", "exitCode", "outputHead", "elapsedMs"):
-            self.assertIn(key, bad)
 
 
 class TestFailureLines(unittest.TestCase):

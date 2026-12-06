@@ -5,7 +5,7 @@
 2  the hook check re-runs `pre-commit` too, on what each commit staged, so `--no-verify` does not
    skip it; a hook that cannot be re-run reliably is not green;
 3  the plan root's `gate.protected` applies to every repo of the change;
-4  `rein verify --plan --change <name>` selects the change (an unknown one is an explicit error)."""
+4  `rein plan --change <name>` selects the change (an unknown one is an explicit error)."""
 
 from __future__ import annotations
 
@@ -438,51 +438,39 @@ def plans_tree(root):
               "  - Verification: `python3 -c \"pass\"`\n  - Acceptance:\n    - something\n\n" % (change, tid))
 
 
-class VerifyPlanChange(unittest.TestCase):
+class PlanChange(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         plans_tree(self.tmp)
 
-    def cli(self, *extra):
-        return subprocess.run([sys.executable, REIN, "verify", self.tmp, "--plan", "--json", *extra],
+    def cli(self, root, *extra):
+        proc = subprocess.run([sys.executable, REIN, "plan", root, *extra],
                               capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return json.loads(proc.stdout)
 
     def test_change_selects_that_changes_tasks(self):
         for change, expected in (("alpha", ["T001"]), ("beta", ["T002"])):
-            proc = self.cli("--change", change)
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertEqual(sorted(json.loads(proc.stdout)["results"]), expected)
+            report = self.cli(self.tmp, "--change", change)
+            self.assertEqual([t["id"] for t in report["tasks"]], expected)
 
     def test_an_unknown_change_is_an_explicit_error_never_an_empty_green(self):
-        proc = self.cli("--change", "nope")
-        self.assertEqual(proc.returncode, 2, proc.stdout)
-        report = json.loads(proc.stdout)
+        report = self.cli(self.tmp, "--change", "nope")
         self.assertIn("no plan at", report["error"])
         self.assertIn("nope", report["error"])
-        self.assertEqual(report["results"], {})
-
-    def test_the_text_output_says_so_too(self):
-        proc = subprocess.run([sys.executable, REIN, "verify", self.tmp, "--plan", "--change", "nope"],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(proc.returncode, 2)
-        self.assertIn("no plan at", proc.stdout)
+        self.assertEqual(report["tasks"], [])
 
     def test_no_change_named_says_to_name_one(self):
-        proc = self.cli()
-        self.assertEqual(proc.returncode, 2, proc.stdout)
-        self.assertIn("--change", json.loads(proc.stdout)["error"])
+        self.assertIn("--change", self.cli(self.tmp)["error"])
 
-    def test_a_flat_plan_still_verifies_without_a_change(self):
+    def test_a_flat_plan_still_reads_without_a_change(self):
         flat = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, flat, True)
         write(flat, "tasks.md", "# Change: probe\n## Why\nx\n---\n- [ ] T009 probe\n  - Type: implementation\n"
                                 "  - Depends on: none\n  - Verification: `python3 -c \"pass\"`\n"
                                 "  - Acceptance:\n    - something\n\n")
-        proc = subprocess.run([sys.executable, REIN, "verify", flat, "--plan", "--json"],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(list(json.loads(proc.stdout)["results"]), ["T009"])
+        self.assertEqual([t["id"] for t in self.cli(flat)["tasks"]], ["T009"])
 
 
 # --- 6b -----------------------------------------------------------------------------------------

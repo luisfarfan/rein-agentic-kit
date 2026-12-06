@@ -179,15 +179,15 @@ class TestResolvedCommandsTableAligns(ContextFixture):
 
 
 class TestContextJsonKeysArePinned(ContextFixture):
-    """`rein context --json` is what is resolved, plus the plan summary, the installation and the last verify."""
+    """`rein context --json` is what is resolved, plus the plan summary and the installation."""
 
-    def test_top_level_keys_are_the_resolved_ones_plus_the_three_extras(self):
+    def test_top_level_keys_are_the_resolved_ones_plus_the_two_extras(self):
         self._write_config({"commands": {"test": "./ok.sh"}})
         result = self._run("context", self.root, "--json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
         # The resolved keys are the same set the facts-bearing `detect.resolve` has, plus the two extras.
-        self.assertEqual({"rein", "verifyState", "states", "plan", "commands", "unknown"} - set(report), set())
+        self.assertEqual({"rein", "states", "plan", "commands", "unknown"} - set(report), set())
         self.assertNotIn("project", report)
         self.assertEqual(set(report["plan"]), {"path", "file", "exists", "tasks", "pending", "error"})
         self.assertEqual(set(report["rein"]), {"version", "pluginRoot"})

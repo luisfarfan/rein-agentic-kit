@@ -177,8 +177,7 @@ import verify as _verify  # noqa: E402
 
 
 class _Lazy:
-    """A driver module, imported on first use. The core commands (context, plan, gate, verify, review, status,
-    env) never touch one, so they never load the Orca side.
+    """A driver module, imported on first use. The core commands (context, plan, gate, review, status, env) never touch one, so they never load the Orca side.
     Reads and writes pass through, so call sites and tests that patch `cli._ship.x` are unchanged."""
 
     def __init__(self, name: str):
@@ -240,131 +239,6 @@ def _install_command_stop_handlers():
         signal.signal(sig, stop)
 
 
-def cmd_verify(argv: list[str]) -> int:
-    """Run every resolved command for real -- an inference is not a fact (D2).
-
-    This command itself never repairs, installs, or writes anything -- it
-    only runs and reports. But it runs the PROJECT'S OWN real test/lint/
-    typecheck commands, in the operator's actual checkout, and those may
-    write whatever they normally write (caches, coverage, build info): `rein
-    verify` can leave a working tree dirtier than it found it, as a property
-    of the commands being verified, not of this command.
-
-    Exits non-zero only when a command is NOT INVOCABLE (missing binary, a
-    shell resolution failure): a setup problem. A command that ran and
-    reported failure, or one that timed out, is the ordinary state of a repo
-    mid-change and does not fail this exit code -- conflating the two is
-    exactly the misdirection this command exists to remove.
-
-    `--only slot1,slot2` restricts execution to those slots -- the loop's
-    Prepare precheck reads only test/lint/typecheck and has no use for
-    running `build` (or the whole `test` suite a second time) in the
-    operator's main checkout before Isolate.
-    """
-    _install_command_stop_handlers()
-    root = _positional(argv) or "."
-    timeout_raw = _opt(argv, "timeout", str(_verify.DEFAULT_TIMEOUT))
-
-    # --plan: the per-task Verification commands, not the project's slots.
-    # Nobody ran these before implementers were paid, and two tasks in a real
-    # plan named a test module that did not exist -- they "passed" against
-    # `no tests collected` and the defect surfaced two hours later at review.
-    if "--plan" in argv:
-        try:
-            timeout = float(timeout_raw)
-        except ValueError:
-            timeout = _verify.DEFAULT_TIMEOUT
-        resolved_root = os.path.abspath(root)
-        # Select the plan exactly as `rein plan --change` does.
-        cfg = _detect.resolve(resolved_root)
-        plan_doc = _detect.read_plan(resolved_root, cfg=cfg, change=_opt(argv, "change"), path=_opt(argv, "path"))
-        if not plan_doc.get("exists"):
-            err = plan_doc.get("error") or f"no plan at {plan_doc.get('path')}"
-            if "--json" in argv:
-                print(json.dumps({"error": err, "root": resolved_root, "results": {}}, indent=2))
-            else:
-                print(f"rein verify --plan: {err}")
-            return 2
-        default_repo = _opt(argv, "repo") or _gate_env.repo_name_of(resolved_root)
-        targets = {}
-
-        def verification_target(task):
-            repo = task.get("repo") or default_repo
-            if repo not in targets:
-                where = resolved_root
-                if repo != default_repo:
-                    raise ValueError("%s is another repo's task: run `rein verify --plan` from that repo's worktree"
-                                     % repo)
-                current = cfg if where == resolved_root else _detect.resolve(where)
-                env = _gate_env.for_worktree(where, repo=repo, env_root=resolved_root, resolved=current)
-                targets[repo] = where, env, _execution.settings(current), current.get("commands") or {}
-            return targets[repo]
-
-        report = _verify.verify_plan(resolved_root, plan_doc.get("tasks") or [], timeout=timeout,
-                                     target=verification_target)
-        if "--json" in argv:
-            print(json.dumps(report, indent=2))
-        else:
-            print(f"plan verifications for {report['root']}")
-            if not report["results"]:
-                print("  (the plan declares no tasks)")
-            for tid, r in report["results"].items():
-                mark = "✗" if r["outcome"] in (_verify.OUTCOME_PROVES_NOTHING,
-                                               _verify.OUTCOME_NOT_INVOCABLE) else "·"
-                print(f"  {mark} {tid:<6} {r['outcome']:<15} {r['command'][:56]}")
-                if r.get("reason"):
-                    print(f"           {r['reason'][:90]}")
-                for owed in r.get("full") or ():
-                    print(f"           [full] owed at the full gate, not run here: {owed[:60]}")
-            if report["unusable"]:
-                print(f"\n  UNUSABLE: {', '.join(report['unusable'])} — these cannot confirm their "
-                      f"own criteria, so an implementer would 'pass' without proving anything")
-            elif not report["waiting"]:
-                skipped = [t for t, r in report["results"].items() if r["outcome"] == _verify.OUTCOME_SKIPPED]
-                if skipped:
-                    print(f"\n  NOT RUN: {', '.join(skipped)} -- no command ran for them, so nothing here shows "
-                          f"they can prove anything")
-                else:
-                    print("\n  every verification can prove something (failing is fine; proving nothing is not)")
-            if report["waiting"]:
-                print(f"\n  WAITING FOR CAPACITY: {', '.join(report['waiting'])} — rerun when the scheduler has capacity")
-        # A normal failing assertion is expected before implementation. Capacity
-        # waits have a separate exit and can be retried without editing the plan.
-        return 1 if report["unusable"] else (_execution.QUEUE_EXIT if report["waiting"] else 0)
-    try:
-        timeout = float(timeout_raw)
-    except ValueError:
-        print(f"invalid --timeout: {timeout_raw!r}")
-        return 2
-    only_raw = _opt(argv, "only")
-    only = {s.strip() for s in only_raw.split(",") if s.strip()} if only_raw else None
-
-    resolved = _detect.resolve(root)
-    env = _gate_env.for_worktree(resolved["root"], repo=_opt(argv, "repo"), resolved=resolved)
-    report = _verify.verify_commands(resolved, timeout, only=only, env=env or None)
-    _verify.write_state(resolved["root"], report)
-
-    if "--json" in argv:
-        print(json.dumps(report, indent=2))
-        return 0 if report["allInvocable"] else 1
-
-    print(f"verify: {resolved['root']}")
-    if not report["results"]:
-        print("  (no commands resolved -- nothing to verify)")
-        return 0
-    for slot, res in sorted(report["results"].items()):
-        code = res["exitCode"] if res["exitCode"] is not None else "-"
-        print(f"  {slot:<10} [{res['outcome']:<13}] exit={code}  {res['elapsedMs']}ms  $ {res['command']}")
-        if res["outcome"] in (_verify.OUTCOME_NOT_INVOCABLE, _verify.OUTCOME_TIMEOUT) and res["error"]:
-            print(f"    {res['error']}")
-        for line in res["outputHead"][:5]:
-            print(f"    | {line}")
-    if not report["allInvocable"]:
-        not_invocable = [s for s, r in report["results"].items() if not r["invocable"]]
-        print(f"\n  NOT INVOCABLE: {', '.join(sorted(not_invocable))} -- a setup problem, fix the environment")
-    return 0 if report["allInvocable"] else 1
-
-
 GATE_VALUES = ("timeout", "only", "tier", "base", "change", "repo", "env-root", "render", "browser-tools", "url")
 GATE_FLAGS = ("--json", "--require-review", "--defer-full-test", "--keep-policy", "--no-render")
 
@@ -379,9 +253,8 @@ def _unknown_option(argv: list, values: tuple, flags: tuple) -> str:
 
 
 def cmd_gate(argv: list[str]) -> int:
-    """Did the configured commands PASS -- the question `verify` does not ask (it exits 0 when a suite ran and
-    failed). Exit 0 passed, 1 the code is wrong, 126 the environment could not run the checks: a caller that
-    gets 126 has been told to fix its machine, not its code.
+    """Did the configured commands PASS. Exit 0 passed, 1 the code is wrong, 126 the environment could not run
+    the checks: a caller that gets 126 has been told to fix its machine, not its code.
     """
     # The root is POSITIONAL, as in every command here: `--root=/elsewhere` would silently judge `.`.
     _install_command_stop_handlers()
@@ -392,8 +265,8 @@ def cmd_gate(argv: list[str]) -> int:
 
     root = _positional(argv) or "."
     resolved = _detect.resolve(root, facts=False)
-    # No --timeout: the per-command budget (900 s), never verify's 120 s -- that made every
-    # auditor's run of a 6-10 minute suite "time out" into a SETUP finding.
+    # No --timeout: the per-command budget (900 s); a shorter one made every auditor's run of a 6-10 minute
+    # suite "time out" into a SETUP finding.
     default_timeout = _gate_run.DEFAULT_GATE_TIMEOUT_SECONDS
     timeout_raw = _opt(argv, "timeout", "%g" % default_timeout)
     try:
@@ -463,9 +336,6 @@ def cmd_gate(argv: list[str]) -> int:
         report["affected"] = {"strategy": info.get("strategy", ""), "mode": info["mode"],
                               "reason": info.get("reason", ""), "count": len(info.get("targets") or []),
                               "targets": list(info.get("targets") or [])[:50]}
-    if tier != "task":  # a task's partial run is not the repo's verification state
-        _verify.write_state(resolved["root"], report)
-
     review = (_gate.check_review(resolved["root"], change, base) if require_review else None)
 
     # Render evidence arrives as a FILE, written by whatever actually drove a
@@ -739,33 +609,6 @@ def cmd_status(argv: list[str]) -> int:
     return result["exit"]
 
 
-def _annotated_verify_state(verify_state, resolved):
-    """`verify_state` with each slot's freshness resolved, so `--json` says
-    what the text output says.
-
-    A persisted outcome is only about the command it was recorded against.
-    flow.config.json, a lockfile-driven autodetect change or a newly-set
-    `subproject` key can all rewrite the configured command out from under a
-    report that already ran, and the text path has annotated that since it
-    shipped. Emitting the raw report under --json made the two surfaces of
-    one report disagree.
-    """
-    if not verify_state:
-        return verify_state
-    out = dict(verify_state)
-    results = {}
-    for slot, vr in (verify_state.get("results") or {}).items():
-        cmd = (resolved.get("commands") or {}).get(slot)
-        fresh = bool(vr) and vr.get("command") == cmd
-        results[slot] = {
-            **vr,
-            "fresh": fresh,
-            "freshness": "fresh" if fresh else "stale -- the command changed since `rein verify` last ran",
-        }
-    out["results"] = results
-    return out
-
-
 def _slot_detail(resolved: dict, slot: str, entry: dict) -> str:
     """What stands behind a command slot's state: where it came from, or what REIN recorded of running it."""
     if entry["state"] == "verified":
@@ -794,9 +637,6 @@ def cmd_context(argv: list[str]) -> int:
     else:
         # No location to report a NOT FOUND at (`{change}` with no change named): `error` says why.
         plan_state = plan.get("error", "no plan")
-    # Last-known `rein verify` run, read-only -- this never runs a command itself.
-    verify_state = _verify.read_state(resolved["root"])
-    verify_results = (verify_state or {}).get("results", {})
 
     if "--json" in argv:
         report = {
@@ -804,8 +644,6 @@ def cmd_context(argv: list[str]) -> int:
             "plan": {**resolved["plan"], "file": plan["path"], "exists": plan["exists"],
                      "tasks": len(plan["tasks"]), "pending": len(plan["pending"]), "error": plan["error"]},
             "rein": {"version": VERSION, "pluginRoot": PLUGIN_ROOT},
-            # Annotated, not raw: a persisted outcome is only about the command it was recorded against.
-            "verifyState": _annotated_verify_state(verify_state, resolved),
         }
         print(json.dumps(report, indent=2))
         return 0
@@ -838,20 +676,10 @@ def cmd_context(argv: list[str]) -> int:
     cmd_width = max([40] + [len(e.get("command", "")) for e in slots.values()])
     for slot, entry in slots.items():
         detail = _slot_detail(resolved, slot, entry)
-        vr = verify_results.get(slot)
-        ran = ""
-        if vr is not None and entry.get("command"):
-            ran = (f"; rein verify: {vr['outcome']} (exit={vr['exitCode']})" if vr.get("command") == entry["command"]
-                   else "; rein verify: stale -- the command changed since it last ran")
-        print(f"    {slot:<{slot_width}} {entry.get('command', '-'):<{cmd_width}} {entry['state']:<10} {detail}{ran}".rstrip())
+        print(f"    {slot:<{slot_width}} {entry.get('command', '-'):<{cmd_width}} {entry['state']:<10} {detail}".rstrip())
     extra = [m for m in resolved["missingCommands"] if m not in ("test", "testOne", "lint", "typecheck")]
     if extra:
         print(f"    {miss}: {'; '.join(extra)}")
-    if verify_state:
-        import datetime as _dt
-
-        checked = _dt.datetime.fromtimestamp(verify_state["checkedAt"]).isoformat(timespec="seconds")
-        print(f"    last rein verify run: {checked}")
     print()
     vp = resolved["verifyPolicy"]
     tools_str = ", ".join(vp["tools"]) if vp["tools"] else "(none reachable)"
@@ -1261,7 +1089,6 @@ def cmd_quick(argv: list[str]) -> int:
 COMMANDS = {
     "accept-outside": cmd_accept_outside,
     "context": cmd_context,
-    "verify": cmd_verify,
     "gate": cmd_gate,
     "env": cmd_env,
     "plan": cmd_plan,

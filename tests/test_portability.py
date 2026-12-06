@@ -287,38 +287,6 @@ class TestZeroTestsProveNothing(unittest.TestCase):
         for text in ("", "all good\n", "1 passed\n", "running tests soon\n", None):
             self.assertFalse(verify.selected_no_tests(text), text)
 
-    def plan(self, command):
-        tasks = [{"id": "T1", "verifications": [], "verificationRaw": "`%s`" % command,
-                  "verification": "`%s`" % command}]
-        with tempfile.TemporaryDirectory() as root:
-            return verify.verify_plan(root, tasks)["results"]["T1"]
-
-    def test_verify_plan_marks_a_zero_test_cargo_target_proves_nothing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            sample = os.path.join(tmp, "out.txt")
-            with open(sample, "w", encoding="utf-8") as fh:
-                fh.write(CARGO_ZERO)
-            result = self.plan("cat %s" % sample)
-        self.assertEqual(result["outcome"], "proves_nothing", result)
-        self.assertTrue(result["provesNothing"])
-        self.assertIn("no tests", result["reason"])
-
-    def test_verify_plan_keeps_a_cargo_run_that_ran_a_test_usable(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            sample = os.path.join(tmp, "out.txt")
-            with open(sample, "w", encoding="utf-8") as fh:
-                fh.write(CARGO_REAL)
-            result = self.plan("cat %s" % sample)
-        self.assertEqual(result["outcome"], "ok", result)
-
-    def test_verify_marks_a_testone_that_selected_nothing_inconclusive_not_ok(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            sample = os.path.join(tmp, "out.txt")
-            with open(sample, "w", encoding="utf-8") as fh:
-                fh.write(CARGO_ZERO)
-            report = verify.verify_commands({"root": tmp, "commands": {"testOne": "cat %s #{target}" % sample}}, 30)
-        self.assertEqual(report["results"]["testOne"]["outcome"], "inconclusive", report)
-
     def test_the_ship_driver_refuses_a_zero_test_verification_too(self):
         import ship  # noqa: PLC0415
         with tempfile.TemporaryDirectory() as tmp:
@@ -329,12 +297,19 @@ class TestZeroTestsProveNothing(unittest.TestCase):
             code, why = ship.run_task_verification("cat %s" % sample, tmp, 30, result=result)
         self.assertEqual((code, why, result["outcome"]), (1, "the verification selected no tests", "proves_nothing"))
 
+    def verification(self, command):
+        import ship  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as tmp:
+            result = {}
+            code, why = ship.run_task_verification(command, tmp, 30, result=result)
+        return code, result.get("outcome")
+
     def test_an_unknown_runner_exiting_zero_stays_ok(self):
-        self.assertEqual(self.plan("echo whatever")["outcome"], "ok")
+        self.assertEqual(self.verification("echo whatever"), (0, "ok"))
 
     def test_the_existing_pytest_signals_are_kept(self):
-        self.assertEqual(self.plan("sh -c 'echo collected 0 items; exit 0'")["outcome"], "proves_nothing")
-        self.assertEqual(self.plan("sh -c 'echo pytest; exit 5'")["outcome"], "proves_nothing")
+        self.assertEqual(self.verification("sh -c 'echo collected 0 items; exit 0'"), (1, "proves_nothing"))
+        self.assertEqual(self.verification("sh -c 'echo pytest; exit 5'"), (1, "proves_nothing"))
 
 
 PLAN = """# Change: c
@@ -468,7 +443,7 @@ class TestHelpNeverActs(Repo):
 
     def test_help_as_the_first_argument_of_a_subcommand_is_help(self):
         before = self.snap()
-        for args in (("review", "--help"), ("quick", "-h"), ("gate", "--help"), ("verify", "-h")):
+        for args in (("review", "--help"), ("quick", "-h"), ("gate", "--help"), ("status", "-h")):
             with self.subTest(args=args):
                 res = self.rein(*args)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -483,7 +458,7 @@ class TestHelpNeverActs(Repo):
 
     def test_help_is_recognised_only_as_the_first_argument_after_the_command(self):
         before = self.snap()
-        for args in (("gate", "-h"), ("verify", "--help"), ("review", "--help")):
+        for args in (("gate", "-h"), ("status", "--help"), ("review", "--help")):
             self.assertEqual(self.rein(*args).stdout.startswith("usage:"), True, args)
         # free text that happens to contain the word is not a request for help: the command runs
         # (the help block points at the reference; a command's own usage error does not)
@@ -509,24 +484,6 @@ class TestSmallMessages(Repo):
         self.assertIn("no test command", res.stdout)
         self.assertIn("commands.test", res.stdout)
         self.assertIn("flow.config.json", res.stdout)
-
-    def test_verify_plan_does_not_claim_every_verification_can_prove_something_when_one_was_skipped(self):
-        self.config(commands={"test": "echo ok"})
-        self.write("tasks.md", "# Change: c\n## Why\nx\n---\n- [ ] T001 a\n  - Verification: prose only\n"
-                   "  - Acceptance:\n    - ok\n- [ ] T002 b\n  - Verification: `true`\n  - Acceptance:\n    - ok\n")
-        self.commit("base")
-        res = self.rein("verify", "--plan", self.root)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertNotIn("every verification can prove something", res.stdout)
-        self.assertIn("T001", res.stdout.split("NOT RUN")[-1] if "NOT RUN" in res.stdout else "")
-
-    def test_verify_plan_keeps_the_claim_when_every_verification_ran(self):
-        self.config(commands={"test": "echo ok"})
-        self.write("tasks.md", "# Change: c\n## Why\nx\n---\n- [ ] T002 b\n  - Verification: `true`\n"
-                   "  - Acceptance:\n    - ok\n")
-        self.commit("base")
-        res = self.rein("verify", "--plan", self.root)
-        self.assertIn("every verification can prove something", res.stdout)
 
     def test_an_unresolvable_base_names_the_ref(self):
         self.config(commands={"test": "echo ok"})

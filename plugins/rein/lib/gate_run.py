@@ -1,8 +1,6 @@
 """How `rein gate` runs the project's checks: which, in what order, and when to stop.
 
-`verify.verify_commands` answers "can every configured command be invoked" and
-so runs all of them. A gate asks a different question -- "did the checks pass" --
-and only the gate checks answer it. So a gate:
+A gate asks "did the checks pass", and only the gate checks answer it. So a gate:
 
 - runs only `lint`, `typecheck`, `build`, `test`, `testIntegration`, the project's declared checks and
   the plan's `Verification [full]:` commands, never `testOne` against a fake target, `serve`, or a
@@ -15,8 +13,8 @@ and only the gate checks answer it. So a gate:
 `rein status` judges against it. Two tiers: the default runs all of it, `task` a declared subset
 (lint, typecheck, the tests the change reaches, `gate.alwaysRun`, the matched `gate.areas`).
 
-The report has the shape `verify_commands` returns, so `gate.decide_gate` and
-the ship driver's failure detail read it unchanged.
+The report is `{root, results: {slot: CommandResult.to_dict()}, order, ...}`, which `gate.decide_gate` and
+the ship driver's failure detail read.
 """
 
 from __future__ import annotations

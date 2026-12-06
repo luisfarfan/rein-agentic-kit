@@ -1,64 +1,29 @@
 #!/usr/bin/env python3
-"""Verify that resolved commands actually run -- D2 made concrete.
+"""The command runner shared by `rein gate` and the Orca driver.
 
-`detect.resolve()` produces an INFERENCE: "this project probably runs `pytest
--q`". Nobody has actually run it. This module is the thing that runs it, once,
-and reports the truth -- never repairing, never installing, never fixing
-anything itself (D2). Verification happens where it is cheap (D3): here, at
-`rein verify`, before an implementer or reviewer is ever paid for work that
-was always going to hit a broken gate.
+`run_one` executes one command in a process group, with a hard timeout, and reports `ok`, `failed`,
+`not_invocable` or `timeout`. The distinction it exists to keep: a command that could not be INVOKED at all
+(missing binary, a shell that cannot resolve it: a SETUP problem) is not a command that ran and reported
+failure (a CODE problem). POSIX gives it for free: a shell that cannot find or exec a command exits 126 or
+127, codes no test runner uses for its own failures. A wrapper runner (`poetry run`, `uv run`, `npm run`)
+invokes cleanly and then exits non-zero when ITS target is missing; `_setup_failure_signal` reads the first
+lines of output for a short list of known wrapper phrasings before such an exit is accepted as a code failure.
+A timeout is its own outcome: the command never got to report anything.
 
-QUALIFIED, not absolute, on writes: THIS module never writes to the repo --
-`run_one` only executes and captures output, `verify_commands` only reports.
-But the resolved commands it runs are the PROJECT'S OWN real `test`/`lint`/
-`typecheck` (etc.), and those routinely write whatever they normally write --
-`.pytest_cache`, `__pycache__`, coverage output, tsc build info, node caches.
-`rein verify` on a project's main checkout can leave it dirtier than it found
-it; that is a property of the commands being verified, not a promise this
-module breaks.
-
-The one distinction the whole task exists to preserve: a command that could
-not be INVOKED at all (missing binary, a typo, a shell that cannot resolve
-it -- a SETUP problem) is not the same thing as a command that ran and
-reported failure (a CODE problem, and the ordinary state of a repo mid
-change). Conflating the two sends whoever reads the report chasing the wrong
-kind of fix. POSIX gives this distinction for free: a shell that cannot find
-or exec a command exits 126 (found, not executable) or 127 (not found) --
-codes no well-behaved test runner uses for its own failures -- so those two
-exit codes are read as "not invocable" and everything else that actually ran
-is read on its own merits.
-
-A command can also neither pass nor fail: it can run out the clock. A timeout
-is reported as `outcome: "timeout"`, its own third thing -- not a failure
-(the command never got to report one) and not a pass.
-
-LIMITATION: the exit-code heuristic only catches a missing OUTER binary --
-the shell itself failing to exec `command`. It is blind to a wrapper runner
-(`poetry run`, `uv run`, `npm run`) that invokes CLEANLY and then exits with
-an ordinary non-zero code (1, 2 -- not 126/127) because the thing it was
-asked to run is missing from ITS world: `poetry run pytest` with pytest
-absent from the venv, `uv run pytest` with nothing to run, `npm run test`
-with no "test" script. Each of these is a SETUP problem read as `failed` (a
-CODE problem) by exit code alone -- precisely the misdirection this module
-exists to remove, for precisely the wrapper-runner commands `detect` prefers.
-`_setup_failure_signal()` is a second, narrower signal that greps the first
-lines of output for a short list of well-known wrapper phrasings ("command
-not found", "missing script:", "failed to spawn", ...) before a non-126/127
-non-zero exit is accepted as a genuine CODE failure. It is deliberately
-narrow -- catching known wrapper wording, not second-guessing every
-non-zero exit -- so it stays a signal, not a new source of misdiagnosis.
+The rest is what both callers read from a finished run: `failure_lines` (the failing assertion of a long
+capture), `zero_test_runner` / `selected_no_tests` (a green run that ran no test), and the rule for which
+task Verification line the driver may run (`verification_refusal`, `task_verification_command`,
+`expand_verifications`). It never repairs, installs or writes: the commands it runs may write what they
+normally write.
 """
 
 from __future__ import annotations
 
 import contextlib
 import glob
-import hashlib
-import json
 import math
 import os
 import re
-import shlex
 import signal
 import subprocess
 import tempfile
@@ -102,14 +67,6 @@ OUTCOME_FAILED = "failed"
 OUTCOME_NOT_INVOCABLE = "not_invocable"
 OUTCOME_TIMEOUT = "timeout"
 OUTCOME_SKIPPED = "skipped"
-# `testOne`'s cheap `{target}` is a real, existing file, but it is a synthetic
-# `.tmp` path no runner's own test suite owns -- most runners report "found
-# nothing to run" for it (pytest: "not found: <path>"; jest/vitest: "no test
-# files found"), which is a fact about the SYNTHETIC target, not about
-# whether the operator's configured testOne command works. Reporting that as
-# `failed` (a CODE problem) is the exact misdirection this module exists to
-# remove, so it gets its own outcome instead.
-OUTCOME_INCONCLUSIVE = "inconclusive"
 
 OUTPUT_HEAD_LINES = 20
 
@@ -209,25 +166,15 @@ def zero_test_runner(output, head=()) -> str:
     return "other" if any(p.search(text) for p in _SUMMARY_ZERO) else ""
 
 
-# `serve` is a long-running dev server, not a run-to-completion command --
-# running it here would just burn the whole timeout every time, so `verify`
-# reports it as skipped rather than pretending a hang is a timeout.
-_NOT_RUN_TO_COMPLETION = ("serve",)
-
+# Where the gate log lives (gate_log): `rein` state kept outside the repo.
 STATE_DIR = os.path.expanduser("~/.claude/rein/verify")
 
 
 class CommandResult:
-    """Outcome of actually invoking one resolved command.
+    """Outcome of actually invoking one command.
 
-    Carries both the CONFIGURED command (what `detect.resolve()` produced --
-    still has `{target}` literal for `testOne`) and the EXECUTED one (what
-    actually ran, after substitution). `doctor` compares the persisted
-    `configuredCommand` against the currently-resolved command to decide
-    whether a report is still current -- comparing against the executed
-    command would never match for `testOne`, whose target is a fresh temp
-    path every run, and would report every `testOne` verification as stale
-    forever.
+    Carries both the CONFIGURED command (as detect.resolve() produced it, `{target}` literal for `testOne`)
+    and the EXECUTED one (after substitution): evidence is judged against the configured one.
     """
 
     def __init__(
@@ -539,120 +486,7 @@ def run_one(
     )
 
 
-def _cheap_target() -> str:
-    """A path guaranteed to exist and be cheap -- OUTSIDE the repo.
-
-    `testOne`'s whole point is bounded verification: one file, never the
-    suite. Substituting `{target}` with anything that lives inside the repo
-    (even a file we create and remove) would risk a project's own test runner
-    picking it up as a fixture, and would put a write inside the tree verify
-    promises never to touch (D2). A file in the system temp dir is real,
-    trivially fast for any runner to open-and-skip, and never inside `root`.
-    """
-    fd, path = tempfile.mkstemp(prefix="rein-verify-target-", suffix=".tmp")
-    os.close(fd)
-    return path
-
-
-def verify_commands(resolved: dict, timeout: float = DEFAULT_TIMEOUT, only: set[str] | None = None,
-                    env: dict | None = None) -> dict:
-    """Run every resolved command slot for real and report per-slot outcome.
-
-    This function itself never repairs, installs, or writes anything -- it
-    only executes and reports. But the commands it runs are the PROJECT'S
-    OWN real test/lint/typecheck etc., in the caller's actual `root`, and
-    those may write whatever they normally write (caches, build info,
-    coverage files). That is not this function's write, but it is a real
-    effect of calling it against a project's main checkout.
-
-    Takes the dict `detect.resolve()` produces (or anything with the same
-    `root` / `commands` shape) rather than a root path + calling resolve()
-    itself, so callers that already resolved once do not pay for it twice.
-
-    `only`, when given, restricts execution to that set of slots. The loop's
-    Prepare precheck (`decideGatePrecheck`) reads only test/lint/typecheck --
-    without this, `rein verify` also ran `build` (and the whole test suite
-    again via `test`) inside the operator's MAIN checkout before Isolate even
-    started, for information the precheck never consults (finding 3).
-    """
-    root = resolved["root"]
-    commands = resolved.get("commands") or {}
-    execution = _execution.settings(resolved)
-    results: dict[str, dict] = {}
-    tmp_target: str | None = None
-    try:
-        for slot in sorted(commands):
-            if only is not None and slot not in only:
-                continue
-            cmd = (commands.get(slot) or "").strip()
-            if not cmd:
-                continue
-            if slot in _NOT_RUN_TO_COMPLETION:
-                results[slot] = CommandResult(
-                    slot, cmd, True, OUTCOME_SKIPPED, None, [], 0,
-                    error="a long-running server: it does not run to completion, so `rein verify` does not start it",
-                ).to_dict()
-                continue
-            actual_cmd = cmd
-            used_synthetic_target = "{target}" in cmd
-            if used_synthetic_target:
-                if tmp_target is None:
-                    tmp_target = _cheap_target()
-                actual_cmd = cmd.replace("{target}", shlex.quote(tmp_target))
-            result = run_one(slot, actual_cmd, root, timeout, configured=cmd, env=env, execution=execution,
-                             fresh=used_synthetic_target)
-            if used_synthetic_target and (
-                (result.outcome == OUTCOME_FAILED
-                 and _looks_like_synthetic_target_noise("\n".join(result.output_head)))
-                # cargo and go exit 0 for a target that selects nothing: that is no pass either.
-                or (result.outcome == OUTCOME_OK and selected_no_tests(result.output))
-            ):
-                # The runner ran fine and reported, in its own well-known
-                # words, that the SYNTHETIC target had nothing to run -- that
-                # is not evidence the configured testOne command is broken.
-                result = CommandResult(
-                    result.slot, result.command, result.invocable, OUTCOME_INCONCLUSIVE, result.exit_code,
-                    result.output_head, result.elapsed_ms,
-                    error="testOne ran against the synthetic {target} placeholder, which no real test "
-                          "suite owns -- the runner reported nothing to run for it, which says nothing "
-                          "about whether the CONFIGURED testOne command works on a real target",
-                    executed_command=result.executed_command, output=result.output, execution=result.execution,
-                )
-            entry = result.to_dict()
-            if result.outcome != OUTCOME_OK:
-                # `outputHead` is only the first lines; the failing assertion of
-                # a long suite is far past them.
-                entry["errorLines"] = failure_lines(result.output)
-            results[slot] = entry
-    finally:
-        if tmp_target and os.path.exists(tmp_target):
-            with contextlib.suppress(OSError):
-                os.remove(tmp_target)
-
-    all_invocable = all(r["invocable"] for r in results.values())
-    return {
-        "root": root,
-        "timeoutSeconds": timeout,
-        "checkedAt": time.time(),
-        "results": results,
-        "allInvocable": all_invocable,
-    }
-
-
-# ------------------------------------------------------------------- state --
-# Persisted OUTSIDE the repo (under ~/.claude/rein/) so `rein context` can report the last-known verification
-# state without running anything itself -- and so `verify` writing this file
-# is never mistaken for "this module never touches `root` itself" (D2):
-# nothing in THIS module ever writes under `root` -- the resolved commands it
-# executes may, per their own project's normal behaviour (see verify_commands'
-# docstring above).
-
-
-# A plan's per-task `Verification` is the command that will be asked to prove
-# that task's criteria. Nobody ran them before implementers were paid, and it
-# cost three hours: two tasks in a real plan named a test module that did not
-# exist, with `-k` filters that selected nothing, so they "passed" against
-# `no tests collected` and the defect surfaced two hours later, at review.
+# A run that exited as if fine but selected no test: it confirms no criterion.
 OUTCOME_PROVES_NOTHING = "proves_nothing"
 
 
@@ -874,168 +708,3 @@ def expand_verifications(verifications, commands: dict | None = None) -> dict:
         elif raw:
             out["notRun"].append({"raw": raw, "why": "it is not a backticked command or a test target"})
     return out
-
-
-def verify_plan(root: str, tasks: list, timeout: float = DEFAULT_TIMEOUT, env: dict | None = None,
-                execution: object = None, commands: dict | None = None, target=None) -> dict:
-    """Run each task's own Verification command and report what it can prove.
-
-    The outcome that matters is not pass/fail -- a plan's verification is
-    EXPECTED to fail before the work exists. What must never happen is a
-    command that cannot prove anything at all: a missing test module, a `-k`
-    that selects nothing, a path that does not exist. Those exit as if they
-    were fine (pytest exits 5 on "no tests ran"), so an implementer "passes"
-    verification without a single criterion being confirmed.
-
-    So `failed` is FINE here and `proves_nothing` is not. This function never
-    repairs and never writes -- it runs and reports, like `verify_commands`.
-    """
-    root = os.path.abspath(root)
-    results = {}
-
-    def check(tid, task, cmd):
-        """Run `cmd` for `task`; the result entry `verify_plan` reports for it."""
-        where = ""
-        try:
-            where, task_env, task_execution, task_commands = (target(task) if target else
-                                                               (root, env, execution, commands or {}))
-            slot = _execution.verification_slot(task_execution, task_commands, cmd)
-        except (OSError, ValueError) as exc:
-            res = CommandResult(tid, cmd, False, OUTCOME_NOT_INVOCABLE, None, [], 0, error=str(exc))
-        else:
-            res = run_one(tid, cmd, where, timeout=timeout, env=task_env or None,
-                          execution=task_execution, execution_slot=slot, fresh=True)
-        text = "\n".join(res.output_head)
-        # Ran, but selected nothing: the one state that makes a green
-        # verification meaningless.
-        #
-        # Two signals, because one is not enough. The phrase match reads the
-        # REPORTED head only (matching the whole capture is how a suite that
-        # ran and failed gets misread as a broken runner -- fixed once
-        # already), and a real pytest run buries "no tests ran" under plugin
-        # warnings far past those 20 lines. So the decisive signal is pytest's
-        # own documented exit code 5, EXIT_NOTESTSCOLLECTED, which it uses for
-        # exactly this and nothing else. Scoped to commands that name pytest,
-        # since 5 means something different in every other runner.
-        looks_like_pytest = "pytest" in cmd
-        proves_nothing = res.outcome != OUTCOME_NOT_INVOCABLE and (
-            _looks_like_synthetic_target_noise(text)
-            or (looks_like_pytest and res.exit_code == 5)
-            # cargo and go exit 0 when nothing was selected: read the whole capture, passes only.
-            or (res.outcome == OUTCOME_OK and selected_no_tests(res.output))
-        )
-        outcome = OUTCOME_PROVES_NOTHING if proves_nothing else res.outcome
-        return {
-            "command": cmd,
-            "root": where,
-            "outcome": outcome,
-            "provesNothing": proves_nothing,
-            "exitCode": res.exit_code,
-            "outputHead": res.output_head,
-            **res.execution,
-            "reason": (
-                "ran but selected no tests -- it cannot confirm a single criterion"
-                if proves_nothing else (res.error or "")
-            ),
-        }
-
-    for task in tasks or []:
-        tid = task.get("id") or "?"
-        entries = task.get("verifications")
-        if uses_verification_list(entries):
-            results[tid] = _verify_lines(tid, task, entries, check, target, root, commands)
-            continue
-        # Same rule as the ship driver: only a field that BEGINS with one backticked command runs,
-        # and only that command; prose (and anything refused as outward-facing) is never executed.
-        field = task.get("verificationRaw") or task.get("verification") or ""
-        cmd, why = task_verification_command(field)
-        if not cmd:
-            results[tid] = {
-                "command": "", "outcome": OUTCOME_SKIPPED,
-                "provesNothing": False,
-                "reason": ("the task declares no verification command" if not field.strip()
-                           else "not run: %s" % why),
-            }
-            continue
-        results[tid] = check(tid, task, cmd)
-    waiting = [t for t, r in results.items() if r.get("executionState") == "queue_timeout"]
-    unusable = [t for t, r in results.items()
-                if r["outcome"] in (OUTCOME_PROVES_NOTHING, OUTCOME_NOT_INVOCABLE) and t not in waiting]
-    return {
-        "root": root,
-        "results": results,
-        "unusable": unusable,
-        "waiting": waiting,
-        # `failed` is deliberately NOT here: a plan's verification failing
-        # before the work exists is the normal state of a plan.
-        "allUsable": not (unusable or waiting),
-    }
-
-
-_WORST_FIRST = (OUTCOME_NOT_INVOCABLE, OUTCOME_PROVES_NOTHING)
-
-
-def _verify_lines(tid: str, task: dict, entries: list, check, target, root: str, commands) -> dict:
-    """`verify_plan`'s entry for a task whose Verification is a list of lines: every task-tier line is
-    run (none stops the others: this is a precheck of what each can prove) and the entry is the worst
-    of them. The `[full]` lines are owed at the full gate and are not run."""
-    try:
-        task_commands = target(task)[3] if target else (commands or {})
-    except (OSError, ValueError) as exc:
-        return {"command": "", "outcome": OUTCOME_NOT_INVOCABLE, "provesNothing": False, "reason": str(exc)}
-    plan_ = expand_verifications(entries, task_commands)
-    if plan_["error"]:
-        return {"command": "", "outcome": OUTCOME_NOT_INVOCABLE, "provesNothing": False, "reason": plan_["error"],
-                "full": [f["command"] for f in plan_["full"]]}
-    if not plan_["run"]:
-        why = "; ".join("%s (%s)" % (n["raw"], n["why"]) for n in plan_["notRun"])
-        return {"command": "", "outcome": OUTCOME_SKIPPED, "provesNothing": False,
-                "reason": "no task-tier verification runs" + (": " + why if why else
-                                                              " (only [full] lines, owed at the full gate)"),
-                "full": [f["command"] for f in plan_["full"]]}
-    parts = [check(tid, task, item["command"]) for item in plan_["run"]]
-    worst = next((p for name in _WORST_FIRST for p in parts if p["outcome"] == name), None)
-    first_bad = next((p for p in parts if p["outcome"] != OUTCOME_OK), None)
-    chosen = worst or first_bad or parts[-1]
-    entry = dict(chosen, command=" && ".join(p["command"] for p in parts), parts=parts,
-                 provesNothing=any(p["provesNothing"] for p in parts))
-    if plan_["full"]:
-        entry["full"] = [f["command"] for f in plan_["full"]]
-    return entry
-
-
-def _state_path(root: str) -> str:
-    abs_root = os.path.abspath(root)
-    digest = hashlib.sha256(abs_root.encode("utf-8")).hexdigest()[:16]
-    base = os.path.basename(abs_root.rstrip(os.sep)) or "root"
-    safe_base = "".join(c if c.isalnum() or c in "-_." else "-" for c in base)
-    return os.path.join(STATE_DIR, f"{safe_base}-{digest}.json")
-
-
-def write_state(root: str, report: dict) -> str:
-    os.makedirs(STATE_DIR, exist_ok=True)
-    path = _state_path(root)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=2)
-    return path
-
-
-def read_state(root: str) -> dict | None:
-    path = _state_path(root)
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, json.JSONDecodeError):
-        return None
-
-
-if __name__ == "__main__":
-    import sys
-
-    HERE = os.path.dirname(os.path.abspath(os.path.realpath(__file__)))
-    sys.path.insert(0, HERE)
-    import detect as _detect  # noqa: E402
-
-    _root = sys.argv[1] if len(sys.argv) > 1 else "."
-    _report = verify_commands(_detect.resolve(_root))
-    print(json.dumps(_report, indent=2))

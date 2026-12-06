@@ -74,8 +74,7 @@ class GateCliTestCase(unittest.TestCase):
         self.assertIn("PASS", res.stdout)
 
     def test_a_failing_suite_exits_red(self):
-        """The case `rein verify` reports as 0, by design -- it asks whether the
-        command could be invoked, and a failing suite was invoked just fine."""
+        """A suite that ran and failed was invoked just fine: it is the code that is wrong."""
         with _Project(PASSING, body="self.assertEqual(1, 2)") as root:
             res = _gate(root)
         self.assertEqual(res.returncode, EXIT_RED, res.stdout + res.stderr)

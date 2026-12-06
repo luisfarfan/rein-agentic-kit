@@ -568,8 +568,7 @@ def decide_plan_check(findings: list = None, run_ids: list = None) -> dict:
 
     `mechanical_findings` and `unbacked_findings` REPORT. Nothing judged, so
     `rein plan --check` printed BLOCKING defects and exited 0, and a caller
-    running `rein plan --check && ...` walked straight through them. Same shape
-    of gap `rein verify` had: a reporter mistaken for a gate.
+    running `rein plan --check && ...` walked straight through them: a reporter mistaken for a gate.
 
     Scoping is the subtle half, and it is not "only findings about my tasks".
     A finding with no taskId is plan-LEVEL -- a Scope contradiction, a broken

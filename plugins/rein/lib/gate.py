@@ -506,8 +506,7 @@ def _coverage(root: str, change: str, episode: dict, reviewed_base: str, overrid
 
 
 # ------------------------------------------------------------------- gate --
-# `rein verify` answers "could these commands be INVOKED" (exit 0 even when a suite ran and failed); this
-# answers "did they PASS", with distinct exit codes so a dead environment is never reported as bad code.
+# Did the commands PASS, with distinct exit codes so a dead environment is never reported as bad code.
 
 GATE_GREEN = "green"
 GATE_RED = "red"

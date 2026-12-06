@@ -28,7 +28,7 @@ rein_cli = _load_cli()
 class TestV2Surface(unittest.TestCase):
     def test_cli_commands_are_the_v2_surface(self):
         self.assertEqual(sorted(rein_cli.COMMANDS), sorted([
-            "context", "plan", "gate", "review", "status", "env", "verify",
+            "context", "plan", "gate", "review", "status", "env",
             "quick", "ship", "answer", "watch", "done", "accept-outside"]))
 
     def test_removed_modules_are_gone(self):
