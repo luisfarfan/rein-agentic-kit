@@ -297,12 +297,12 @@ def change_base(root: str, override: str = "", strict: bool = False) -> dict:
     chosen = resolve_commit(root, override)
     if chosen == mine:  # REIN's own base, named: nothing is hidden
         return {"sha": mine, "given": False, "branch": branch}
-    if chosen == resolve_commit(root, "HEAD") and (strict or not has_work(root)):
-        raise CannotTell(CANNOT_TELL % ("--base %s names HEAD, so every commit of the change would count as "
-                                        "history" % override))
     if mine and chosen != mine and _gitcmd.run(root, "merge-base", "--is-ancestor", chosen, mine)[0] != 0:
         raise BaseRefused("--base %s is newer than the base REIN computes from %s (%s): a later base hides "
                           "what changed in between" % (override, branch, mine[:12]))
+    if chosen == resolve_commit(root, "HEAD") and (strict or not has_work(root)):
+        raise CannotTell(CANNOT_TELL % ("--base %s names HEAD, so every commit of the change would count as "
+                                        "history" % override))
     return {"sha": chosen, "given": True, "branch": branch}
 
 

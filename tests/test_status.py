@@ -39,6 +39,7 @@ class Project(unittest.TestCase):
             fh.write('print("1 test ok")\n')
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "c")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")  # the base is published
 
     def rein(self, *args):
         proc = subprocess.run([sys.executable, REIN, *args], cwd=self.repo, capture_output=True, text=True,

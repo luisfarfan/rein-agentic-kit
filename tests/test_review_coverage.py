@@ -99,6 +99,12 @@ class TestRecordWithBase(Repo):
 
     def test_an_approval_of_a_change_with_nothing_in_it_is_refused(self):
         git(self.root, "checkout", "-q", "main")
+        with self.assertRaises(gate.CannotTell) as caught:  # on the tip of the declared branch, nothing to compare
+            gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev")
+        self.assertIn("cannot determine the change", str(caught.exception))
+        git(self.root, "checkout", "-q", "feature")
+        git(self.root, "reset", "-q", "--hard", "main~0")
+        git(self.root, "commit", "-q", "--allow-empty", "-m", "empty")
         with self.assertRaises(ValueError) as caught:
             gate.record_review(self.root, "demo", "APPROVED", ["a.py"], [], "rev")
         self.assertIn("nothing changed since the base", str(caught.exception))

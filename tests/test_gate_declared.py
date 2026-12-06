@@ -152,6 +152,9 @@ class Project(unittest.TestCase):
         _git(self.root, "add", "-A")
         _git(self.root, "commit", "-q", "-m", "base")
         self.base = _git(self.root, "rev-parse", "HEAD")
+        # The base is published: without a reference to compare with, a clean tree is "cannot determine".
+        _git(self.root, "update-ref", "refs/remotes/origin/" + _git(self.root, "rev-parse", "--abbrev-ref", "HEAD"),
+             "HEAD")
 
     def write(self, rel, body):
         path = os.path.join(self.root, rel)
