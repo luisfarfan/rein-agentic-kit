@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
 import ship_state  # noqa: E402
-from test_ship import PLAN, FakeOrca, ShipCase, scripted_gate  # noqa: E402
+from test_ship import _git_base, PLAN, FakeOrca, ShipCase, scripted_gate  # noqa: E402
 
 TS = ship.ss.TaskState
 
@@ -124,11 +124,9 @@ class Driver(ShipCase):
     def test_audit_fix_tasks_are_dispatched_with_a_verification(self):
         self.write_plan(PLAN.replace("  - Verification: `pnpm test`\n  - Acceptance:",
                                      "  - Verification: `pnpm test:endpoint`\n  - Acceptance:", 1))
-        saved = ship.head_sha
-        self.addCleanup(setattr, ship, "head_sha", saved)
-        ship.head_sha = lambda path: "sha-" + os.path.basename(path)
-        for repo in ("proxima-api", "proxima-admin"):
+        for repo in ("proxima-api", "proxima-admin"):  # worktrees as Orca creates them: repos with a base
             os.makedirs(self.wtpath(repo), exist_ok=True)
+            _git_base(self.wtpath(repo))
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit("CHANGES_REQUESTED", ["BLOCKING: src/proxima-api.py: broken"])
         fake.auto_resolve = "reject"

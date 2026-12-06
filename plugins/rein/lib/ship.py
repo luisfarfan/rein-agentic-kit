@@ -2211,32 +2211,18 @@ class _Driver:
                     entry["verification"] = "exit %s $ %s" % (vcode, command)
                     if multi:
                         entry.setdefault("verifications", []).append(entry["verification"])
-                    if vcode == 126 and (multi or (cancel is not None and cancel.is_set())):
+                    if vcode == 126:
+                        # It could not start (a missing tool, exit 126/127) or was cancelled: not a verdict on
+                        # the code and never a pass. A blocked check, which asks the owner (`task_gate`).
                         vchecks = ["blocked"]
                         block = _verification_block(command, vcode, vtext)
+                        say("%s verification could not run ($ %s): %s; the owner is asked"
+                            % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                         if code == 0:
                             code, detail = 126, block[:_FAILURE_CAP]
                         else:
                             detail = _fit_blocks([("gate", detail.split("\n")),
                                                   (block.split("\n", 1)[0], block.split("\n")[1:])], _FAILURE_CAP)
-                    elif vcode == 126 and tier.get("keep_policy"):
-                        # A verification task whose own check could not run: its task tier proves too little,
-                        # so the full gate (the previous behavior) decides instead.
-                        say("%s verification could not run ($ %s): %s; the full gate runs instead"
-                            % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
-                        try:
-                            code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel)
-                        except OSError as exc:
-                            code, out = 126, "gate could not run: %s" % exc
-                        gate_code = code
-                        say("%s full gate exit %s" % (task_id, code))
-                        detail = failure_detail(out)
-                        entry.update(_gate_log.summarize(out), tier="default", gateExit=code,
-                                     scope="its Verification could not run: the full gate decided")
-                    elif vcode == 126:
-                        # A single verification that cannot run leaves the decision to the gate.
-                        say("%s verification could not run ($ %s): %s; the gate alone decides"
-                            % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                     elif vcode != 0:
                         vchecks = [verification_kind(vresult, vtext)]
                         block = _verification_block(command, vcode, vtext)

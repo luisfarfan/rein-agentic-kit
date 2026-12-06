@@ -680,8 +680,10 @@ uncertain kind). The attempt is in the gate log either way.
 **Task gate scope.** A task's gate is the task tier (lint, typecheck, the tests its change reaches).
 A `Type: verification` task also gets its own backticked Verification run by the driver, and its task
 tier keeps the repo's render demand (`rein gate --keep-policy`, which also never passes on "nothing
-to check at task level"). When that Verification will not run (prose, refused, no command) or cannot
-be invoked outside admission, the full gate decides instead, as before. The full gate (every slot, `build` and
+to check at task level"). When that Verification will not run (prose, refused, no command), the full gate decides
+instead, as before. A Verification of any task whose command cannot start (exit 126 or 127: a missing
+tool, a script that is not executable) is a blocked check, never dropped and never a pass: the task's
+gate is exit 126 and the owner is asked (`task_gate`: retry · fix · skip), as for a queue timeout. The full gate (every slot, `build` and
 `testIntegration` included) runs only when the task says `Gate: full`. A Verification that is the repo's
 own full verification does not make a task's gate full: it is deferred (see "Deferred verification").
 Any other `Gate:` value runs the full gate too (never less) and `rein plan --check` reports it.
