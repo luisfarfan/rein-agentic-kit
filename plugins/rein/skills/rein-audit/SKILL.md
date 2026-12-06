@@ -20,8 +20,8 @@ Usage: `/rein:rein-audit [change-name]`
    `git diff <base>...<branch>`.
 2. **Mechanical part.** Run `rein gate <worktree>` — under `rein ship`, the exact command your
    brief gives for each worktree — never the raw test, lint or typecheck commands, and never
-   with a shorter `--timeout` (without one it uses the project's). A check that already passed
-   on this exact state is reused and printed `cached`. A red slot is not a finding by itself. Run each failing test alone: one your
+   with a shorter `--timeout` (without one it uses the project's). Every check is run each
+   time: nothing is reused. A red slot is not a finding by itself. Run each failing test alone: one your
    change causes is a `BLOCKING` finding with that test as its reproduction (and the verdict cannot be
    `APPROVED`); one that passes alone, or fails the same way on the base, is the environment or
    a flaky suite — say so in your report, never as a finding. A `SETUP` result is not a
@@ -51,9 +51,10 @@ Usage: `/rein:rein-audit [change-name]`
    recorded as deleted), and the **context files** you actually read: the contract the change
    consumes, the model it extends, the permission it invokes (the plan's `Paths` and dependencies are
    candidates, not a list to copy). A context file that later changes makes the review stale. Rein
-   never adds a file you did not list; with `--base`, an `APPROVED` that leaves a changed file out is
-   refused by name.
-7. **Record the verdict.** Always pass `--base`: a review recorded without it never approves.
+   never adds a file you did not list; an `APPROVED` that leaves a changed file out is refused by name.
+7. **Record the verdict.** REIN computes the base the change is judged from and records it; `--base`
+   only names it when REIN cannot (it never moves the base past the change). When your brief gives a
+   `--base`, pass exactly that one.
 
    ```bash
    rein review record --change <name> --base <ref the change started from> \
@@ -80,11 +81,10 @@ Usage: `/rein:rein-audit [change-name]`
 ## Approval is bound to a state, not to a moment
 
 `rein review check --change <name> [--base <current base>]` re-hashes the declared files and fails if any
-changed: an `APPROVED` verdict is valid **only for the exact code reviewed**. With a base recorded it also
-fails for any file that changed since the base and was never reviewed, or when a moved base touched a
-reviewed file or the plan's `Paths`. A review recorded without `--base` by this REIN never approves
-("recorded without --base: re-record with --base <ref>"); only an older episode with no `rein_version`
-stays `unverified`. If anything is edited afterwards the review is stale and must be re-run. Run it
+changed: an `APPROVED` verdict is valid **only for the exact code reviewed**. It also fails for any file
+that changed since the base and was never reviewed, or when a moved base touched a reviewed file or the
+plan's `Paths`. Every episode records the base it was judged from, computed by REIN when `--base` is not
+given; an episode with no base never approves ("the episode records no base ... re-record it"). If anything is edited afterwards the review is stale and must be re-run. Run it
 before merging or archiving.
 
 **Exit 126** means the files that need review cannot be determined (an unknown ref, shallow history at

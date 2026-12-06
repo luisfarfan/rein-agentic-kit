@@ -89,7 +89,7 @@ class Reading(unittest.TestCase):
 
     def test_the_gate_decision_counts_declared_slots_like_slots(self):
         self.assertEqual(gate.DECLARED_SLOT_PREFIXES,
-                         (gate_run.ALWAYS_RUN + "#", gate_run.AREAS + ":", gate_run.FULL + "#"))
+                         (gate_run.ALWAYS_RUN + "#", gate_run.AREAS + ":", gate_run.FULL + "#", gate_run.VERIFY + "#"))
 
         def decide(**results):
             return gate.decide_gate({"results": results}, allow_empty=False)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -497,6 +498,43 @@ class TestSmallMessages(Repo):
         self.assertIn("no test command", res.stdout)
         self.assertIn("commands.test", res.stdout)
         self.assertIn("flow.config.json", res.stdout)
+
+    def test_C14_context_on_a_config_that_does_not_parse_never_says_not_found(self):
+        self.write("flow.config.json", '{ "commands": ')
+        out = self.rein("context", self.root).stdout
+        self.assertIn("CONFIG ERROR", out)
+        self.assertIn("flow.config.json : does not parse", out)
+        self.assertNotIn("not found (using autodetect)", out)
+
+    def test_C14_gate_and_status_name_the_same_stack_when_no_test_command_resolves(self):
+        self.write("README.md", "x\n")
+        self.commit("base")
+        gate_out, status_out = self.rein("gate", self.root).stdout, self.rein("status", self.root).stdout
+        named = re.search(r"\(stack (\w+)\)", gate_out)
+        self.assertTrue(named, gate_out)
+        self.assertIn("(stack %s)" % named.group(1), status_out)
+
+    def test_C14_a_red_check_prints_what_failed_not_the_first_lines_of_its_output(self):
+        """F08: the failing test is named at the END of a runner's output, after its header."""
+        script = "import sys\nfor i in range(80): print('test t%d ... ok' % i)\n" \
+                 "print('test math::adds ... FAILED')\nprint('test result: FAILED. 80 passed; 1 failed')\nsys.exit(101)\n"
+        self.write("run.py", script)
+        self.config(commands={"test": "python3 run.py"})
+        self.commit("base")
+        res = self.rein("gate", self.root)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("math::adds ... FAILED", res.stdout)
+        self.assertNotIn("test t3 ... ok", res.stdout)
+
+    def test_C14_the_unknown_about_nested_manifests_names_them(self):
+        """F18: "9 nested Cargo.toml are not run" with no path leaves the reader to find them."""
+        import detect
+        self.write("Cargo.toml", '[package]\nname = "a"\nversion = "0.1.0"\n')
+        self.write("tools/inner/Cargo.toml", '[package]\nname = "b"\nversion = "0.1.0"\n')
+        self.commit("base")
+        unknown = [u for u in detect.resolve(self.root)["unknown"] if u["what"].startswith("nested")]
+        self.assertTrue(unknown, detect.resolve(self.root)["unknown"])
+        self.assertIn("tools/inner", unknown[0]["consequence"])
 
     def test_an_unresolvable_base_names_the_ref(self):
         self.config(commands={"test": "echo ok"})

@@ -716,7 +716,9 @@ def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
         add("integration branch", branch.get("reason") or "no integration branch could be decided")
     manifest, nested = _uncovered(root, result["stack"], commands, result["commandSources"])
     if nested:
-        add("nested %s" % manifest, "%d nested %s are not run by `%s`" % (len(nested), manifest, commands["test"]))
+        add("nested %s" % manifest, "%d nested %s are not run by `%s`: %s%s" % (
+            len(nested), manifest, commands["test"], ", ".join(sorted(nested)[:8]),
+            " (+%d more)" % (len(nested) - 8) if len(nested) > 8 else ""))
     return out
 
 

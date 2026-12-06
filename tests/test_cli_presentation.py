@@ -128,8 +128,7 @@ class TestPipedOutputIsByteIdenticalToBefore(ContextFixture):
             "  ci                 : unavailable  no CI definition in the repository\n"
             "  hooks              : unavailable  no commit hook to re-run\n"
             "  certifier          : unavailable  certification is local and nothing enforces it\n"
-            "  integration branch : unknown      the remote names no default branch and no branch is checked out here; "
-            "declare gate.integrationBranch\n"
+            "  integration branch : unknown      no remote and no branch here; declare gate.integrationBranch\n"
             "  test selector      : unknown      the task gate runs the whole suite\n"
             "\n"
         )

@@ -544,7 +544,7 @@ class TestTheAuditorIsToldTheBase(unittest.TestCase):
         with open(os.path.join(os.path.dirname(HERE), "plugins", "rein", "skills", "rein-audit", "SKILL.md"),
                   encoding="utf-8") as fh:
             text = fh.read()
-        for needle in ("--base", "context files", "deleted", "unverified"):
+        for needle in ("--base", "context files", "deleted", "records no base"):
             self.assertIn(needle, text)
 
 

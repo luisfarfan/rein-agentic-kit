@@ -73,8 +73,8 @@ def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> d
         return {"state": "undeterminable", "checks": [], "reason": "git cannot give the tree state here (not a git checkout?)"}
     if not ((cfg.get("commands") or {}).get("test") or "").strip() or not reqs:
         return {"state": "undeterminable", "checks": [],
-                "reason": "no test command resolves for this project (stack unknown): set commands.test in "
-                          "flow.config.json"}
+                "reason": "no test command resolves for this project (stack %s): set commands.test in "
+                          "flow.config.json" % (cfg.get("stack") or "unknown")}
     # A task-tier run is a partial run: it never stands for the repo, whatever it happened to run.
     entries = sorted((e for e in _gate_log.read(_gate_log.root_log_path(root))
                       if _usable(e) and e.get("tier") != "task"),

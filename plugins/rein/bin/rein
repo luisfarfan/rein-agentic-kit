@@ -387,7 +387,9 @@ def cmd_gate(argv: list[str]) -> int:
             print(f"    cause: {res['cause']}")
         elif res.get("executionState") and res.get("error"):
             print(f"    {res['error']}")
-        for line in res["outputHead"][:5]:
+        # A red check shows what failed (a runner names it last); any other shows how its output starts.
+        failed = [l for l in res.get("errorLines") or [] if l.strip()] if res["outcome"] == "failed" else []
+        for line in failed[-20:] or res["outputHead"][:5]:
             print(f"    | {line}")
     if "affected" in report:
         a = report["affected"]
@@ -668,7 +670,7 @@ def cmd_context(argv: list[str]) -> int:
     print(f"  `rein` on PATH : {shutil.which('rein') or '(not on PATH -- call it via $CLAUDE_PLUGIN_ROOT/bin/rein)'}")
     print()
     print(f"  project root : {resolved['root']}")
-    print(f"  flow.config.json : {'found' if resolved['configFound'] else 'not found (using autodetect)'}")
+    print(f"  flow.config.json : {'found' if resolved['configFound'] else 'does not parse (nothing is read from it)' if os.path.isfile(os.path.join(resolved['root'], 'flow.config.json')) else 'not found (using autodetect)'}")
     print(f"  stack : {resolved['stack']}" + (f"  subtypes: {', '.join(resolved['subtypes'])}" if resolved["subtypes"] else ""))
     print(f"  package manager : {resolved['packageManager'] or '-'}")
     print(f"  task runner : {resolved['taskRunner'] or '-'}")

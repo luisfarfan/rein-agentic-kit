@@ -78,7 +78,20 @@ judges the tree against the same list (reference, "Evidence status").
   is a configuration error that names the new one.
 - `ship.riskyPaths` is now `review.riskyPaths` (the old key is a configuration error); it adds to REIN's built-in risk classes instead of
   replacing them. `review.required`, `review.riskyPaths`, `plan.path`, `gate.integrationBranch` and
-  `gate.certifier` are read from the change's base commit, never from the change itself.
+  `gate.certifier` are read from the change's base commit, never from the change itself; a change
+  that makes any difference to `flow.config.json` needs a review. The plan's `Verification:` lines of
+  the base still count when the change edits the plan.
+- A change REIN cannot compare against anything is exit 126, never "no change": a repo with no remote
+  and several local branches, or committed work on the integration branch itself, needs
+  `gate.integrationBranch` in the base or `--base <ref>`. `rein status --base HEAD` is refused.
+- `plan.path` with `{change}` needs `--change <name>` on `rein gate`, `rein status`, `rein review` and
+  `rein plan` (exit 126 without it; `rein gate --tier task` is exempt).
+- A task gate runs the whole test command when a changed source file has no test mapped to it, and is
+  exit 126 when it has no command to run. `node --test` and `unittest` runs that ran no test are red.
+- `rein gate` also runs each task's plain `Verification:` commands (`verify#<n>`), and `rein status`
+  requires them.
+- pytest is the detected Python test command only when the project declares it; a detected command
+  whose program is not installed is `unavailable` (exit 126), not a red check.
 - A review is judged from the base REIN computes; `--base` only overrides it. An episode records
   each file's sha256 and git mode and the deletions it approved (schema 3). Re-record old ones.
 - `rein done` refuses to remove anything without a recorded, approved audit result.
@@ -96,7 +109,7 @@ retrying. Every old name is an unknown command, flag or (for a config key) a con
 | --- | --- |
 | `quick resend` | the stall gate's `retry` (a stalled worker is asked about after a fixed 10 minutes: `wait` or `retry`) |
 | `quick allow-config` | `--allow-config <path,...>` when the task starts |
-| `ship --status` | `rein status` (reports delivery: queued, verifying, integrated, published) |
+| `ship --status` | `rein watch <change>` (the run and its delivery state); `rein status` is the verdict on a tree and reports no delivery |
 | `ship --stop-wait` | none (no automatic waits) |
 | `accept-outside --hook`, `quick done --accept-hook` | none (pre-commit is no longer re-run; commit-msg still is) |
 | `ship.launchProfile` | none |
