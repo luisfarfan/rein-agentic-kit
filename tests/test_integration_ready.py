@@ -157,7 +157,7 @@ class FinishReportsEveryRepo(unittest.TestCase):
                                  integration_bases={"api": "a" * 40, "admin": "b" * 40})
         drv.change, drv.dry_run, drv.said = "c", True, []
         drv.say = drv.ring = drv.said.append
-        for name in ("restore_launch_profiles", "release_leases"):
+        for name in ("release_leases",):
             setattr(drv, name, lambda: None)
         drv.limits = lambda: {}
         drv.client = mock.Mock()

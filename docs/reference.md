@@ -112,17 +112,11 @@ rein quick resolve [<path or quick-<slug>>] --id q1
                  # close a question WITHOUT telling the agent (answered in its own terminal)
 rein quick watch [<path or quick-<slug>>] [--once]
                  # block until a quick task needs the owner: a QUESTION, a REPORT, or STALLED
-                 # (no sign of work ship.stallMinutes after launch); prints it, exit 0. --once exits 1
+                 # (no sign of work 10 minutes after launch); prints it, exit 0. --once exits 1
                  # when nothing is pending and lists what was told and is still open as STILL OPEN
 rein quick report "<text or file>"
                  # run by that agent when it finishes: its report, kept in .rein/quick.json
                  # (and .rein/quick-report.md); `rein quick watch` prints it (REPORT)
-rein quick allow-config <path or quick-<slug>> <path,...>
-                 # grant --allow-config to a quick already running and tell the agent. Exit: 0 · 1 no
-                 # task · 2 usage · 126 recorded, agent not reached
-rein quick resend [<path or quick-<slug>>] [--terminal <handle>]
-                 # type the task's brief into the agent's terminal again (e.g. after a startup dialog
-                 # swallowed it). Exit: 0 sent · 1 no quick task · 2 ambiguous · 126 Orca
 rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
                  # run by that agent on "listo": lint/typecheck plus the tests the change reaches
                  # (gate.affected), stopping at the first failure, with gate.env;
@@ -247,8 +241,6 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.maxAuditRounds` | `2` | Audit + fix rounds. When it runs out with blocking findings the gate offers `fix` (one more round), `accept` or `reject` |
 | `ship.taskTimeoutMinutes` | `45` | Wall time per task (its gating included) before a `timeout` gate opens |
 | `ship.admissionWaitMinutes` | `120` | How long a task or repo gate the execution engine did not admit (queue timeout, exit 75) keeps re-running by itself (30 s doubling to 5 min, same worker attempt, no retry spent, no worker slot held) before an `admission` gate asks you with the diagnostic; `0` = ask at once |
-| `ship.stallMinutes` | `10` | A worker or quick agent with no sign of work (no commit, edit or question) that long after launch asks the owner; `0` = never |
-| `ship.launchProfile` | `default` | `lean`: before a Claude **implementer** starts in an existing worktree, Rein puts a `.claude/settings.local.json` there that turns your user plugins off and denies the tools a worker never uses (Agent, Artifact, Workflow, Skill …; never ToolSearch). Measured: 59.0k → 21.2k tokens of startup context, re-read on every turn. Only where git ignores the file; the owner's own file is put back before the audit (auditors always run on the default) and when the run stops. The first worker of a repo starts on the default (Orca creates its worktree at launch). |
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
 | `review.riskyPaths` | `[]` | Globs ADDED to REIN's built-in risk path classes (see "Risk"): a changed file matching one is risky. They route the audit to Opus and make `rein quick done` run the full suite and an audit; an empty list removes nothing |
 | `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list keeps the default |
@@ -616,8 +608,8 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | `retry_exhausted` | a task is red after `maxRetries` | `retry` · `skip` |
 | `outside` | the guard left something unresolved: activity outside the worktree | `accept` · `retry` · `skip` |
 | `timeout` | a worker passed `taskTimeoutMinutes`, or Orca launched one `ship.models` does not authorize (stopped; its result is never taken) | `retry` · `skip` |
-| `stalled` | no sign of work `stallMinutes` after launch | `wait` · `resend` · `retry` |
-| `setup` | a worker failed or was aborted on a startup dialog | `retry` · `skip` |
+| `stalled` | no sign of work 10 minutes after launch, or Orca reports it parked on a prompt | `wait` · `retry` |
+| `setup` | a launch Orca aborted (e.g. on the agent's startup dialog) | `retry` · `skip` |
 | `task_gate` | a check gave no verdict on the code: the gate exits 126 or passes `taskTimeoutMinutes`, or no check proved the code red and at least one was blocked, failed on infrastructure, is unclear or left an unreadable or incomplete report (see "What a red check proves"). When infrastructure is all there is, the check first runs again once by itself, with no worker and no retry spent | `retry` (the check again on the same work, no new worker) · `fix` (a worker takes it as a real failure) · `skip` |
 | `human_review` | a `Human review` task (below) | `approve` · `reject` |
 | `repo_gate` · `repo_gate_red` | a repo's full gate could not run / is red | `retry` · `skip` |
@@ -652,17 +644,13 @@ worker runs. With a Verification, its gate runs first and, when green, you `appr
 gate writes a review sheet (`review-<task>.md`: acceptance criteria, Verification, files and commits)
 in `.rein/review/<change>/` and the question gives its path.
 
-**Startup dialogs.** A worker with no sign of work `stallMinutes` after launch — at once when Orca
-reports it parked on a prompt only a person can answer, or its terminal shows its agent's startup
-dialog (Codex's "Hooks need review", a folder-trust prompt) — opens a `stalled` gate that names it.
-A worker that fails, or a launch Orca aborts, on such a dialog opens one `setup` question instead of
-spending retries against it. When Orca aborts the start (e.g. `agent-hooks-review-prompt`) the question
-names the dialog, the repo and the worktree path, and Rein opens a terminal of yours with the task's
-agent in that worktree (`orca terminal create --worktree path:<wt> --command <agent>`; Orca does not
-close it) where you answer it. Meanwhile Rein probes with a fresh start after 30 seconds (doubling
-up to 16x); the first start that is no longer aborted carries on by itself, with no retry
-spent and no second bell. Rein never answers the dialog nor edits the agent's trust settings: the
-owner does. A quick agent gets the same `STALLED` notice from `rein quick watch`.
+**Startup dialogs.** A worker with no sign of work (no worktree change, no question) 10 minutes after
+launch — at once when Orca reports it parked on a prompt only a person can answer (`agentWait`) — opens a
+`stalled` gate: `wait` asks again after another window, `retry` stops it and starts a fresh worker. A
+launch Orca aborts (e.g. `agent-hooks-review-prompt`) opens one `setup` question naming the dialog, the
+repo and the worktree; you answer the dialog there, then `retry` (no retry spent) or `skip`. Rein never
+answers a dialog nor edits the agent's trust settings. A quick agent gets the same `STALLED` notice from
+`rein quick watch`.
 
 ### The project brief and worker questions
 
@@ -672,8 +660,7 @@ already declares: the integration branch (Orca's `worktreeBaseRef`, else `worktr
 `gate.env` is declared, and the agent rule files in the repo (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
 `.claude/rules/`, ... by name, never inlined). A fact the project does not declare is left out and a project that
 declares nothing gets no section, so its brief text is unchanged. At most 40 lines, in a fixed order; a command
-too long to show whole is named, never cut. It is in the Ship task spec (also when the brief is typed again after a
-startup dialog), in each checkout's lines of the audit spec, and in the first message of a Quick task.
+too long to show whole is named, never cut. It is in the Ship task spec, in each checkout's lines of the audit spec, and in the first message of a Quick task.
 
 A worker's worktree is a checkout of the base ref, so a rule file that is untracked or ignored in your main
 checkout (`CLAUDE.local.md`, local `.claude/rules/`) does not reach it. The brief lists those apart ("Not in your
@@ -820,9 +807,8 @@ none` is the recorded waiver), for a line that looks like `Risk` and is not read
    checkouts for the guard. Two repos in one sentence: use `/rein:rein-plan` instead.
 2. **Talk to it.** The agent asks through `rein quick ask`, never only in its terminal. `rein quick
    watch` (run it in the background) prints what needs you — a **QUESTION**, a **REPORT** (the agent's
-   final text from `rein quick report`), **STALLED** (a startup dialog swallowed the brief) — and you
-   reply with `rein quick answer`. `rein quick resend` types the brief again; `rein quick allow-config`
-   lets a running quick change a gate config file.
+   final text from `rein quick report`), **STALLED** (a prompt swallowed the brief: look at its tab) —
+   and you reply with `rein quick answer`.
 3. **Questions.** A question is announced **once**. Until it is answered, resolved or replaced it is
    open, and `watch --once` lists it under **STILL OPEN** (with what happened since — another question,
    a report, a commit — as a hint, never as proof). Later activity never closes a question. It closes

@@ -1,5 +1,5 @@
 """Round 2 of the round-4 review (review4.md): R1 guard, R2 shell-aware {target}, R3 report vs
-quick close, R4 report delivered once, M1 automatic probes are not owner decisions."""
+quick close, R4 report delivered once."""
 
 from __future__ import annotations
 

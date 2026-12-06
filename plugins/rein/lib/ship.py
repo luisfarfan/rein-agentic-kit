@@ -38,7 +38,6 @@ import gate_run as _gate_run
 import integration_ready as _ready
 import guard as _guard
 import lanes as _lanes
-import launch_profile as _profile
 import orca_client as oc
 import plan as _plan
 import plan_check as _plan_check
@@ -47,7 +46,6 @@ import quota
 import ship_decide as sd
 import ship_state as ss
 import ship_watch as _watch
-import startup_dialog as _dialog
 import verification_scope as _vscope
 import verify as _verify
 import worker_leases as _leases
@@ -1461,9 +1459,6 @@ class _Driver:
         leases.close()
 
     def feed(self, event):
-        if isinstance(event, sd.WorkerDone) and event.outcome != "succeeded" and not event.dialog:
-            # A worker that failed on its agent's startup dialog would fail the same way again.
-            event = sd.WorkerDone(event.dispatch_id, event.outcome, self.worker_dialog(event.dispatch_id))
         queue = [event]
         while queue:
             rounds, before, current = self.state.audit_rounds, self.state, queue.pop(0)
@@ -1508,8 +1503,6 @@ class _Driver:
                 self.say("%s: worker %s abandoned (owner confirmed it is gone)" % (a.task_id, a.dispatch_id))
         elif isinstance(a, sd.OpenGate):
             pass  # decide queued it in state.pending_gates; open_pending() creates it in Orca
-        elif isinstance(a, sd.ResendBrief):
-            self.resend_brief(a)
         elif isinstance(a, sd.Relay):
             try:
                 self.client.reply(a.message_id, a.body)
@@ -1531,25 +1524,6 @@ class _Driver:
             self.say(a.text)
         return None
 
-    def resend_brief(self, a) -> None:
-        """Type the task's brief into its worker's terminal again (Orca typed it at launch, into a
-        startup dialog that swallowed it)."""
-        task = self.state.tasks.get(a.task_id)
-        if task is None:
-            return
-        try:
-            handle = next((str(r.get("agentTerminalHandle") or "") for r in self.rows()
-                           if str(r.get("dispatchId") or "") == a.dispatch_id), "")
-            if not handle:
-                self.say("%s: Orca lists no terminal for worker %s; resend the brief by hand" % (task.id, a.dispatch_id))
-                return
-            self.client.terminal_send(handle, build_task_spec(task, self.plan, self.env_lines(task.repo), self.task_allowed_config(task),
-                                                              self.project_brief(task.repo)))
-        except OrcaError as exc:
-            self.say("%s: could not resend the brief to %s: %s" % (task.id, a.dispatch_id, exc))
-            return
-        self.say("%s: brief re-sent to %s (%s)" % (task.id, a.dispatch_id, handle))
-
     def probe_activity(self) -> None:
         """Look for a sign of work from each running worker that has shown none yet: its worktree
         changed since launch (a commit or an edit), or Orca says it is parked on a prompt only a
@@ -1570,7 +1544,7 @@ class _Driver:
                         self._record_change_base(t.repo, head)
                     self.save()
                 active = bool(head and head != t.launch_head) or _worktree_dirty(path)
-            waiting, dialog = "", ""
+            waiting = ""
             if not active:
                 try:
                     show = self.client.worker_show(t.dispatch_id)
@@ -1579,11 +1553,8 @@ class _Driver:
                 found = ((show or {}).get("observation") or {}).get("agentWait")
                 if found:
                     waiting = found if isinstance(found, str) else json.dumps(found, sort_keys=True)[:300]
-                # Orca may not flag it: the worker's own screen says which dialog holds it.
-                handle = str(((show or {}).get("worker") or {}).get("agentTerminalHandle") or "")
-                dialog = _dialog.read(self.client, handle, path)
-            if active or waiting or dialog:
-                self.feed(sd.WorkerActivity(t.dispatch_id, active, waiting, dialog))
+            if active or waiting:
+                self.feed(sd.WorkerActivity(t.dispatch_id, active, waiting))
 
     def task_allowed_config(self, task) -> list:
         """The gate-config files `task` is authorized to change, named in its brief."""
@@ -1882,18 +1853,6 @@ class _Driver:
             self.state.worktrees[repo] = wt
             self.state.worktree_paths[repo] = oc.worktree_path_of(wt)
 
-    def worker_dialog(self, dispatch_id: str) -> str:
-        """The startup dialog a worker's terminal shows, in the owner's words; "" when none."""
-        task = sd._holder(self.state, dispatch_id)
-        if task is None or getattr(self, "dry_run", False):
-            return ""
-        try:
-            handle = next((str(r.get("agentTerminalHandle") or "") for r in self.rows()
-                           if str(r.get("dispatchId") or "") == dispatch_id), "")
-        except OrcaError:
-            return ""
-        return _dialog.read(self.client, handle, self.task_path(task))
-
     def adopt_started(self, task, rows=None, keep: bool = False) -> bool:
         """A worker-start whose answer was lost (a kill, a dropped connection): if Orca did start
         the worker, supervise it rather than starting a second one in a second worktree.
@@ -1979,56 +1938,14 @@ class _Driver:
             self.say("could not stop %s: %s" % (task.dispatch_id, exc))
         self.open_pending()
 
-    def _setup_gate(self, task, question, dialog=False, quiet=False):
+    def _setup_gate(self, task, question):
         task.dispatch_id = ""
         task.status = "gated"
         entry = {"task_id": task.id, "kind": "setup", "message_id": "", "options": ["retry", "skip"],
                  "question": question}
-        if dialog:  # a start Orca aborted on an agent dialog: Rein probes with fresh starts meanwhile
-            entry["dialog"] = True
-        if quiet:  # the same question as the last probe's: no bell for it
-            entry["quiet"] = True
         self.state.pending_gates.append(entry)
         self.save()
         self.open_pending()
-
-    def _open_owner_terminal(self, task, path):
-        """A terminal of the owner's with the task's agent in its worktree, once per task: the one
-        place a startup dialog Orca aborted a launch on can be answered (Orca closes the terminals
-        it launched itself). Rein types nothing into it. Returns why it could not, else ""."""
-        if task.unblock_terminal or not task.agent or not path or getattr(self, "dry_run", False):
-            return ""
-        try:
-            res = self.client.terminal_create("path:%s" % path, "rein: trust %s in %s" % (task.agent, task.repo),
-                                              task.agent)
-            task.unblock_terminal = oc.terminal_handle_of(res) or "(opened)"
-        except OrcaError as exc:
-            self.say("%s: could not open a terminal for the owner: %s" % (task.id, exc))
-            return str(exc)[:200]
-        return ""
-
-    def probe_blocked_starts(self):
-        """Ask for a fresh start of every task Orca aborted on an agent dialog once its probe is due:
-        the owner answering the dialog is seen as the next launch no longer being aborted. The gate is
-        resolved `retry` as the coordinator; the start that follows either runs or opens the next
-        (quiet) gate. Nothing about the agent's trust is read or changed."""
-        now = None
-        for gid, gate in list(self.state.gates.items()):
-            due = gate.get("probe_at")
-            if not gate.get("dialog") or due is None:
-                continue
-            now = self.clock() if now is None else now
-            if now < due:
-                continue
-            gate["probe_at"] = None
-            gate["auto"] = True  # Rein's own retry: not a decision of the owner's
-            self.save()
-            try:
-                self.client.gate_resolve(gid, "retry")
-            except OrcaError as exc:
-                gate["probe_at"] = now + 30
-                gate.pop("auto", None)
-                self.say("could not probe the blocked start of %s, will retry: %s" % (gate.get("task_id"), exc))
 
     TAIL_CHARS = 500
 
@@ -2045,43 +1962,6 @@ class _Driver:
         preview = term.get("preview") if isinstance(term, dict) else ""
         text = " | ".join(line.strip() for line in _triage.clean(preview or "").splitlines() if line.strip())
         return text[-self.TAIL_CHARS:]
-
-    def apply_launch_profile(self, task, a, fresh: bool, path: str = "") -> None:
-        """`ship.launchProfile: lean`: put the lean settings in the worktree a Claude implementer is
-        about to start in. Orca creates a fresh worktree in the same call that launches the agent,
-        so the first worker of a repo starts on the default profile. A profile that cannot be put
-        in place is said once and never stops the run."""
-        if self.cfg.launch_profile != "lean" or a.agent != "claude" or getattr(self, "dry_run", False):
-            return
-        if fresh:
-            self.note_once(("profile-fresh", a.repo), "%s: the lean launch profile starts with the next "
-                           "worker in %s (Orca creates its worktree at launch)" % (task.id, a.repo))
-            return
-        path = path or self.state.worktree_paths.get(a.repo, "")
-        if not path or not os.path.isdir(path):
-            return
-        try:
-            rec = _profile.prepare(path, self.state.launch_profiles.get(path))
-            if rec != self.state.launch_profiles.get(path):
-                self.state.launch_profiles[path] = rec
-                self.save()  # before the write: a crash in between still knows the owner's file
-            _profile.write(path, rec)
-        except (_profile.ProfileError, OSError) as exc:
-            self.note_once(("profile", path), "%s: launch profile not applied, the worker starts on the "
-                           "default one: %s" % (task.id, exc))
-
-    def restore_launch_profiles(self) -> None:
-        """Put back every settings file the lean profile replaced: before the auditor starts (it runs
-        on the default profile) and when the run stops. A later implementer applies it again."""
-        for path, rec in list(self.state.launch_profiles.items()):
-            try:
-                why = _profile.restore(path, rec) if os.path.isdir(path) else ""
-            except OSError as exc:
-                why = str(exc)
-            if why:
-                self.say("launch profile: %s" % why)
-            del self.state.launch_profiles[path]
-            self.save()
 
     def note_once(self, key: tuple, text: str) -> None:
         if key not in self.noted:
@@ -2209,7 +2089,6 @@ class _Driver:
             self.save()
             repo = self.ctx["repos"].get(a.repo) or {}
             # a reused worktree is already set up and named
-            self.apply_launch_profile(task, a, fresh, self.task_path(task) if lane and not fresh else "")
             res = self.client.worker_start(
                 task.orca_task_id, worktree=worktree, agent=a.agent, model=a.model,
                 repo="id:%s" % repo["id"] if fresh and repo.get("id") else "",
@@ -2234,30 +2113,20 @@ class _Driver:
                 handle = str(failed.get("agentTerminalHandle") or "")
             handle = handle or next((r.split(" ", 1)[1] for r in oc.residual_resources_of(exc)
                                      if r.startswith("terminal ")), "")
-            path = self.state.worktree_paths.get(task.repo, "")
-            waits = _dialog.read(self.client, handle, path)
+            question = "Orca could not start a worker for %s: %s" % (task.id, exc)
             blocker = oc.startup_blocker_of(exc)
-            if blocker:
-                # Orca aborted the launch on the agent's dialog: no live worker to read it from.
-                task.blocked_dialog, task.probes = blocker, task.probes + 1
-                why_not = self._open_owner_terminal(task, path)
-                question = sd.aborted_launch_question(task, blocker, path, task.unblock_terminal, why_not)
-            elif waits:
-                question = sd.startup_question(task, waits, handle)
-            else:
-                question = "Orca could not start a worker for %s: %s" % (task.id, exc)
-                shown = self.terminal_tail(handle)
-                if shown:  # Orca's error rarely says why; what the agent printed often does
-                    question += ". Its terminal last showed: %s" % shown
+            if blocker:  # Orca aborted the launch on the agent's own startup dialog
+                question += (". The agent stopped on a startup dialog (%s) in %s (%s): answer it yourself "
+                             "there, then retry (no retry is spent) or skip"
+                             % (blocker, task.repo, self.state.worktree_paths.get(task.repo, "") or "?"))
+            shown = self.terminal_tail(handle)
+            if shown:  # Orca's error rarely says why; what the agent printed often does
+                question += ". Its terminal last showed: %s" % shown
             residual = oc.residual_resources_of(exc)
             if residual:
                 question += " (left behind in Orca: %s)" % ", ".join(residual)
-            self._setup_gate(task, question, dialog=bool(blocker), quiet=bool(blocker) and task.probes > 1)
+            self._setup_gate(task, question)
             return
-        if task.blocked_dialog:
-            self.say("%s: the start is no longer aborted on %s; the worker runs"
-                     % (task.id, sd.blocker_words(task.blocked_dialog)))
-            task.blocked_dialog, task.probes = "", 0
         task.starting = ""
         task.dispatch_id = oc.dispatch_id_of(res)
         wt = oc.worktree_of(res)
@@ -2375,17 +2244,9 @@ class _Driver:
             for extra in ("repo", "reason", "dispatch", "recheck", "qclass"):  # a repo gate's repo, a red one's failure, a stall's worker
                 if entry.get(extra):
                     self.state.gates[gate_id][extra] = entry[extra]
-            if entry.get("dialog"):  # an aborted start: probe it again after the (growing) interval
-                task = self.state.tasks.get(task_id)
-                base = sd.TRUST_PROBE_SECONDS
-                self.state.gates[gate_id]["dialog"] = True
-                self.state.gates[gate_id]["probe_at"] = self.clock() + base * 2 ** min(max((task.probes if task else 1) - 1, 0), 4)
             self.state.pending_gates.remove(entry)
             self.save()
-            if entry.get("quiet"):
-                self.say("still waiting for the owner (%s): the same question as before" % kind)
-            else:
-                self.ring("waiting for the owner (%s): %s" % (kind, str(entry.get("question"))[:200]))
+            self.ring("waiting for the owner (%s): %s" % (kind, str(entry.get("question"))[:200]))
 
     def review_dir(self) -> str:
         """Where review artifacts live: `.rein/review/<change>/` in the plan root. Never a temp dir
@@ -2910,7 +2771,6 @@ class _Driver:
         if self.state.audit_host_wait:
             self.state.audit_host_wait = ""
             self.save()
-        self.restore_launch_profiles()  # the auditor runs on the default profile
         repo, first = next(iter(self.state.worktrees.items()))
         audit_root = self.state.worktree_paths.get(repo) or oc.worktree_path_of(first)
         fix_commits = {}
@@ -3378,7 +3238,6 @@ class _Driver:
             if self.finished:
                 break
             self.open_pending()
-            self.probe_blocked_starts()
             limits = self.limits()
             self.note_quota_before(limits)
             free, note = self.host_slots()
@@ -3471,7 +3330,6 @@ class _Driver:
                 self.retire_lane(repo, name, "the run is over", remove=True)
 
     def finish(self):
-        self.restore_launch_profiles()  # the owner's own sessions in these worktrees get their settings back
         self.release_leases()
         if self.state.phase == "done" and not getattr(self, "dry_run", False):
             self.cleanup_lanes()

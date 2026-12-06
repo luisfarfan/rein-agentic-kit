@@ -225,7 +225,6 @@ class StartTests(DriverCase):
             "--linear-issue", "PPR-9",
             "--json"])
         rec = self.record(self.worktree)
-        self.assertEqual(rec.pop("brief"), brief)  # kept for `rein quick resend`
         self.assertIsInstance(rec.pop("outside_before"), dict)  # the other checkouts, for the guard
         self.assertEqual(rec.pop("policy_root"), self.repo_path)  # whose ship.models its audit obeys
         self.assertEqual(rec.pop("reinVersion"), rein_version.VERSION)  # which REIN wrote the file

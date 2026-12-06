@@ -79,7 +79,7 @@ class TaskState:
     starting: str = ""
     # When the current worker was launched (0.0 = the next Tick stamps it), whether it has shown a
     # sign of work since (a worktree change or a question), and its worktree's HEAD at launch.
-    # A worker with no sign for ship.stallMinutes opens a "stalled" gate.
+    # A worker with no sign for ship_decide.STALL_MINUTES opens a "stalled" gate.
     launched_at: float = 0.0
     active: bool = False
     launch_head: str = ""
@@ -99,17 +99,10 @@ class TaskState:
     # The repo-relative files this task's attempts changed (each gate adds its attempt's): an audit
     # or gate fix task reuses the Verification of the tasks that touched the files it must fix.
     touched: list = field(default_factory=list)
-    # What Orca aborted this task's start on (an agent's startup dialog, as Orca names it); "" when
-    # nothing. While set, Rein probes with a fresh start now and then instead of asking again.
     # The launch snapshot of the other checkouts kept while an external write of this task is
     # rejected or unresolved: every retry is judged against it, so a new snapshot never makes that
     # write the baseline. Cleared when the task closes clean or the owner accepts it.
     outside_held: dict = field(default_factory=dict)
-    blocked_dialog: str = ""
-    # The terminal Rein opened for the owner with the agent in the worktree, to answer that dialog.
-    unblock_terminal: str = ""
-    # Starts Orca aborted on that dialog (spaces the probes out).
-    probes: int = 0
     # The automatic wait of this task's gate for execution capacity (status "waiting"): `since`,
     # `attempts`, `next_at`, `reason` and the `inputs` (head, tree) it started on. Survives restarts.
     admission_wait: dict = field(default_factory=dict)
@@ -161,9 +154,6 @@ class ShipState:
     implementer_agents: list = field(default_factory=list)
     # The agents Orca actually launched for implementation workers (it may swap the requested one).
     launched_agents: list = field(default_factory=list)
-    # `ship.launchProfile: lean`: `{worktree path: launch_profile record}` of every worktree Rein put
-    # the lean settings in, so it can put the owner's file back before the audit and at the end.
-    launch_profiles: dict = field(default_factory=dict)
     changed_files: list = field(default_factory=list)
     # Stamped by the first Tick after StartAudit; 0.0 = not started / reset.
     audit_started_at: float = 0.0

@@ -440,7 +440,6 @@ def start_quick(
     if handle:
         record["terminal"] = handle  # where `rein quick answer` types the owner's answers
     record["outside_before"] = {p: v for p, v in outside_before.items() if p != os.path.realpath(workspace)}
-    record["brief"] = brief  # what `rein quick resend` types again when a startup dialog swallowed it
     try:
         with record_lock(workspace):
             _write_record(workspace, record)

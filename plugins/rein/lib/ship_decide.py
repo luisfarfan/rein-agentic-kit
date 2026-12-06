@@ -56,9 +56,9 @@ def _positive_number(value) -> bool:
             and value == value and 0 < value < float("inf"))
 
 
-# Seconds before the first fresh start that probes whether the owner has answered the dialog Orca
-# aborted a launch on; each further probe waits twice as long, up to 16 times this.
-TRUST_PROBE_SECONDS = 30
+# A running worker with no sign of work this long after its launch (no worktree change, no question)
+# is asked about: the one generic check that its brief arrived and it started.
+STALL_MINUTES = 10
 
 
 @dataclass
@@ -71,17 +71,12 @@ class ShipConfig:
     task_timeout_minutes: float = 45
     gate_timeout_seconds: float = _gate_run.DEFAULT_GATE_TIMEOUT_SECONDS  # not configurable: one budget
     large_change_files: int = 25
-    stall_minutes: float = 10  # no sign of work this long after a launch asks the owner; 0 = never
     # How long a gate the execution engine did not admit is re-run automatically before the owner is
     # asked (with the diagnostic); 0 = ask at once.
     admission_wait_minutes: float = 120
     # Live agent workers on this host across every ship run (worker_leases.py); 0 = unlimited.
     # REIN_HOST_MAX_WORKERS overrides it.
     host_max_workers: int = 4
-    # What a Claude implementer worker's session loads: "default" (everything the owner's Claude has)
-    # or "lean" (launch_profile.py: no user plugins, no tools a worker never uses). Auditors always
-    # run on the default.
-    launch_profile: str = "default"
     risky_paths: list = field(default_factory=list)  # `review.riskyPaths`: ADDED to risk.py's path classes
     # Provider ids ("claude", "codex", "antigravity") never picked to audit: a project that allows only
     # some providers. Permanent, unlike the run's `audit_excluded` (Orca refusals), which a retry clears.
@@ -116,10 +111,8 @@ class ShipConfig:
             "maxAuditRounds": "max_audit_rounds",
             "taskTimeoutMinutes": "task_timeout_minutes",
             "largeChangeFiles": "large_change_files",
-            "stallMinutes": "stall_minutes",
             "admissionWaitMinutes": "admission_wait_minutes",
             "hostMaxWorkers": "host_max_workers",
-            "launchProfile": "launch_profile",
             "auditExclude": "audit_exclude",
             "lanesPerRepo": "lanes_per_repo",
         }
@@ -136,13 +129,11 @@ class ShipConfig:
                 continue
             if attr == "brake_percent" and not (_positive_number(value) and value <= 100):
                 continue
-            if attr in ("stall_minutes", "admission_wait_minutes") and not (
+            if attr == "admission_wait_minutes" and not (
                     (value == 0 and not isinstance(value, bool)) or _positive_number(value)):
                 continue
             if attr == "host_max_workers" and not (isinstance(value, int) and not isinstance(value, bool)
                                                    and value >= 0):
-                continue
-            if attr == "launch_profile" and value not in ("default", "lean"):
                 continue
             if attr == "lanes_per_repo" and not (isinstance(value, int) and not isinstance(value, bool)
                                                  and 1 <= value <= MAX_LANES):
@@ -192,9 +183,6 @@ class Tick:
 class WorkerDone:
     dispatch_id: str
     outcome: str
-    # What the worker's terminal shows it was waiting for when it failed (a startup dialog only a
-    # person can answer, startup_dialog.py); "" when nothing was recognised.
-    dialog: str = ""
 
 
 @dataclass
@@ -276,8 +264,6 @@ class WorkerActivity:
     dispatch_id: str
     active: bool
     waiting: str = ""
-    # A startup dialog recognised on the worker's terminal (startup_dialog.py), in the owner's words.
-    dialog: str = ""
 
 
 @dataclass
@@ -400,13 +386,6 @@ class StopWorker:
 @dataclass
 class AbandonWorker:
     """Fence a worker whose exit Rein could not confirm, after the owner said they checked."""
-    task_id: str
-    dispatch_id: str
-
-
-@dataclass
-class ResendBrief:
-    """Type the task's brief into its worker's terminal again (a startup dialog swallowed it)."""
     task_id: str
     dispatch_id: str
 
@@ -1209,7 +1188,7 @@ def _on_wait_cancelled(state: ShipState, event: WaitCancelled, cfg: ShipConfig, 
         state.pending_gates[-1].update(repo=repo, recheck=list(wait.get("recheck") or ()))
 
 
-STALL_OPTIONS = ["wait", "resend", "retry"]
+STALL_OPTIONS = ["wait", "retry"]
 
 
 def _ask_stalled(state: ShipState, task: TaskState, actions: list, why: str) -> None:
@@ -1217,9 +1196,8 @@ def _ask_stalled(state: ShipState, task: TaskState, actions: list, why: str) -> 
     if _task_gate_open(state, task.id, "stalled"):
         return
     _open(state, actions, task.id,
-          "Task %s's worker (%s/%s) %s. It may be stuck on a startup dialog (a trust or hooks-review "
-          "prompt) that swallowed its brief. Look at its tab, then answer: wait (ask again later), resend "
-          "(type the task's brief into it again) or retry (stop it and start a fresh worker)."
+          "Task %s's worker (%s/%s) %s. It may be stuck on a prompt that swallowed its brief. Look at its "
+          "tab, then answer: wait (ask again later) or retry (stop it and start a fresh worker)."
           % (task.id, task.agent or "?", task.model or "?", why), list(STALL_OPTIONS), "stalled")
     state.pending_gates[-1]["dispatch"] = task.dispatch_id
 
@@ -1230,10 +1208,10 @@ def _stall_clock(state: ShipState, now: float, cfg: ShipConfig, actions: list) -
             continue
         if not task.launched_at:
             task.launched_at = now  # launched before this was tracked, or re-armed by "wait"
-        elif cfg.stall_minutes > 0 and now - task.launched_at > cfg.stall_minutes * 60:
+        elif now - task.launched_at > STALL_MINUTES * 60:
             _ask_stalled(state, task, actions, "has shown no sign of work for %g minutes since it was "
                                                "launched: no change in its worktree and no question"
-                         % cfg.stall_minutes)
+                         % STALL_MINUTES)
 
 
 def _on_worker_activity(state: ShipState, event: WorkerActivity, cfg: ShipConfig, actions: list) -> None:
@@ -1243,11 +1221,7 @@ def _on_worker_activity(state: ShipState, event: WorkerActivity, cfg: ShipConfig
     if event.active:
         task.active = True
         _drop_task_gate(state, task.id, "stalled")  # it started after all: nothing to decide
-    elif event.dialog and cfg.stall_minutes > 0 and task.stall_answered != task.dispatch_id:
-        _ask_stalled(state, task, actions, "is stuck on a startup dialog: %s. Answer it yourself in its "
-                     "Orca terminal (Rein never changes an agent's trust settings), then resend the brief"
-                     % event.dialog[:300])
-    elif event.waiting and cfg.stall_minutes > 0 and task.stall_answered != task.dispatch_id:
+    elif event.waiting and task.stall_answered != task.dispatch_id:
         _ask_stalled(state, task, actions, "is waiting on a prompt only a person can answer (Orca: %s)"
                      % event.waiting[:300])
 
@@ -1432,44 +1406,8 @@ def _on_worker_done(state: ShipState, event: WorkerDone, cfg: ShipConfig, action
         task.status = "gating"
         task.started_at = 0.0  # the gate's own clock starts at the next tick
         actions.append(RunGate(task.id))
-    elif event.dialog:
-        # A relaunch would meet the same dialog: ask the owner once, and spend no retry on it.
-        _release_held(task, actions)
-        task.status = "gated"
-        task.last_failure = "worker stopped on a startup dialog: %s" % event.dialog
-        _open(state, actions, task.id, startup_question(task, event.dialog), ["retry", "skip"], "setup")
     else:
         _red(state, task, "worker %s" % (event.outcome or "failed"), cfg, actions)
-
-
-def startup_question(task: TaskState, waits: str, handle: str = "") -> str:
-    """The one question about a worker stuck on its agent's startup dialog."""
-    return ("Task %s's worker%s is stuck on a startup dialog: %s. Answer that dialog yourself in its "
-            "Orca terminal%s; Rein never changes an agent's trust settings. Then retry (a fresh worker, "
-            "no retry spent) or skip the task."
-            % (task.id, " (%s)" % task.agent if task.agent else "", waits, " %s" % handle if handle else ""))
-
-
-def aborted_launch_question(task: TaskState, blocker: str, path: str, terminal: str, why_no_terminal: str = "") -> str:
-    """The one question about a launch Orca aborted on its agent's startup dialog."""
-    where = "%s%s" % (task.repo, " (%s)" % path if path else "")
-    if terminal:
-        opened = ("Rein opened a terminal with %s in that worktree (%s, Orca does not close it): answer the "
-                  "dialog there" % (task.agent or "the agent", terminal))
-    elif task.agent:
-        opened = ("Rein could not open a terminal for you (%s): open %s in that worktree yourself and answer "
-                  "the dialog there" % (why_no_terminal or "no reason given", task.agent))
-    else:
-        opened = "Open the agent in that worktree yourself and answer the dialog there"
-    return ("Orca aborted the start of task %s's worker%s in %s because the agent stopped on a startup dialog: "
-            "%s (Orca: %s). %s. Rein never answers it nor changes an agent's trust settings; it retries by "
-            "itself once a new start is no longer aborted (no retry is spent). Or skip the task."
-            % (task.id, " (%s)" % task.agent if task.agent else "", where,
-               blocker_words(blocker), blocker, opened))
-
-
-def blocker_words(blocker: str) -> str:
-    return re.sub(r"^agent-|-prompt$", "", blocker).replace("-", " ")
 
 
 def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, actions: list) -> None:
@@ -1601,12 +1539,11 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
                            "for capacity; it is retried instead" % (resolution, gate["repo"])))
         resolution = "retry"
     del state.gates[event.gate_id]
-    if not gate.get("auto"):  # Rein's own probe retry is not a decision the owner made
-        decision = {"gate": event.gate_id, "kind": kind, "task_id": gate.get("task_id"),
-                    "question": str(gate.get("question") or ""), "answer": resolution}
-        if gate.get("qclass"):
-            decision["class"] = gate["qclass"]
-        state.owner_decisions.append(decision)
+    decision = {"gate": event.gate_id, "kind": kind, "task_id": gate.get("task_id"),
+                "question": str(gate.get("question") or ""), "answer": resolution}
+    if gate.get("qclass"):
+        decision["class"] = gate["qclass"]
+    state.owner_decisions.append(decision)
     task = state.tasks.get(gate.get("task_id"))
 
     if kind == "stalled":
@@ -1617,8 +1554,6 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             task.status = "gated"  # what a stop's WorkerStopped expects, as after a timeout
             actions.append(StopWorker(task.id, task.dispatch_id, "retry"))
             return
-        if resolution == "resend":
-            actions.append(ResendBrief(task.id, task.dispatch_id))
         task.launched_at = 0.0  # the next Tick re-arms the window
     elif kind == "question":
         if gate.get("task_id") is not None and (task is None or task.status != "gated"):
