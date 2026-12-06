@@ -202,7 +202,8 @@ autodetection. A project that already declares how it is built is never second-g
 | `commands.test` · `testOne` · `lint` · `typecheck` · `build` | detected | The gate slots. `testOne` takes `{target}` (a test file or id) |
 | `commands.testIntegration` | unset | Integration/e2e suite: runs last, and is required like every other slot (the task tier leaves it out; nothing else does) |
 | `commands.serve` | `""` | How to start the dev server for rendered verification (always wins over the `package.json` lookup) |
-| `plan.path` | `""` | The plan file; may contain `{change}`. Default `<root>/tasks.md`. `--plan <file>` overrides it. `plan.source` was removed: setting it is a config error |
+| `plan.path` | `""` | The plan file; may contain `{change}`. Default `<root>/tasks.md`. `--plan <file>` overrides it |
+| `worktree.baseBranch` | unset | The integration branch of last resort: used only when the remote's default branch, the config's `gate.integrationBranch` and the checked-out branch cannot say (see "Provider selection and capacity") |
 | `verify.mode` | `auto` | `auto` picks `rendered` for frontend subtypes, `plan-only` for infra without a test command, else `unit`. Asking for *less* than detected is ignored: the detected mode applies |
 | `verify.url` | detected | Dev-server URL for rendered checks (e.g. an app under a subpath) |
 | `ship.claudeWeeklyThreshold` | `60` | Claude weekly usage % above which implementation goes to Codex |
@@ -214,11 +215,11 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
 | `review.riskyPaths` | `[]` | Globs ADDED to REIN's built-in risk path classes (see "Risk"): a changed file matching one is risky. They route the audit to Opus and make `rein quick done` run the full suite and an audit; an empty list removes nothing |
 | `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list keeps the default |
-| `ship.models` | `{}` | Authorized `"agent/model"` choices per responsibility, in order of preference: `implement`, `audit`, `auditRisky` (see "Model policy") |
+| `ship.models` | `{}` | Authorized `"agent/model"` choices per responsibility, in order of preference: `ship.models.implement`, `ship.models.audit`, `ship.models.auditRisky` (see "Model policy") |
 | `ship.requireReportedModel` | `false` | Refuse a launch whose model Orca does not report, or is not an authorized one (see "Model policy") |
 | `gate.env` | `{}` | Per-worktree environment (below) |
-| `gate.execution` | unset | Optional host admission runner for selected commands (below) |
-| `gate.certifier` · `gate.integrationBranch` | unset · the remote's default branch; the current branch only when the repo has no remote and is not a linked worktree (a remote without a default, or a worktree, is `unresolved`: declare it) | `certifier: {"command": [<prefix words>], "covers": [<check>...]}`: the project's own certification (see "Integration handoff"). `covers` names the checks it certifies instead of this machine: a slot (`test`, `testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one id (`full#2`). A covered check is not run or owed here; `rein status` asks `<command> status <change>` and counts only `integrated`/`published`; pending, queued, unknown or unreachable is `certifier: <state>`, not observed, exit 1. Checks not listed stay local. Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
+| `gate.execution` | unset | Optional host admission runner for selected commands (below): `gate.execution.runner` (argument list), `gate.execution.slots` (`{slot: profile}`), `gate.execution.queueTimeoutSeconds` |
+| `gate.certifier` · `gate.integrationBranch` | unset · the remote's default branch; the current branch only when the repo has no remote and is not a linked worktree (a remote without a default, or a worktree, is `unresolved`: declare it) | `certifier: {"command": [<prefix words>], "covers": [<check>...]}` (`gate.certifier.command`, `gate.certifier.covers`): the project's own certification (see "Integration handoff"). `covers` names the checks it certifies instead of this machine: a slot (`test`, `testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one id (`full#2`). A covered check is not run or owed here; `rein status` asks `<command> status <change>` and counts only `integrated`/`published`; pending, queued, unknown or unreachable is `certifier: <state>`, not observed, exit 1. Checks not listed stay local. Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
 | `review.required` | `risk` | `risk`, `always` or `never`: whether `rein status` demands a review. `risk`: when the plan declares `Risk` on any task, or any file changed since the base (or a plan `Paths:` glob) falls in a risk class (see "Risk"); with no plan read, the changed paths alone decide. `always`: every change. `never`: none, but a review that exists must be current. Read from the BASE of the change (`review.required`, `review.riskyPaths`, `plan.path`, `gate.integrationBranch`, `gate.certifier`): a change that edits any of them needs a review whatever the new value says. Any other value is a configuration error (`rein status` exits 126, `rein context` shows `CONFIG ERROR`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.alwaysRun` | unset | Command or list of commands (invariant tests) that `rein gate` runs and `rein status` requires every time, as `alwaysRun#1`, `alwaysRun#2`... A red one is a red gate, named by that id. A command the gate already runs is not run twice |
@@ -228,6 +229,15 @@ autodetection. A project that already declares how it is built is never second-g
 | `gate.regenerable` | `[]` | Gitignored files a worktree's setup regenerates (repo-relative globs, trailing `/` for a folder): `rein done` / `rein quick close` do not count them as lost and need no `--yes` for them |
 | `gate.protected` | `[]` | Globs a task may not change unless its own text names them. `flow.config.json` and the config of every task runner a gate command uses are always protected (see "Guardrails"). A plan root's globs apply to every repo of the change |
 | `gate.outsideIgnore` | `[]` | Writes outside the worktree (below) |
+
+**Unknown and removed keys.** The table above is every key REIN reads (`commands.<slot>`, `gate.env.<VAR>`,
+`gate.areas.<glob>`, `gate.affected.<language>` and `gate.execution.slots.<slot>` take the names the project
+chooses; a key that begins with `$` is a comment). Any other key is a configuration error, so a typo such as
+`review.riskypaths` cannot switch a policy off in silence; so is a key 2.x had and 3.0 does not read (for
+example `ship.riskyPaths`, now `review.riskyPaths`) and the value `"angular"` of `gate.affected`. The error names
+the key and what to write instead. `rein context` shows each as `CONFIG ERROR`; `rein gate`, `plan`, `review`,
+`status`, `env`, `done`, `quick` and `ship` print it and exit 126 without doing anything. `docs/migration-3.0.md`
+lists the removed keys.
 
 **What the plan root passes on.** In a ship run the `ship` block is read from the plan root. Of the `gate`
 block, a repo being judged also takes from the plan root: `gate.env` (the repo's own value wins),
@@ -389,7 +399,7 @@ the integration branch waits for that change's `integrated`, by the owner.
 - a command with `{tests}` (mapped test files, e.g. sibling `*.spec.ts`) or `{files}` (the changed
   files), e.g. `"npx ng test --watch=false --include {tests}"`.
 - `angular` was removed. A project that needs framework-aware selection sets `gate.affected` to its
-  own command template (above); a config that still says `"angular"` is refused, with this message.
+  own command template (above); a config that still says `"angular"` is a configuration error that says so.
 - `testOne` (mapped test files through `commands.testOne`) or `full` (the `test` slot).
 
 **Fallback when it is not configured:** detected from the `test` command (pytest, vitest, jest; a

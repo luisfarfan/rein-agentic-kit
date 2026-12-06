@@ -18,6 +18,7 @@ import shutil
 import subprocess
 from typing import Callable, Optional
 
+import config_keys as _config_keys
 import detect as _detect
 import gate_log as _gate_log
 import integration_ready as _ready
@@ -120,6 +121,15 @@ def _same_as_main(main: str, path: str, name: str) -> bool:
         return os.path.isfile(theirs) and filecmp.cmp(os.path.join(path, name), theirs, shallow=False)
     except OSError:
         return False
+
+
+def config_refusal(*roots: str) -> str:
+    """Why the flow.config.json of one of `roots` cannot be read (a removed or unknown key); "" when it can."""
+    for root in dict.fromkeys(r for r in roots if r and os.path.isdir(r)):
+        problem = _config_keys.problem(_detect.resolve(root, facts=False))
+        if problem:
+            return problem
+    return ""
 
 
 def regenerable_patterns(*roots: str) -> list:
@@ -324,6 +334,10 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
              say: Callable[[str], None] = print, env: Optional[dict] = None) -> int:
     root = os.path.abspath(root)
     env = os.environ if env is None else env
+    refusal = config_refusal(root)
+    if refusal:  # what counts as regenerable comes from it: nothing is removed on a guess
+        say(refusal)
+        return 126
     state_file = ss.state_path(root, change)
     state = _load_state(state_file)
     if state is None:
@@ -487,6 +501,10 @@ def run_quick_close(arg: str, client: OrcaClient, *, cwd: str = ".", dry_run: bo
             say("no quick tasks to close")
             return 0
 
+    refusal = config_refusal(*targets)
+    if refusal:
+        say(refusal)
+        return 126
     blocked = errors = closed = 0
     plan, warned = [], []
     for path in targets:

@@ -684,7 +684,7 @@ class RunGitTests(unittest.TestCase):
 DISPATCH = "ctx_audit"
 LINT, TYPES, SUITE, ONE = "make lint", "make types", "make test", "make one {target}"
 CONFIG = {"commands": {"lint": LINT, "typecheck": TYPES, "test": SUITE, "testOne": ONE},
-          "ship": {"riskyPaths": ["**/auth/**"], "largeChangeFiles": 3}}
+          "ship": {"largeChangeFiles": 3}}
 
 
 def _result(slot, outcome="ok", code=0, output=""):

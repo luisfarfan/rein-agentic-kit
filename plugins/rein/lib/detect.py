@@ -25,6 +25,7 @@ import shlex
 import threading
 
 import affected as _affected
+import config_keys as _config_keys
 import gate_declared as _gate_declared
 import gitcmd as _gitcmd
 import integration_ready as _ready
@@ -1255,14 +1256,11 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         result["serve"] = serve
     if verify_warnings:
         result["verifyWarnings"] = verify_warnings
-    if "source" in plan_cfg:
-        # The plan is a plain tasks file now: say what to write instead of guessing a layout.
-        hint = (
-            'set plan.path instead, e.g. "plan": {"path": "openspec/changes/{change}/tasks.md"}'
-            if plan_cfg["source"] == "openspec"
-            else 'delete it (the plan is `plan.path`, default tasks.md)'
-        )
-        result["planErrors"] = [f'flow.config.json "plan.source" was removed: {hint}']
+    # A key 3.0 does not read, or does not know: reported here and refused by every command that reads
+    # the file (a key ignored in silence can switch a policy off). Present only when there is one.
+    config_errors = _config_keys.errors(cfg)
+    if config_errors:
+        result["configErrors"] = config_errors
     # A malformed gate.alwaysRun / gate.areas: reported here and refused by the gate
     # (gate_declared). Present only when there is one, so a valid config resolves exactly as before.
     gate_errors = _gate_declared.errors(result)
@@ -1279,12 +1277,12 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
 
 def read_plan(root: str = ".", change: str = "", path: str = "", cfg: dict = None) -> dict:
     """The plan of `root`: `path` (a `--plan` file), else the resolved `plan.path`, else `<root>/tasks.md`.
-    A config that still carries the removed `plan.source` is refused with the `plan.path` to write."""
+    A config with a removed or unknown key is refused: where the plan is comes from it."""
     import plan as _plan
 
     cfg = cfg if cfg is not None else resolve(root, facts=False)
-    if cfg.get("planErrors"):
-        return _plan.no_plan(change, "", cfg["planErrors"][0])
+    if _config_keys.problem(cfg):
+        return _plan.no_plan(change, "", _config_keys.problem(cfg))
     return _plan.read_plan(root, change=change, configured=path or (cfg.get("plan") or {}).get("path", ""))
 
 

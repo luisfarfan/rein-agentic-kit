@@ -27,6 +27,7 @@ import time
 from typing import Callable
 
 import affected as _affected
+import config_keys as _config_keys
 import failure_triage as _triage
 import gate as _gate
 import gate_cache as _cache
@@ -111,8 +112,8 @@ def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None) -> dic
     configured = ((resolved or {}).get("plan") or {}).get("path", "")
     if isinstance(base_cfg, dict):
         configured = ((base_cfg.get("plan") or {}).get("path") or "") if isinstance(base_cfg.get("plan"), dict) else ""
-    if (resolved or {}).get("planErrors"):
-        return _plan.no_plan(change, "", resolved["planErrors"][0])
+    if _config_keys.problem(resolved):
+        return _plan.no_plan(change, "", _config_keys.problem(resolved))
     return _plan.read_plan(root, change=change, configured=configured)
 
 

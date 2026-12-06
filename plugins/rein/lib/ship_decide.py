@@ -19,6 +19,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 
+import config_keys
 import failure_triage as triage
 import gate_run as _gate_run
 import quota
@@ -71,6 +72,8 @@ class ShipConfig:
     # responsibility it leaves out keeps the built-in routing. With `models_errors`, nothing launches.
     models: dict = field(default_factory=dict)
     models_errors: list = field(default_factory=list)
+    # A removed or unknown key in flow.config.json (config_keys): nothing may launch (exit 126).
+    config_errors: list = field(default_factory=list)
     # `ship.requireReportedModel`: refuse a launch whose model Orca does not report, or is not the one
     # asked for (or listed). Off by default: Orca often names no model.
     require_reported_model: bool = False
@@ -93,6 +96,8 @@ class ShipConfig:
             "auditExclude": "audit_exclude",
         }
         kwargs = {}
+        refusal = config_keys.problem(cfg)
+        kwargs["config_errors"] = [refusal] if refusal else []
         kwargs["models"], kwargs["models_errors"] = quota.parse_models(block.get("models"))
         strict = block.get("requireReportedModel", False)
         if isinstance(strict, bool):

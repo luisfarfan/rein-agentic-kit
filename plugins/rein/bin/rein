@@ -116,6 +116,7 @@ PLUGIN_ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(PLUGIN_ROOT, "lib"))
 
 from version import VERSION  # noqa: E402
+import config_keys as _config_keys  # noqa: E402
 import detect as _detect  # noqa: E402
 import gate as _gate  # noqa: E402
 import gate_cache as _gate_cache  # noqa: E402
@@ -211,6 +212,19 @@ def _unknown_option(argv: list, values: tuple, flags: tuple) -> str:
     return ""
 
 
+def _gate_setup(argv: list, resolved: dict, reason: str, errors: list) -> int:
+    """`rein gate` could not start: the configuration is wrong. Exit 126, nothing ran."""
+    reason = "%s -- a setup problem, not a code problem" % reason
+    if "--json" in argv:
+        decision = {"decision": _gate.GATE_SETUP, "exit": _gate.EXIT_SETUP, "reason": reason,
+                    "setup": ["gate configuration"], "failed": [], "passed": [], "ignored": []}
+        print(json.dumps({"decision": decision, "report": {"root": resolved["root"], "results": {},
+                                                           "configErrors": errors}}, indent=2))
+    else:
+        print(f"gate: SETUP -- {reason}")
+    return _gate.EXIT_SETUP
+
+
 def cmd_gate(argv: list[str]) -> int:
     """Did the configured commands PASS. Exit 0 passed, 1 the code is wrong, 126 the environment could not run
     the checks: a caller that gets 126 has been told to fix its machine, not its code.
@@ -224,6 +238,9 @@ def cmd_gate(argv: list[str]) -> int:
 
     root = _positional(argv) or "."
     resolved = _detect.resolve(root, facts=False)
+    env_root = _opt(argv, "env-root")
+    configuration = _config_keys.problem(resolved) or (
+        _config_keys.problem(_detect.resolve(env_root, facts=False)) if env_root else "")
     # No --timeout: the per-command budget (900 s); a shorter one made every auditor's run of a 6-10 minute
     # suite "time out" into a SETUP finding.
     default_timeout = _gate_run.DEFAULT_GATE_TIMEOUT_SECONDS
@@ -242,8 +259,10 @@ def cmd_gate(argv: list[str]) -> int:
         print(f"gate: --tier must be task (the default runs every check), got {tier!r}")
         return 2
 
+    if configuration:  # a removed or unknown key: nothing runs, and it says nothing about the code
+        return _gate_setup(argv, resolved, configuration, resolved.get("configErrors") or [])
     env = _gate_env.for_worktree(resolved["root"], repo=_opt(argv, "repo"),
-                                 env_root=_opt(argv, "env-root"), resolved=resolved)
+                                 env_root=env_root, resolved=resolved)
     base, change = _opt(argv, "base"), _opt(argv, "change")
     repo = _opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])
     try:  # where the plan is comes from the base's config: the change does not choose its own requirement
@@ -262,16 +281,7 @@ def cmd_gate(argv: list[str]) -> int:
     except _gate_declared.ConfigError as exc:
         # A malformed gate.alwaysRun / gate.areas is a configuration error, never an
         # ignored key: nothing ran, and it says nothing about the code.
-        reason = "%s -- a setup problem, not a code problem" % exc
-        if "--json" in argv:
-            decision = {"decision": _gate.GATE_SETUP, "exit": _gate.EXIT_SETUP, "reason": reason,
-                        "setup": ["gate configuration"], "failed": [], "passed": [], "ignored": []}
-            print(json.dumps({"decision": decision, "report": {"root": resolved["root"], "results": {},
-                                                               "configErrors": _gate_declared.errors(resolved)}},
-                             indent=2))
-        else:
-            print(f"gate: SETUP -- {reason}")
-        return _gate.EXIT_SETUP
+        return _gate_setup(argv, resolved, str(exc), _gate_declared.errors(resolved))
     # Each slot's budget: 2x its slowest recent pass in this repo (within [2, 30] min), else
     # the timeout above. History needs a repo identity, so only a git checkout keeps one.
     history_repo = repo if _gate_cache.is_git(resolved["root"]) else ""
@@ -377,8 +387,14 @@ def cmd_env(argv: list[str]) -> int:
     `eval "$(rein env)"` in a worktree gives a shell the environment Rein's gates
     use there -- the same test database, never another worktree's.
     """
-    root = _positional(argv) or "."
-    env = _gate_env.for_worktree(root, repo=_opt(argv, "repo"), env_root=_opt(argv, "env-root"))
+    root, env_root = _positional(argv) or ".", _opt(argv, "env-root")
+    resolved = _detect.resolve(root, facts=False)
+    problem = _config_keys.problem(resolved) or (
+        _config_keys.problem(_detect.resolve(env_root, facts=False)) if env_root else "")
+    if problem:  # stderr: stdout is what `eval` runs
+        print(problem, file=sys.stderr)
+        return _gate.EXIT_SETUP
+    env = _gate_env.for_worktree(root, repo=_opt(argv, "repo"), env_root=env_root, resolved=resolved)
     for line in _gate_env.export_lines(env):
         print(line)
     return 0
@@ -418,6 +434,10 @@ def cmd_plan(argv: list[str]) -> int:
     given = _opt(argv, "root") or _positional(rest)
     wanted = _opt(argv, "plan")
     change = _opt(argv, "change")
+    problem = _config_keys.problem(_detect.resolve(given or ".", facts=False))
+    if problem:
+        print(problem)
+        return _gate.EXIT_SETUP
     if "--check" not in argv and "--gate" not in argv:
         print(json.dumps(_detect.read_plan(given or ".", change=change, path=wanted), indent=2))
         return 0
@@ -472,6 +492,11 @@ def cmd_review(argv: list[str]) -> int:
     sub, rest = argv[0], argv[1:]
     root = _opt(rest, "root", ".")
     change = _opt(rest, "change")
+    if sub in ("record", "check"):
+        problem = _config_keys.problem(_detect.resolve(root, facts=False))
+        if problem:
+            print(problem)
+            return _gate.EXIT_SETUP
 
     if sub == "record":
         files = [f for f in _opt(rest, "files").split(",") if f.strip()]
@@ -641,8 +666,8 @@ def cmd_context(argv: list[str]) -> int:
     if resolved.get("verifyWarnings"):
         for w in resolved["verifyWarnings"]:
             print(f"    WARNING: {w}")
-    for problem in resolved.get("planErrors") or ():
-        print(f"    CONFIG ERROR: {problem}")
+    for problem in resolved.get("configErrors") or ():
+        print(f"    CONFIG ERROR: {problem} -- every command that reads flow.config.json refuses to run until it is fixed")
     for problem in resolved.get("gateErrors") or ():
         print(f"    CONFIG ERROR: {problem} -- `rein gate` refuses to run until it is fixed")
     for problem in resolved.get("reviewErrors") or ():

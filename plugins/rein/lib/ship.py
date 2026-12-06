@@ -966,7 +966,7 @@ def preflight(root: str, change: str, client: OrcaClient, env: dict,
                               % (t["id"], name, ", ".join(sorted(n for n in ctx["repos"] if n)) or "none"))
     ctx["reviewer_profile"] = REVIEWER_PROFILE  # the auditor's brief; workers get WORKER_PREAMBLE
     ctx["cfg"] = launch_config(root)
-    errors += ctx["cfg"].models_errors
+    errors += ctx["cfg"].config_errors + ctx["cfg"].models_errors
     return ctx, errors
 
 

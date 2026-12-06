@@ -47,6 +47,15 @@ Skills `rein-role` and `rein-answer` are gone (answering is part of `rein-ship`)
 | `ship.reviewDir` | removed: review evidence is under `.rein/review/<change>` |
 | `ship.trustProbeSeconds`, `ship.gateTimeoutSeconds` | removed: built in (30 s, 900 s) |
 | `PROXIMA_EXEC_*` environment mirror | removed |
+| `tracker`, `retrieval`, `capabilityScope`, `plan.repos`, `verify.until`, `gate.evidence` | removed: REIN read none of them any more (a plan task's `Repo:` is a sibling directory or a repo Orca registered) |
+| `gate.heavy`, `gate.taskTest` | removed: `gate.alwaysRun` or `gate.areas` |
+| `gate.execution.runEvidence` | removed with the evidence cache |
+| `ship.launchProfile`, `ship.stallMinutes`, `ship.lanesPerRepo`, `ship.hostMaxWorkers`, `ship.admissionWaitMinutes` | removed; see "Driver" below |
+
+Every key REIN reads is in `docs/reference.md` (Configuration). A key that was removed, or that is not
+known, is a configuration error that names it and what replaces it: `rein context` prints it and
+`gate`, `plan`, `review`, `status`, `env`, `done`, `quick` and `ship` exit 126 without doing anything. A
+typo (`review.riskypaths`) is refused the same way, so no policy is switched off in silence.
 
 ## Plan format
 
@@ -67,7 +76,7 @@ judges the tree against the same list (reference, "Evidence status").
   and an unknown option or `--tier` value is a usage error (exit 2).
 - `gate.integrationReady` is now `gate.certifier: {"command": [...], "covers": [...]}`. The old key
   is a configuration error that names the new one.
-- `ship.riskyPaths` is now `review.riskyPaths`; it adds to REIN's built-in risk classes instead of
+- `ship.riskyPaths` is now `review.riskyPaths` (the old key is a configuration error); it adds to REIN's built-in risk classes instead of
   replacing them. `review.required`, `review.riskyPaths`, `plan.path`, `gate.integrationBranch` and
   `gate.certifier` are read from the change's base commit, never from the change itself.
 - A review is judged from the base REIN computes; `--base` only overrides it. An episode records

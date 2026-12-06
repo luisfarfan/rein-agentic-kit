@@ -142,15 +142,16 @@ class TestPlanConfig(unittest.TestCase):
         with Project({"pyproject.toml": "", "openspec/changes/x/tasks.md": "- [ ] T001"}) as root:
             r = detect.resolve(root)
         self.assertEqual(r["plan"], {"path": ""})
-        self.assertNotIn("planErrors", r)
+        self.assertNotIn("configErrors", r)
 
-    def test_plan_source_is_refused_with_the_path_to_write(self):
+    def test_plan_source_is_a_config_error_naming_the_path_to_write(self):
         with Project({"pyproject.toml": "", "flow.config.json": '{"plan": {"source": "openspec"}}'}) as root:
             r = detect.resolve(root)
-        self.assertEqual(len(r["planErrors"]), 1)
-        self.assertIn('"path": "openspec/changes/{change}/tasks.md"', r["planErrors"][0])
-        with Project({"pyproject.toml": "", "flow.config.json": '{"plan": {"source": "tasks-md"}}'}) as root:
-            self.assertIn("delete it", detect.resolve(root)["planErrors"][0])
+            plan = detect.read_plan(root)
+        self.assertEqual(len(r["configErrors"]), 1)
+        self.assertIn('"path": "openspec/changes/{change}/tasks.md"', r["configErrors"][0])
+        self.assertEqual(plan["exists"], False)
+        self.assertIn("plan.source", plan["error"])
 
 
 if __name__ == "__main__":

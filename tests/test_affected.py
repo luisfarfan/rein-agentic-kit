@@ -15,7 +15,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
 import affected  # noqa: E402
-import gate_declared  # noqa: E402
 
 PY = {"stack": "python", "commands": {"test": "uv run pytest -q tests/unit",
                                       "testOne": "uv run pytest -q {target}"}}
@@ -289,13 +288,6 @@ class TestRemovedAngularStrategy(Repo):
         subprocess.run(["git", "init", "-q", self.root], check=True)
         self.write("src/a.spec.ts", "it('a', () => {});")
         self.write("src/a.ts", "export const a = 1;")
-
-    def test_gate_affected_angular_is_a_config_error_naming_the_replacement(self):
-        for cfg in (self.cfg, {**self.cfg, "gate": {"affected": {"node": "angular"}}}):
-            with self.assertRaises(gate_declared.ConfigError) as caught:
-                self.compute(["src/a.ts"], cfg)
-            self.assertIn("gate.affected", str(caught.exception))
-            self.assertIn("{files}", str(caught.exception))
 
     def test_file_template_never_silently_drops_a_missing_target(self):
         cfg = {**self.cfg, "gate": {"affected": "mise run test:related -- {files}"}}

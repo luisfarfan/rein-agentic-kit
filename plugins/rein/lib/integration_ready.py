@@ -28,12 +28,10 @@ TAIL = 300
 
 def certifier(cfg):
     """`{"command": [...], "covers": [...], "errors": [...]}` of a config's `gate.certifier`; nothing declared
-    reads as empty command and covers. The old `gate.integrationReady` is an error that names the new key."""
+    reads as empty command and covers."""
     gate = (cfg or {}).get("gate")
     gate = gate if isinstance(gate, dict) else {}
     errors, out = [], {"command": [], "covers": [], "errors": []}
-    if "integrationReady" in gate:
-        errors.append('gate.integrationReady is replaced by gate.certifier: {"command": [...], "covers": [...]}')
     block = gate.get("certifier")
     if block is not None:
         words = block.get("command") if isinstance(block, dict) else None

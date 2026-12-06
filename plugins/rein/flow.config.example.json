@@ -15,6 +15,11 @@
     "serve": ""
   },
 
+  "worktree": {
+    "$comment": "baseBranch: the integration branch of last resort, used only when gate.integrationBranch, the remote's default branch and the checked-out branch cannot say.",
+    "baseBranch": "main"
+  },
+
   "plan": {
     "$comment": "The plan is a plain tasks file. path may contain {change}, e.g. openspec/changes/{change}/tasks.md; default tasks.md.",
     "path": "tasks.md"
@@ -42,6 +47,9 @@
     "$affected": "Which tests a task's gate runs: per language, pytest | vitest | jest | testOne | full, or a command with {tests} (mapped test files) or {files} (changed files). Default: detected from commands.test. Nothing affected runs no test at task level; more than affectedMax files runs the full test slot, which always runs once per repo before the audit.",
     "affected": {"python": "pytest"},
     "affectedMax": 40,
+    "$fullVerify": "The repo's own full verify command(s): a Verification that is one of them is candidate-level, deferred to one run per repo.",
+    "fullVerify": ["uv run pytest -q"],
+    "$execution": "Optional (delete unless a host admission runner governs your checks): gate.execution.runner (an argument list), gate.execution.slots ({slot: profile}, slots: lint, typecheck, build, test, testIntegration, testOne, affected, prepare, verification) and gate.execution.queueTimeoutSeconds. See docs/reference.md (gate.execution).",
     "$regenerable": "Gitignored files a worktree's setup regenerates (globs, repo-relative; a trailing / covers a folder): `rein done` and `rein quick close` do not count them as lost and need no --yes for them.",
     "regenerable": ["public/config.json"],
     "$prepare": "A command run in the worktree before the first check of a gate that is not answered from the cache (rein gate, ship's task and repo gates, rein quick done): what the checks need that the worktree's setup does not produce, e.g. generated API clients before typecheck. {worktree} is the slug gate.env uses, {repo} the repo's name, {path} the worktree's path (shell-quoded). Its failure is a setup problem (exit 126), not a red gate. Unset: nothing runs.",

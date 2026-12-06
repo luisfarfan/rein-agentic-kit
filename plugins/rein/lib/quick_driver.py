@@ -31,6 +31,7 @@ except ImportError:  # not POSIX: no lock between processes, only the atomic rep
     fcntl = None
 
 import delivery as _delivery
+import config_keys as _config_keys
 import detect as _detect
 import gate as _gate
 import gate_cache as _gate_cache
@@ -324,6 +325,10 @@ def start_quick(
             "checkout of it in Orca" % repo_path)
         return 2
     cfg = ship.launch_config(repo_path)
+    if cfg.config_errors:  # a removed or unknown key: nothing is launched
+        for line in cfg.config_errors:
+            say(line)
+        return 126
     if cfg.models_errors:
         for line in cfg.models_errors:
             say(line)
@@ -871,6 +876,10 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     if record is None:
         say(problem)
         return 2
+    problem = _config_keys.problem(_detect.resolve(workspace, facts=False))
+    if problem:  # a removed or unknown key: no check can be chosen from it, and no verdict given
+        say(problem)
+        return 126
     accept = {"paths": [os.path.abspath(p) for p in accept_paths],
               "commits": [c.lower() for c in accept_commits]} if (accept_paths or accept_commits) else None
     # The agent is done, so the worktree's setup is too: its idle "Setup" tab can go.
@@ -917,8 +926,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     saved = record.get("policy_root")
     policy = ship.launch_config(saved if isinstance(saved, str) and _has_checkout(saved)
                                 else _main_checkout(workspace))
-    if policy.models_errors:
-        for line in policy.models_errors:
+    if policy.config_errors or policy.models_errors:
+        for line in policy.config_errors + policy.models_errors:
             say(line)
         return 126
     repo = str(record.get("repo") or "")

@@ -38,7 +38,6 @@ import posixpath
 import re
 import shlex
 
-import gate_declared
 import gitcmd as _gitcmd
 
 DEFAULT_MAX = 40
@@ -162,11 +161,6 @@ def strategy(resolved: dict, base: str = "") -> str:
                 value = cfg[name]
                 break
     value = (value or "auto").strip()
-    if value == "angular":
-        raise gate_declared.ConfigError(
-            'gate.affected "angular" was removed: set gate.affected to your own command template '
-            '(with {tests} for mapped test files or {files} for changed files), e.g. '
-            '"mise run test:related -- {files}", or "full"')
     if value != "auto":
         return value
     commands = (resolved or {}).get("commands") or {}

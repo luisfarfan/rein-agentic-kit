@@ -20,6 +20,7 @@ import os
 import shutil
 import tempfile
 
+import config_keys as _config_keys
 import detect as _detect
 import gate as _gate
 import gate_cache as _gate_cache
@@ -284,6 +285,8 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     if not plan_doc:
         plan_doc.update(doc)
     try:
+        if _config_keys.problem(cfg):  # a removed or unknown key: what the checks are cannot be told
+            raise _declared.ConfigError(_config_keys.problem(cfg))
         certifier = _ready.certifier(base_cfg if isinstance(base_cfg, dict) else cfg)
         if certifier["errors"]:
             raise _declared.ConfigError("invalid gate configuration: " + "; ".join(certifier["errors"]))

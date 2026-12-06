@@ -132,12 +132,6 @@ class CertifierConfigTest(unittest.TestCase):
         self.assertEqual(integration_ready.certifier({}), {"command": [], "covers": [], "errors": []})
         self.assertEqual(integration_ready.certifier(None)["command"], [])
 
-    def test_the_old_key_is_a_configuration_error_that_names_the_new_one(self):
-        got = integration_ready.certifier({"gate": {"integrationReady": ["sh", "q.sh"]}})
-        self.assertEqual(got["command"], [])
-        self.assertEqual(len(got["errors"]), 1)
-        self.assertIn("gate.certifier", got["errors"][0])
-
     def test_a_malformed_certifier_declares_nothing(self):
         for block in ("sh q.sh", {"command": "sh q.sh"}, {"command": []}, {"command": ["sh", ""]},
                       {"command": ["sh"], "covers": "test"}, {"command": ["sh"], "covers": [" "]}):

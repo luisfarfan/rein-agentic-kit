@@ -216,7 +216,7 @@ class TestPlanPathWithChange(unittest.TestCase):
         with self._project({"plan": {"source": "openspec"}}) as root:
             r = detect.resolve(root)
             p = detect.read_plan(root, change="add-widget")
-        self.assertIn("openspec/changes/{change}/tasks.md", r["planErrors"][0])
+        self.assertIn("openspec/changes/{change}/tasks.md", r["configErrors"][0])
         self.assertFalse(p["exists"])
         self.assertIn("plan.path", p["error"])
 
