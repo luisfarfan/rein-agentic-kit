@@ -2760,23 +2760,17 @@ class _Driver:
                         break
             if code != 126:
                 agreed = _guard.load_accepts(getattr(self, "root", "")) if getattr(self, "root", "") else {}
-                unchecked, hook_ok = [], []
                 problems, broken = _guard.run_guard(_guard.check, path, guard_base, _detect.resolve(path, facts=False), allowed,
-                                                    inherited=inherited, accept_hooks=agreed.get("hooks") or (),
-                                                    unchecked=unchecked, hook_accepted=hook_ok)
-                # A pre-commit hook Rein could not re-run reliably is neither red nor green: the owner
-                # answers (the `outside` gate: accept / retry / skip), and no retry is spent on it.
-                held += ["pre-commit hook unchecked, %s" % u["text"] for u in unchecked]
+                                                    inherited=inherited)
                 doubts = []
                 named = []
                 outside, broken2 = _guard.run_guard(_guard.outside_changes, outside_before,
                                                     ignore=[plan_file] if plan_file else [], warnings=doubts,
                                                     unresolved=held, accept=agreed, accepted=named,
                                                     ticked=self.sibling_plans())
-                named_all = named + hook_ok
-                if named_all:  # the owner named these (`rein accept-outside`): verified now, kept in the log
+                if named:  # the owner named these (`rein accept-outside`): verified now, kept in the log
                     entry["guardAccepted"] = "; ".join(
-                        "%s %s in %s" % (n["kind"], n["id"], n["checkout"]) for n in named_all)[:600]
+                        "%s %s in %s" % (n["kind"], n["id"], n["checkout"]) for n in named)[:600]
                     for n in named:
                         warn("%s guard: accepted by the owner, by name: %s %s" % (task_id, n["kind"], n["id"]))
                 problems += outside

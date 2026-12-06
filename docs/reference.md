@@ -79,7 +79,7 @@ rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip 
                  # Questions/completion take precedence over WAITING, including at the deadline.
                  # --skip hides deferred gate ids (FINISHED/STOPPED/new gates still wake it).
                  # --once polls once: exit 1 if nothing pending · 126 Orca cannot be asked · 2 usage
-rein accept-outside [--root <plan repo>] (--path <abs path> | --commit <sha> | --hook <sha>)...
+rein accept-outside [--root <plan repo>] (--path <abs path> | --commit <sha>)...
                  # ship: record, in <plan repo>/.rein/outside-accept.json, that a change in a watched
                  # checkout is another session's work, so no task of that plan is held for it.
                  # Verified when each task is judged, and logged (see "Writes outside the worktree")
@@ -123,15 +123,13 @@ rein quick allow-config <path or quick-<slug>> <path,...>
 rein quick resend [<path or quick-<slug>>] [--terminal <handle>]
                  # type the task's brief into the agent's terminal again (e.g. after a startup dialog
                  # swallowed it). Exit: 0 sent · 1 no quick task · 2 ambiguous · 126 Orca
-rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]... [--accept-hook <sha>]...
+rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
                  # run by that agent on "listo": lint/typecheck plus the tests the change reaches
                  # (gate.affected), stopping at the first failure, with gate.env;
                  # a risky path runs the full suite instead, then an audit. Never commits or pushes.
                  # --accept-outside: the owner has checked uncertain activity in another checkout.
                  # --accept-path / --accept-commit (repeatable): the owner's registered exit for a REAL
                  # change in a watched checkout that is another session's.
-                 # --accept-hook <sha> (repeatable, 7+ chars): the commit's pre-commit hook could not be
-                 # re-run by Rein (see "Guardrails") and you ran it by hand. Logged by commit.
                  # Exit: 0 green · 1 red or unresolved outside activity · 2 no quick task here ·
                  #       126 setup (not a verdict)
 rein quick close [<workspace path or quick-<slug> name>] [--dry-run] [--yes]
@@ -466,50 +464,10 @@ fails the task, it does not stop the write:
   and any `gate.protected` glob change only when the task declares them (`Gate config:`). A repo whose
   test setup lives elsewhere (a `tests/db_setup.py`) lists it in `gate.protected`.
 
-- **Hooks.** Each commit of the change must pass the repo's own `commit-msg` hook and its `pre-commit`
-  hook, both re-run by Rein with the bypass variables removed. `commit-msg` runs on the commit's message.
-  `pre-commit` runs in a temporary detached checkout of the commit's parent with the commit's tree staged
-  on top. The worker's gitignored folders (`node_modules`, `.venv` …) are given to that checkout as
-  **copy-on-write clones** (APFS `cp -c`, or `--reflink` on Linux), so a hook such as lefthook's
-  `pnpm exec eslint {staged_files}` finds the tools the worktree has. Nothing the hook writes can reach
-  the worker: a write into a clone stays in the clone, and one anywhere else lands in the temporary
-  checkout, where it counts as a change (below). After cloning, Rein walks the symlinks of the cloned
-  folders (without following them): one whose target, absolute or relative, resolves inside the worker's
-  worktree is moved to the same path of the temporary checkout (a clone preserves an absolute link, and a
-  hook writing through it would write to the worker); if one cannot be moved safely the hook is
-  unchecked. As a last defence Rein fingerprints the worker's worktree (`git status` plus a digest of
-  every path it lists) before and after the re-run. If it changed meanwhile, Rein cannot know who changed
-  it — the hook through a path it missed, the worker, you, another session — so that commit's hook result
-  is **void** (red): "el worktree del worker cambió durante la comprobación del hook (paths…); Rein no
-  puede saber quién lo cambió y no tocó nada; revisa esas rutas y vuelve a ejecutar done". It is blamed
-  on nobody, and **Rein never restores, overwrites or deletes anything in the worker** — your edits,
-  staged changes and new files, large ones included, stay byte for byte as they are. Costs, on APFS: cloning a medium `node_modules`
-  (25 000 files, 195 MB) took about 2.6 s; a real pnpm one (17 257 files, 387 MB, 1 298 symlinks) cloned in
-  3.0 s and its symlinks were walked in 0.14 s — once per re-run commit. If the filesystem cannot clone
-  (another volume, no reflink) Rein does not copy the folders for real: the hook is **unchecked**, and the
-  message says why. Three results, never mixed:
-  - **red**: the hook ran on the commit's tree and rejected it (the message carries its error lines and
-    the path of its full output) — a linter's rejection signal (`1:1 error …`, `file:line:col …`,
-    `N problems`) always wins, whatever else the output says — **or** it left the tree changed (an
-    autofix such as lint-staged, or any write into the checkout): the commit as made does not pass its
-    hook, and the message shows the diff of what the hook would have fixed (amend the commit; Rein
-    changes nothing). That includes `Cannot find module`, `ModuleNotFoundError` and `No such file or
-    directory`: they are as often the code's own bad import as a missing dependency, and the worker's
-    dependencies are already in the clone, so a module that is still missing there is, in almost every
-    case, the code's error. The accepted cost: if a Python or Node module is genuinely absent even from
-    the cloned dependencies, it shows as red, with its output and log;
-  - **green**: it ran and left the tree as it found it;
-  - **unchecked**: it could not be run reliably, and only because its tool is unambiguously missing —
-    exit 126/127, or a line that is exactly `sh: x: command not found` / `sh: 1: x: not found`, or pnpm's
-    `Command "x" not found` (pnpm's `ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL` alone is not a signal: it also
-    prefixes `Command failed with exit code N`, a tool that ran and rejected, which is red) — or because the re-run itself could not
-    be made: a timeout (120 s), a root commit, a commit past the newest 25, a git too old for `git hook`
-    (< 2.36), no copy-on-write clone, or a symlink that cannot be relocated. Unchecked is never a pass and
-    never a red: `rein quick done` exits 1 naming each commit, and the owner, having run the hook by hand,
-    answers `--accept-hook <sha>` (logged by commit); ship holds the task in the `outside` gate
-    (`accept` · `retry` · `skip`, no retry is spent on it) or `rein accept-outside --hook <sha>`
-    remembers the answer for the run. Nothing retries it by itself, and an accept never turns a red green.
-
+- **Hooks.** Each commit of the change must pass the repo's own `commit-msg` hook, re-run by Rein on the
+  commit's message (`git hook run`) with the bypass variables (`LEFTHOOK*`, `HUSKY*`, `SKIP`, …) removed.
+  `pre-commit` is not re-run: what it checks (lint, format, tests) is the gate's and the certification's
+  to judge, so a `--no-verify` commit is caught there.
   Other hooks (`pre-push`, `post-commit` …) are not re-run.
 - **After an auditor.** Before the auditor starts, Rein notes the protected config of the worktrees and
   the state of the watched checkouts; when the verdict is read it compares. If the auditor edited
@@ -656,7 +614,7 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 |---|---|---|
 | question | a worker asks, unless it is an operational question the project brief states exactly (below) | free text |
 | `retry_exhausted` | a task is red after `maxRetries` | `retry` · `skip` |
-| `outside` | the guard left something unresolved: activity outside the worktree, or a `pre-commit` hook it could not re-run | `accept` · `retry` · `skip` |
+| `outside` | the guard left something unresolved: activity outside the worktree | `accept` · `retry` · `skip` |
 | `timeout` | a worker passed `taskTimeoutMinutes`, or Orca launched one `ship.models` does not authorize (stopped; its result is never taken) | `retry` · `skip` |
 | `stalled` | no sign of work `stallMinutes` after launch | `wait` · `resend` · `retry` |
 | `setup` | a worker failed or was aborted on a startup dialog | `retry` · `skip` |
@@ -1021,11 +979,7 @@ outside the plan `Paths` is covered only by the certification of the composed ca
 - **Help is incomplete.** `rein --help` omits flags the parsers accept (`gate --only/--timeout/--json/--render/
   --browser-tools/--url/--change/--no-render`, `verify --plan`); the CLI block above has them.
   `rein <cmd> --help` prints that command's usage and runs nothing.
-- **The hook and auditor checks have edges.** Only `commit-msg` and `pre-commit` are re-run. The
-  `pre-commit` re-run has the worker's ignored folders (cloned) but not its whole environment, and each
-  re-run costs a clone and a hook run (up to 25 commits): a hook that needs something else it has only in
-  the worktree can fail in the clean checkout, and Rein calls that red unless it is exit 126/127 or an
-  exact missing-tool line (shell or pnpm). The auditor is checked for protected config and writes outside its worktree
+- **The hook and auditor checks have edges.** Only `commit-msg` is re-run. The auditor is checked for protected config and writes outside its worktree
   (and, in ship, in the run's other worktrees), not for other edits inside its own.
 
 See [project decisions](decisions.md) for why, and the

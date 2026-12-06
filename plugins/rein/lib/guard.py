@@ -38,9 +38,7 @@ import json
 import os
 import re
 import shutil
-import shlex
 import subprocess
-import sys
 import hashlib
 import tempfile
 
@@ -66,7 +64,6 @@ RUNNER_CONFIG = {
 GATE_COMMANDS = ("lint", "typecheck", "build", "test", "testOne", "testIntegration")
 _RUNNER_CALL = re.compile(r"(?:^|[\s;&|()])(%s)(?=\s|$)" % "|".join(RUNNER_CONFIG))
 HOOK_TIMEOUT = 120
-CLONE_TIMEOUT = 120  # one dependency folder's copy-on-write clone
 MAX_COMMITS = 200  # hook runs per check; past it the newest are checked and the rest is reported
 
 
@@ -337,357 +334,6 @@ def commit_msg_failures(path: str, base: str, env=None) -> list:
                             "message, never bypass the hook" % (sha[:8], subject, proc.returncode,
                                                                 ": " + tail[:300] if tail else ""))
     return problems
-
-
-MAX_PRE_COMMIT = 25  # pre-commit re-runs per check (each one is a temporary checkout and a full hook run)
-
-
-def _has_hook(path: str, name: str) -> bool:
-    """A `name` hook is configured: a hook file, or (newer git) a config-defined hook."""
-    if _hook_installed(path, name):
-        return True
-    code, out = _git(path, "hook", "list", name)
-    return code == 0 and bool(out.strip())
-
-
-def _clean_git_env(env=None) -> dict:
-    out = _hook_env(env)
-    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR"):
-        out.pop(name, None)
-    return out
-
-
-def _git_or_raise(path: str, *args: str) -> str:
-    code, out = _git(path, *args)
-    if code != 0:
-        raise GuardError("git %s failed in %s" % (" ".join(args[:2]), path))
-    return out
-
-
-# When a hook could not run, as opposed to ran and rejected the tree: ONLY when its tool is unambiguously
-# missing -- exit 126/127, or the shell's `x: command not found` / `x: not found`, or pnpm's exact
-# `Command "x" not found` (not ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL by itself: pnpm also prints it when
-# the tool ran and failed, `Command failed with exit code N`), each on a line of its own. Everything
-# else is red, including `Cannot find module`, `ModuleNotFoundError` and `No such file or directory`:
-# those are as often the code's own bad import as a missing dependency, and the dependencies of the
-# worker are already in the clone. A linter's rejection signal always wins: a hook that ran and rejected
-# the tree is red.
-_MISSING_TOOL = [re.compile(p, re.M) for p in (
-    r"^[\W_]*(?:\S+: )+(?:line \d+: )?\S+: (?:command )?not found\s*$",               # sh: x: command not found / sh: 1: x: not found
-    r"^[\W_]*(?:ERR_PNPM_\w+\s+)?Command \"[^\"]+\" not found\s*$",                  # pnpm exec
-)]
-_REJECTION = [re.compile(p, re.M | re.I) for p in (
-    r"^\s*\d+:\d+\s+(?:error|warning)\b",                       # eslint stylish
-    r"^\s*[^\s:]+:\d+(?::\d+)?[: ]\s*\S",                        # file:line[:col] diagnostics
-    r"\b\d+ (?:problems?|errors?)\b",
-)]
-_RELEVANT = re.compile(r"error|fail|\u2717|\u2716|not found|cannot|denied|forbidden|\bE\d{3}\b|^\s*\S+:\d+(?::\d+)?\b", re.I)
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-
-
-def _env_failure(code: int, said: str) -> bool:
-    """The hook could not run (not: it ran and rejected the tree)."""
-    clean = _ANSI.sub("", said)
-    if any(r.search(clean) for r in _REJECTION):
-        return False
-    return code in (126, 127) or any(r.search(clean) for r in _MISSING_TOOL)
-
-
-def _relevant_lines(said: str, limit: int = 10, chars: int = 900) -> str:
-    """The lines of a hook's output that say why it failed (not its banner and summary), or the last
-    few when none does: ` | `-joined."""
-    lines = [_ANSI.sub("", l).strip() for l in said.splitlines()]
-    lines = [l for l in lines if l]
-    picked = [l for l in lines if _RELEVANT.search(l)] or lines[-6:]
-    return " | ".join(picked[:limit])[:chars]
-
-
-class NoClone(Exception):
-    """The filesystem cannot clone the dependency folders copy-on-write (or the clone failed): Rein
-    does not copy thousands of files instead."""
-
-
-def _clone_command(source: str, target: str) -> list:
-    if sys.platform == "darwin":
-        return ["cp", "-c", "-R", "-p", source, target]      # clonefile(2) on APFS
-    return ["cp", "-a", "--reflink=always", source, target]   # reflink: btrfs, xfs, ...
-
-
-def _clone_dependencies(source: str, into: str) -> list:
-    """Give the temporary checkout the worker's gitignored folders (`node_modules`, `.venv`, ...) as
-    copy-on-write clones, so a hook finds the tools it has in the worktree while nothing it writes can
-    reach the worker: a write lands in the clone, and one outside those folders lands in the checkout,
-    where the autofix check counts it. NoClone when the filesystem cannot clone (another volume, no
-    reflink): copying them for real could be thousands of files, so the caller leaves the hook unchecked."""
-    code, out = _git(source, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
-    if code != 0:
-        raise GuardError("cannot list the ignored folders of %s" % source)
-    cloned = []
-    for line in out.splitlines():
-        if not line.endswith("/"):
-            continue
-        rel = line.rstrip("/")
-        if rel in (".rein", ".git", ".beads") or rel.startswith((".rein/", ".git/", ".beads/")):
-            continue
-        target, link = os.path.join(source, rel), os.path.join(into, rel)
-        if os.path.lexists(link) or not os.path.isdir(target):
-            continue
-        os.makedirs(os.path.dirname(link), exist_ok=True)
-        cloned.append(rel)
-        try:
-            proc = subprocess.run(_clone_command(target, link), capture_output=True, text=True,
-                                  timeout=CLONE_TIMEOUT)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise NoClone("%s: %s" % (rel, exc))
-        if proc.returncode != 0:
-            raise NoClone("%s: %s" % (rel, (proc.stderr or proc.stdout).strip()[:200] or "exit %d" % proc.returncode))
-    return cloned
-
-
-class Unrelocatable(Exception):
-    """A symlink in a cloned dependency folder points into the worker and cannot be moved to the clone."""
-
-
-def _relocate_links(worker: str, work: str, folders: list) -> int:
-    """Walk the symlinks of the cloned `folders` (never following them). One whose target, absolute or
-    relative, lands inside the worker's worktree is made to land on the same path of the temporary
-    checkout `work`: a clone preserves an absolute link, and a hook writing through it would write to the
-    worker. A relative link that stays inside the worktree already resolves inside `work`; one that
-    leaves the worktree (a store, a global tool) is left as it is. Returns how many were moved.
-    Unrelocatable when one cannot be moved safely."""
-    roots = {worker, os.path.realpath(worker)}
-    moved = 0
-
-    def inside(path):
-        return next((r for r in roots if path == r or path.startswith(r + os.sep)), None)
-
-    for rel in folders:
-        for here, dirs, files in os.walk(os.path.join(work, rel), followlinks=False):
-            for name in dirs + files:
-                link = os.path.join(here, name)
-                if not os.path.islink(link):
-                    continue
-                target = os.readlink(link)
-                if not os.path.isabs(target):
-                    continue  # a relative link resolves from where it sits: inside `work` for a link inside it
-                root = inside(os.path.normpath(target))
-                if root is None:
-                    continue
-                new = os.path.join(work, os.path.relpath(os.path.normpath(target), root))
-                try:
-                    os.unlink(link)
-                    os.symlink(new, link)
-                except OSError as exc:
-                    raise Unrelocatable("%s -> %s: %s" % (os.path.join(rel, os.path.relpath(link, os.path.join(work, rel))), target, exc))
-                moved += 1
-    return moved
-
-
-def _worker_state(path: str) -> dict:
-    """The worker's worktree as git sees it -- `git status --porcelain` and a digest of every path it
-    lists -- taken before and after a re-run. Only ever compared: Rein never restores, overwrites or
-    deletes anything in the worker from it."""
-    code, out = _git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
-    if code != 0:
-        raise GuardError("git status failed in %s" % path)
-    entries = [i for i in out.split("\0") if i and not i[3:].startswith(".rein/")]
-    return {"status": entries, "prints": {rel: _fingerprint(path, rel) for rel in (i[3:] for i in entries)}}
-
-
-def _hook_log(said: str) -> str:
-    fd, path = tempfile.mkstemp(prefix="rein-pre-commit-log-", suffix=".txt")
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(said)
-    return path
-
-
-def _tracker_replay_env(source: str, work: str, temporary: str, env=None) -> tuple:
-    """Replay plain `bd export` from the staged passive export, without opening a live tracker.
-
-    Hooks still run in full. A private PATH adapter implements only that read; every other bd
-    invocation is recorded as unchecked even if a hook swallows its exit code. Nothing is ignored
-    in the staged diff or in the worker-state comparison. This is not a sandbox for arbitrary
-    hook code or absolute executable paths.
-    """
-    out = _clean_git_env(env)
-    tracker = os.path.join(work, ".beads")
-    if not os.path.lexists(tracker):
-        if not os.path.lexists(os.path.join(source, ".beads")):
-            return out, ""
-        # Preserve only presence for hooks guarded by `test -d .beads`. Never clone a live DB,
-        # redirect or ignored export. If the hook needs an absent committed snapshot it is unchecked.
-        os.mkdir(tracker)
-    if os.path.islink(tracker) or not os.path.isdir(tracker):
-        raise GuardError("the tracker snapshot is not a regular .beads directory")
-    snapshot = None
-    entry = _git_or_raise(work, "ls-files", "--stage", "--", ".beads/issues.jsonl").strip()
-    if entry:
-        fields = entry.split("\t", 1)[0].split()
-        if len(fields) != 3 or fields[0] not in ("100644", "100755") or fields[2] != "0":
-            raise GuardError("the tracker snapshot .beads/issues.jsonl is not a regular file")
-        # The index was populated from the exact commit. Do not trust a filesystem export:
-        # ignored dependency folders or a hook may contain newer, uncommitted tracker data.
-        blob = subprocess.run(["git", "-C", work, "cat-file", "blob", fields[1]],
-                              capture_output=True, env=out)
-        if blob.returncode != 0:
-            raise GuardError("cannot read the committed tracker export blob")
-        snapshot = os.path.join(temporary, "tracker-snapshot.jsonl")
-        with open(snapshot, "wb") as target:
-            target.write(blob.stdout)
-        os.chmod(snapshot, 0o400)
-    tools = os.path.join(temporary, "hook-bin")
-    os.mkdir(tools)
-    problem = os.path.join(temporary, "tracker-replay-error")
-    adapter = os.path.join(temporary, "tracker-export.py")
-    with open(adapter, "w", encoding="utf-8") as fh:
-        fh.write("import shutil, sys\n"
-                 "snapshot = %r\nproblem = %r\n" % (snapshot, problem) +
-                 "if sys.argv[1:] != ['export'] or snapshot is None:\n"
-                 "    message = 'tracker hook replay supports only plain bd export with a committed snapshot'\n"
-                 "    with open(problem, 'w') as error: error.write(message)\n"
-                 "    print(message, file=sys.stderr)\n"
-                 "    sys.exit(126)\n"
-                 "with open(snapshot, 'rb') as source: shutil.copyfileobj(source, sys.stdout.buffer)\n")
-    command = os.path.join(tools, "bd")
-    with open(command, "w", encoding="utf-8") as fh:
-        fh.write("#!/bin/sh\nexec %s %s \"$@\"\n" % (shlex.quote(sys.executable), shlex.quote(adapter)))
-    os.chmod(command, 0o700)
-    out["PATH"] = tools + os.pathsep + out.get("PATH", os.defpath)
-    return out, problem
-
-
-def _rerun_pre_commit(path: str, sha: str, env=None) -> tuple:
-    """Run the repo's `pre-commit` hook as `sha` would have met it: a temporary detached checkout of its
-    parent with `sha`'s tree staged on top and the worker's ignored dependency folders cloned in (the
-    worker's worktree is never modified). `("pass", "")`, `("red", why)` when the hook ran on the tree
-    and rejected it or changed it (an autofix: the commit as made did not pass), `("unchecked", why)`
-    when it could not be run reliably (no parent, timeout, a tool or dependency missing, the network).
-    GuardError when the checkout cannot be set up at all."""
-    parts = _git_or_raise(path, "rev-list", "--parents", "-n", "1", sha).split()
-    if len(parts) < 2:
-        return "unchecked", "it has no parent, so its pre-commit hook cannot be re-run on what it staged"
-    tmp = tempfile.mkdtemp(prefix="rein-pre-commit-")
-    work = os.path.join(tmp, "wt")
-    try:
-        # core.hooksPath off for the checkout itself: post-checkout hooks are not what is being checked.
-        code, _ = _git(path, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
-                       work, parts[1])
-        if code != 0:
-            raise GuardError("cannot make a temporary checkout of %s in %s" % (parts[1][:8], path))
-        _git_or_raise(work, "read-tree", "-u", "--reset", sha)
-        before = _worker_state(path)  # the worker as it is: the re-run must leave it exactly so
-        try:
-            folders = _clone_dependencies(path, work)
-            _relocate_links(path, work, folders)
-        except NoClone as exc:
-            return "unchecked", ("the dependency folders of the worktree could not be cloned copy-on-write into "
-                                 "the re-check (%s), and Rein does not copy them for real; run the hook by hand" % exc)
-        except Unrelocatable as exc:
-            return "unchecked", ("a symlink in the cloned dependency folders points into the worktree and could "
-                                 "not be moved to the re-check (%s); run the hook by hand" % exc)
-        hook_env, tracker_problem = _tracker_replay_env(path, work, tmp, env)
-        timed_out = False
-        try:
-            proc = subprocess.run(["git", "-C", work, "hook", "run", "--ignore-missing", "pre-commit"],
-                                  capture_output=True, text=True, timeout=HOOK_TIMEOUT,
-                                  env=hook_env, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-        except OSError as exc:
-            raise GuardError("cannot run the pre-commit hook in %s: %s" % (path, exc))
-        # Defence in depth: the worker's worktree must be as it was. If it changed while the hook ran, Rein
-        # cannot know who changed it (the hook through a path it missed, the worker, the owner, another
-        # session): the hook's result for this commit is void, nothing is attributed to anyone, and Rein
-        # touches nothing -- it never restores, overwrites or deletes anything in the worker.
-        after = _worker_state(path)
-        if before["prints"] != after["prints"] or before["status"] != after["status"]:
-            touched = sorted(rel for rel in set(before["prints"]) | set(after["prints"])
-                             if before["prints"].get(rel) != after["prints"].get(rel))
-            return "red", ("el worktree del worker cambi\u00f3 durante la comprobaci\u00f3n del hook (%s); Rein no puede "
-                           "saber qui\u00e9n lo cambi\u00f3 y no toc\u00f3 nada; revisa esas rutas y vuelve a ejecutar done"
-                           % (", ".join(touched[:5]) or "git status cambi\u00f3"))
-        if timed_out:
-            return "unchecked", "the pre-commit hook did not finish in %ds" % HOOK_TIMEOUT
-        said = ((proc.stderr or "") + (proc.stdout or "")).strip()
-        if proc.returncode != 0:
-            log = _hook_log(said)
-            if _env_failure(proc.returncode, said):
-                return "unchecked", ("the pre-commit hook could not run in the re-check (exit %d: %s); "
-                                     "full output: %s" % (proc.returncode, _relevant_lines(said), log))
-            return "red", ("does not pass the repo's pre-commit hook (exit %d): %s; full output: %s"
-                           % (proc.returncode, _relevant_lines(said), log))
-        # Exit 0 is only the commit's verdict if the hook left the tree as it found it: an autofix
-        # (lint-staged, `stage_fixed`) that rewrote it passed its own repair, not the commit.
-        _, staged = _git(work, "diff", "--cached", "--name-only", sha)
-        _, loose = _git(work, "diff", "--name-only")
-        changed = sorted(set(staged.split()) | set(loose.split()))
-        if changed:
-            _, diff = _git(work, "diff", sha)
-            return "red", ("passes its pre-commit hook only after the hook rewrites %s -- the commit as made "
-                           "does not; amend it with the hook's fix: %s"
-                           % (", ".join(changed[:5]), " ".join(diff.split("\n")[:20])[:700]))
-        if tracker_problem and os.path.exists(tracker_problem):
-            return "unchecked", ("the tracker hook could not be replayed: only plain bd export with a "
-                                 "committed .beads/issues.jsonl snapshot is supported; the live tracker was not opened")
-        return "pass", ""
-    finally:
-        _git(path, "worktree", "remove", "--force", work)
-        shutil.rmtree(tmp, ignore_errors=True)
-        _git(path, "worktree", "prune")
-
-
-def pre_commit_failures(path: str, base: str, env=None, accept_hooks=(), unchecked=None, accepted=None) -> list:
-    """One line per commit in `base..HEAD` (merges aside) whose `pre-commit` hook rejects it -- or
-    rewrites it -- when Rein runs the hook again on what that commit staged: the hook a
-    `git commit --no-verify` skips. Nothing when the repo has no such hook.
-
-    What cannot be re-run reliably is not a red: it goes to `unchecked` as `{"sha", "text"}` when the
-    caller passes a list (quick and ship then hold for the owner's explicit answer, never green), else it
-    is a problem (fail closed). `accept_hooks` (sha prefixes, 7+) is the owner's exit for exactly those
-    commits; each use is appended to `accepted` for the log. Never applies to a red."""
-    code, out = _git(path, "rev-list", "--no-merges", "%s..HEAD" % base)  # newest first
-    if code != 0:
-        raise GuardError("cannot list the commits since %s in %s" % (base, path))
-    every = [c for c in out.split() if c]
-    if not every or not _has_hook(path, "pre-commit"):
-        return []
-    problems = []
-    wanted = [a.lower() for a in accept_hooks or ()]
-
-    def doubt(sha, why):
-        if any(sha.startswith(w) for w in wanted):
-            if accepted is not None:
-                accepted.append({"kind": "hook", "id": sha, "checkout": path, "note": why[:200]})
-            return
-        text = "commit %s: %s" % (sha[:8], why)
-        if unchecked is None:
-            problems.append(text + " (unchecked)")
-        else:
-            unchecked.append({"sha": sha, "text": text})
-
-    if not _git_runs_hooks(path):
-        for sha in every:
-            doubt(sha, "the repo has a pre-commit hook but this git cannot run it again (`git hook` needs "
-                       "git >= 2.36)")
-        return problems
-    commits = every[:MAX_PRE_COMMIT]
-    for sha in every[MAX_PRE_COMMIT:]:
-        doubt(sha, "past the newest %d commits its pre-commit hook is not re-run" % MAX_PRE_COMMIT)
-    for sha in commits:
-        verdict, why = _rerun_pre_commit(path, sha, env)
-        if verdict == "red":
-            subject = (_git(path, "log", "-1", "--format=%s", sha)[1].strip() or "")[:100]
-            problems.append("commit %s %r %s" % (sha[:8], subject, why))
-        elif verdict == "unchecked":
-            doubt(sha, why)
-    return problems
-
-
-def unmatched_hook_accepts(accept_hooks, accepted) -> list:
-    """The `--accept-hook` the owner named that matched no commit whose hook was unchecked."""
-    ids = [a.get("id", "") for a in accepted or () if a.get("kind") == "hook"]
-    return ["--accept-hook %s is not a commit whose pre-commit hook was unchecked" % h
-            for h in accept_hooks or () if not any(i.startswith(h.lower()) for i in ids)]
 
 
 OUTSIDE_PATH_CAP = 5000  # watched (not ignored) dirty or untracked paths per checkout; past it, GuardError
@@ -1122,17 +768,16 @@ def load_accepts(root: str) -> dict:
         with open(accept_file(root), encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
-        return {"paths": [], "commits": [], "hooks": []}
+        return {"paths": [], "commits": []}
     clean = lambda key: [x for x in data.get(key, []) if isinstance(x, str) and x] if isinstance(data, dict) else []  # noqa: E731
-    return {"paths": clean("paths"), "commits": clean("commits"), "hooks": clean("hooks")}
+    return {"paths": clean("paths"), "commits": clean("commits")}
 
 
-def record_accepts(root: str, paths=(), commits=(), hooks=()) -> dict:
+def record_accepts(root: str, paths=(), commits=()) -> dict:
     """Add the owner's acceptances to `root`'s file; returns what is recorded now."""
     cur = load_accepts(root)
     cur["paths"] = sorted(set(cur["paths"]) | {entry_id(p) for p in paths})
     cur["commits"] = sorted(set(cur["commits"]) | {c.lower() for c in commits})
-    cur["hooks"] = sorted(set(cur["hooks"]) | {c.lower() for c in hooks})
     os.makedirs(os.path.dirname(accept_file(root)), exist_ok=True)
     with open(accept_file(root), "w", encoding="utf-8") as fh:
         json.dump(cur, fh, indent=1)
@@ -1148,8 +793,7 @@ def run_guard(fn, *args, **kw) -> tuple:
         return [], "guard could not run: %s: %s" % (type(exc).__name__, exc)
 
 
-def check(path: str, base: str, resolved: dict, allowed=(), env=None, inherited=(), accept_hooks=(),
-          unchecked=None, hook_accepted=None) -> list:
+def check(path: str, base: str, resolved: dict, allowed=(), env=None, inherited=()) -> list:
     """Every rule the change since `base` breaks, one line each; [] when it breaks none. GuardError
     when it cannot tell. `inherited`: the plan root's `gate.protected` globs."""
     if not base:
@@ -1163,7 +807,7 @@ def check(path: str, base: str, resolved: dict, allowed=(), env=None, inherited=
                 "that declares the file -- a plan task's `Gate config:` field, `rein quick "
                 "--allow-config` -- may change it)" % f
                 for f in config_changes(changed, patterns, allowed)]
-    return problems + commit_msg_failures(path, base, env) + pre_commit_failures(path, base, env, accept_hooks, unchecked, hook_accepted)
+    return problems + commit_msg_failures(path, base, env)
 
 
 def config_snapshot(path: str, base: str, resolved: dict, inherited=()) -> dict:
