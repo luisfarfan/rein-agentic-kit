@@ -165,6 +165,39 @@ class Partial(P0):
         self.assertNotEqual(self.rein("gate")[0], 0)
         self.assertNotEqual(self.status()[0], 0)
 
+    def test_C7_node_and_unittest_runs_of_zero_tests_are_red(self):
+        """G02: `node --test` and unittest were "unrecognised runners", so zero tests passed."""
+        for i, summary in enumerate(("# tests 0\\n# pass 0\\n", "\u2139 tests 0\\n\u2139 pass 0\\n",
+                                     "Ran 0 tests in 0.000s\\n\\nOK\\n", "\\nNO TESTS RAN\\n")):
+            with self.subTest(summary=summary):
+                self.cfg({"commands": {"test": "printf '%s' # %d" % (summary, i)}})
+                self.commit()
+                code, out = self.rein("gate")
+                self.assertEqual(code, 1, out)
+                self.assertIn("ran no tests", out)
+                self.assertFailsClosed(self.status(), "test")
+        self.cfg({"commands": {"test": "printf '# tests 3\\n# pass 3\\n'"}})
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.status()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("unrecognised", out)
+
+    def test_C7_a_full_verification_that_selects_no_test_proves_nothing(self):
+        """G01: zero-test detection only looked at the `test` slot, so a filter that matched nothing passed."""
+        for summary in ("testing: warning: no tests to run\\nPASS\\nok  \\texample.com/x\\t0.2s [no tests to run]\\n",
+                        "running 0 tests\\n\\ntest result: ok. 0 passed; 0 failed; 0 ignored\\n",
+                        "Ran 0 tests in 0.000s\\n", "# tests 0\\n", "collected 0 items\\n"):
+            with self.subTest(summary=summary):
+                self.cfg({"commands": {"test": "python3 t.py"}})
+                self.put("t.py", 'print("1 test ok")')
+                self.put("tasks.md", "# Change\n- [ ] T001 x\n  - Verification [full]: `printf '%s'`" % summary)
+                self.commit()
+                code, out = self.rein("gate")
+                self.assertEqual(code, 1, out)
+                self.assertIn("full#1", out)
+                self.assertFailsClosed(self.status(), "full#1")
+
     def test_1f_a_plan_that_names_another_repo_is_not_judged_on_one_repo(self):
         api = self.repo("api")
         self.cfg({"commands": {"test": "false"}}, api)
@@ -322,7 +355,7 @@ class TreeIdentity(P0):
         out = self.assertFailsClosed(self.status())
         self.assertNotIn("engine", out)
 
-    def test_a_log_entry_forged_in_the_gate_log_for_a_check_that_never_ran_does_not_stand(self):
+    def test_a_gate_log_with_one_check_never_stands_for_a_check_that_never_ran(self):
         self.cfg({"commands": {"lint": "false", "test": "python3 t.py"}})
         self.put("t.py", 'print("1 test ok")')
         self.commit()

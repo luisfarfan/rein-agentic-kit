@@ -51,6 +51,7 @@ TEST_SLOTS = ("test", INTEGRATION)
 ALWAYS_RUN = "alwaysRun"
 AREAS = "areas"
 FULL = "full"
+VERIFY = "verify"  # a plan's task-tier `Verification:` command
 
 
 def call_with(fn: Callable, *args, **kw):
@@ -322,6 +323,12 @@ def step_budget(repo: str, slot: str, configured: str, commands: dict, fallback:
     return budget
 
 
+def is_test_run(slot: str) -> bool:
+    """A check whose pass must show tests ran: the test slots (the task tier's selected tests run as `test`)
+    and the plan's `Verification` lines."""
+    return slot in TEST_SLOTS or slot.startswith((FULL + "#", VERIFY + "#"))
+
+
 def is_declared_slot(slot: str) -> bool:
     """A step `gate.alwaysRun`, `gate.areas` or a plan's `[full]` line added, not one of the project's own slots."""
     return slot.startswith((ALWAYS_RUN + "#", AREAS + ":", FULL + "#"))
@@ -343,7 +350,7 @@ def _skipped(slot: str, command: str, why: str) -> dict:
 
 
 # What a recognised runner prints when tests ran: unittest, pytest, jest, vitest, mocha, cargo, go, phpunit,
-# rspec. Anything else that printed something counts as ran, and is shown as "unrecognised runner".
+# rspec, node --test. Anything else that printed something counts as ran, and is shown as "unrecognised runner".
 _COUNTED = (
     re.compile(r"^Ran [1-9]\d* tests?\b", re.MULTILINE),
     re.compile(r"\b[1-9]\d* passed\b"),
@@ -352,6 +359,7 @@ _COUNTED = (
     re.compile(r"\b[1-9]\d* examples?, 0 failures"),
     re.compile(r"^test result: ok\. [1-9]\d* passed", re.MULTILINE),
     re.compile(r"^ok[ \t]+\S+[ \t]+\S+", re.MULTILINE),
+    re.compile(r"^(?:#|\u2139) tests [1-9]\d*\s*$", re.MULTILINE),
 )
 
 
@@ -429,19 +437,21 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         res = invoke(slot, command, configured, budget)
         entry = res.to_dict()
         entry["budgetSeconds"] = budget
-        if slot in TEST_SLOTS and res.outcome == _verify.OUTCOME_OK:
-            # A test check that exited 0 and ran no test: the fact is recorded whatever the runner (`rein
-            # status` reads it). A silent run, and cargo and go (whose exit code never says it), are not a
-            # pass either; the phrases of jest, vitest and pytest keep the gate's exit as it always was
-            # (`--passWithNoTests` stays green here, and does not stand in `rein status`).
-            zero = "silent" if not (res.output or "").strip() else \
-                _verify.zero_test_runner(res.output, res.output_head)
-            entry["zeroTests"] = bool(zero)  # always written for a test check that ran: `rein status` needs the key
+        if is_test_run(slot) and res.outcome == _verify.OUTCOME_OK:
+            # A test run that exited 0 and ran no test: the fact is recorded whatever the runner (`rein
+            # status` reads it). A silent test slot, and cargo, go, node --test and unittest (whose exit code
+            # never says it), are not a pass either; the phrases of jest, vitest and pytest keep the gate's
+            # exit of a test SLOT as it always was (`--passWithNoTests` stays green here, and does not stand
+            # in `rein status`). A plan's Verification line that selects no test proves nothing, whoever ran it.
+            zero = _verify.zero_test_runner(res.output, res.output_head)
+            if slot in TEST_SLOTS and not (res.output or "").strip():
+                zero = "silent"
+            entry["zeroTests"] = bool(zero)  # always written for a test run: `rein status` needs the key
             if zero:
                 entry["zeroRunner"] = zero
-            else:
+            elif slot in TEST_SLOTS:
                 entry["testsObserved"] = tests_observed(res.output)
-            if zero in ("cargo", "go", "silent"):
+            if zero and (zero != "other" or slot not in TEST_SLOTS):
                 entry["outcome"] = _verify.OUTCOME_PROVES_NOTHING
                 entry["error"] = ("the test command printed nothing: it proves no test ran" if zero == "silent"
                                   else "the test command ran no tests")

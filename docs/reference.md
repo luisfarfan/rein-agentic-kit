@@ -882,9 +882,12 @@ plan was read, the exact command per check, a digest of the effective policy (`r
 digest of the expanded `gate.env`. A run whose policy digest differs from the current policy is not
 attributable (exit 1: policy changed since the run).
 
-**Tests.** A test check that exits 0 with no output is red; a recognised zero-test summary stays red; a
+**Tests.** Every check that is a test run (the `test` and `testIntegration` slots, the task tier's selected
+tests, and the plan's `Verification` lines) is read for a zero-test summary: cargo (`running 0 tests`), go
+(`[no test files]`, `no tests to run`), `node --test` (`# tests 0`), Python unittest (`Ran 0 tests`, `NO TESTS
+RAN`), pytest, jest and vitest. Such a run is red. A test slot that exits 0 with no output is red too. A
 non-empty output of a runner REIN does not recognise counts as ran and status says `tests observed:
-unrecognised runner`.
+unrecognised runner` (see the limits below).
 
 **Review.** Required per `review.required` read from the base (see "Risk"): `approved`, `stale`,
 `not_approved`, `missing`, `undeterminable` (exit 126). A review that exists must be current whether or not
@@ -902,6 +905,17 @@ not part of it. REIN does not replay a pass to paper over this: every `rein gate
 cache, and a pass in the log answers only a `rein status` on the identical tree. A review binds the files it
 declares and the changed files; an interaction with code the reviewer did not declare as context and that lies
 outside the plan `Paths` is covered only by the certification of the composed candidate.
+
+Not attested either, and stated so nobody reads more into an exit 0:
+
+- **An unrecognised runner.** A test command whose non-empty output matches no runner REIN knows counts as
+  ran, even if it ran no test (`echo done`). `rein status` says `tests observed: unrecognised runner`; only
+  the runners listed under "Tests" are checked for zero tests.
+- **The gate log, the review episodes and local refs are files of this machine.** The log
+  (`~/.claude/rein/verify/log`), `.rein/reviews/*/episode.json` and `origin/<branch>` refs can be written by
+  whoever can write the checkout, the agent being judged included: a forged line reads like a real one. REIN
+  attests, it does not authenticate. The only authority is a certifier the project declares
+  (`gate.certifier`), which is asked about the exact commit.
 
 ## Supported stacks
 

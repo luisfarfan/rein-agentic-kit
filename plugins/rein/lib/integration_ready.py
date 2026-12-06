@@ -118,9 +118,11 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
             # No remote: the only local branch is the project's. Several and none declared: nothing can say
             # which, and the checked-out one may be the change's own.
             heads = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")[1].split()
-            if len(heads) != 1:
-                return _unresolved(UNDECLARED, "this repository has no remote and %s; declare gate.integrationBranch"
-                                   % ("%d local branches" % len(heads) if heads else "no branch"))
+            if not heads:  # not a git checkout, or no commit yet
+                return _unresolved("unresolved", "no remote and no branch here; declare gate.integrationBranch")
+            if len(heads) > 1:
+                return _unresolved(UNDECLARED, "this repository has no remote and %d local branches; declare "
+                                   "gate.integrationBranch" % len(heads))
             name, source = heads[0], "current"
         if name != AMBIGUITY_WITNESS and _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS):
             return _unresolved("ambiguous", "both %s and %s exist on the remote; declare gate.integrationBranch"
