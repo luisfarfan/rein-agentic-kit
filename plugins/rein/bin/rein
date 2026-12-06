@@ -266,8 +266,14 @@ def cmd_gate(argv: list[str]) -> int:
     base, change = _opt(argv, "base"), _opt(argv, "change")
     repo = _opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])
     try:  # where the plan is comes from the base's config: the change does not choose its own requirement
+        if base:
+            _gate.resolve_commit(resolved["root"], base)
         base_sha = _gate.review_base(resolved["root"], base)
-    except _gate.Undeterminable:
+    except _gate.BaseRefused:  # a driver's task base may sit on other tasks' work: the checks still run
+        base_sha = ""
+    except _gate.Undeterminable as exc:
+        if base or isinstance(exc, _gate.CannotTell):  # a --base that names nothing, or no change to judge
+            return _gate_setup(argv, resolved, str(exc), [])
         base_sha = ""
     base_cfg = _risk.base_config(resolved["root"], base_sha) if base_sha else None
     doc = _gate_run.read_plan(resolved["root"], resolved, change, base_cfg)
@@ -532,6 +538,13 @@ def cmd_review(argv: list[str]) -> int:
         return 0
 
     if sub == "check":
+        try:
+            _gate.change_base(root, _opt(rest, "base"))
+        except _gate.CannotTell as exc:  # no change to judge: neither approved nor missing
+            print(f"gate NOT satisfied: {exc}")
+            return _gate.EXIT_SETUP
+        except _gate.Undeterminable:
+            pass  # check_review names it
         result = _gate.check_review(root, change, _opt(rest, "base"))
         coverage = result.get("coverage", "")
         if result["ok"]:

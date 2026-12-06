@@ -160,6 +160,10 @@ class BaseRefused(Undeterminable):
     """An explicit `--base` that would hide changes REIN's own base shows."""
 
 
+class CannotTell(Undeterminable):
+    """Committed work cannot be told from history (no reference to compare HEAD with). Exit 126 everywhere."""
+
+
 def _git(root: str, *args: str) -> bytes:
     code, out = _gitcmd.run(root, *args, text=False, optional_locks=False)
     if code != 0:
@@ -208,27 +212,67 @@ def merge_base(root: str, base: str) -> tuple:
     return bases[0], head
 
 
-def review_base(root: str, override: str = "") -> str:
-    """The sha the change is judged from: the merge base of the integration branch and HEAD. `override`
-    (`--base`) is accepted when REIN cannot compute its own, or when it is that base or older: a later one
-    would hide the changes between them. Raises Undeterminable."""
-    root = os.path.abspath(root)
+def _has_work(root: str) -> bool:
+    """Whether the working tree holds anything that is not committed (REIN's and the agent tools' own aside)."""
+    for entry in _names(_git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")):
+        name = entry[3:]
+        if not _is_ours(name) and not name.startswith(_NOT_THE_CHANGE):
+            return True
+    return False
+
+
+def _own_base(root: str) -> tuple:
+    """`(sha, branch, why, fatal)`: the base REIN computes by itself, "" with the reason when it cannot.
+    `fatal` marks a reason no working-tree state can cure (exit 126), as opposed to "no branch is known"."""
     decided = _ready.resolve_branch(root)
-    mine, why = "", decided["reason"] or "no integration branch is known"
-    if decided["name"]:
-        try:
-            mine = merge_base(root, decided["ref"])[0]
-        except Undeterminable as exc:
-            why = str(exc)
+    if not decided["name"]:
+        return "", "", decided["reason"] or "no integration branch is known", decided["source"] == _ready.UNDECLARED
+    try:
+        sha, head = merge_base(root, decided["ref"])
+    except Undeterminable as exc:
+        return "", decided["name"], str(exc), False
+    upstream = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", "refs/remotes/" + decided["ref"])[0] == 0
+    if sha == head and not upstream and not _has_work(root):
+        # HEAD is the tip of the local integration branch and nothing upstream says what was already there:
+        # the commits that are the change cannot be told from the history they sit on.
+        return "", decided["name"], ("HEAD is the tip of %s and no upstream reference exists to compare with"
+                                     % decided["name"]), True
+    return sha, decided["name"], "", False
+
+
+CANNOT_TELL = "cannot determine the change (%s): pass --base <sha> or declare gate.integrationBranch"
+
+
+def change_base(root: str, override: str = "", strict: bool = False) -> dict:
+    """`{"sha", "given", "branch"}`: the commit the change is judged from. REIN's own is the merge base of
+    the integration branch and HEAD; when that is HEAD itself, with no upstream reference, only uncommitted
+    work can be the change, and a clean tree is CannotTell.
+
+    `override` (`--base`) is accepted when REIN cannot compute its own, or when it is that base or older (a
+    later one would hide the changes between them); `given` says the caller chose it. An override that names
+    HEAD is refused when the tree is clean, and always when `strict` (`rein status`): it would call
+    everything committed "history". Raises Undeterminable; CannotTell is its exit-126 kind."""
+    root = os.path.abspath(root)
+    mine, branch, why, fatal = _own_base(root)
     if not override:
         if not mine:
-            raise Undeterminable("REIN cannot compute the base (%s): pass --base <the ref the change started from>" % why)
-        return mine
+            raise (CannotTell if fatal else Undeterminable)(
+                CANNOT_TELL % why.replace("; declare gate.integrationBranch", "") if fatal else
+                "REIN cannot compute the base (%s): pass --base <the ref the change started from>" % why)
+        return {"sha": mine, "given": False, "branch": branch}
     chosen = resolve_commit(root, override)
+    if chosen == resolve_commit(root, "HEAD") and (strict or not _has_work(root)):
+        raise CannotTell(CANNOT_TELL % ("--base %s names HEAD, so every commit of the change would count as "
+                                        "history" % override))
     if mine and chosen != mine and _gitcmd.run(root, "merge-base", "--is-ancestor", chosen, mine)[0] != 0:
         raise BaseRefused("--base %s is newer than the base REIN computes from %s (%s): a later base hides "
-                          "what changed in between" % (override, decided["name"], mine[:12]))
-    return chosen
+                          "what changed in between" % (override, branch, mine[:12]))
+    return {"sha": chosen, "given": chosen != mine, "branch": branch}
+
+
+def review_base(root: str, override: str = "") -> str:
+    """The sha of `change_base`."""
+    return change_base(root, override)["sha"]
 
 
 def required_changes(root: str, base: str) -> dict:

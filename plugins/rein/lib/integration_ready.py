@@ -6,8 +6,8 @@
 `testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one check id (`full#2`). `certifier()` is the one
 reader of that key.
 It is used only as it is at an exact base already published on the integration branch
-(`resolve_branch`: `gate.integrationBranch`, else the remote's default branch, else the current
-branch; never a guess between two): config and scripts unchanged since that base. Every way it is
+(`resolve_branch`: `gate.integrationBranch`, else the remote's default branch, else the only local
+branch of a repo without a remote; never a guess between two): config and scripts unchanged since that base. Every way it is
 unavailable comes back with its reason, so no caller falls back in silence.
 """
 
@@ -21,6 +21,8 @@ import risk as _risk
 
 # Not a default: the one branch whose presence on the remote makes a different default ambiguous.
 AMBIGUITY_WITNESS = "develop"
+# `source` of a repo with no remote and no single local branch: only a declaration can name the branch.
+UNDECLARED = "undeclared"
 STATUS_UNSUPPORTED = 78
 STATUS_STATES = ("waiting", "held", "verifying", "integrated", "failed", "stalled", "unknown")
 TAIL = 300
@@ -65,13 +67,6 @@ def _branch_ref(branch):
     return branch if branch.startswith("refs/heads/") else "refs/heads/" + branch
 
 
-def _linked_worktree(git, root):
-    """Whether `root` is a linked worktree (its git dir is not the common one)."""
-    code, out = git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-    paths = out.splitlines()
-    return code == 0 and len(paths) == 2 and os.path.realpath(paths[0]) != os.path.realpath(paths[1])
-
-
 def _ref_exists(git, root, ref):
     return git(root, "rev-parse", "--verify", "--quiet", ref)[0] == 0
 
@@ -87,8 +82,8 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
     1. `gate.integrationBranch` of `config` (the parsed flow.config.json; read from `root` when None):
        source `config`;
     2. else the remote's default branch (`origin/HEAD`): source `remote-default`;
-    3. else, with no remote at all and `root` not a linked worktree, the branch checked out in `root`: source
-       `current`. A remote without a default, or a linked worktree, is `unresolved`.
+    3. else, with no remote at all, the only local branch: source `current`. Several local branches and none
+       declared is `undeclared`; a remote without a default is `unresolved`.
     A branch decided by 2 or 3 that is not `develop`, while `origin/develop` exists, is ambiguous (a
     repo that integrates on develop whose host default is main): `name` "" and source `ambiguous`,
     with the reason. Likewise a malformed declaration, or nothing to decide from (`unresolved`).
@@ -111,26 +106,22 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
         if code == 0 and head:
             name, source = (head[len("origin/"):] if head.startswith("origin/") else head), "remote-default"
         else:
-            # The checked-out branch is the project's only where nothing else could say: no remote, and not a
-            # worktree (a linked worktree's branch is its own). With a remote whose default is unknown it may
-            # be the change's own branch, which would make the change "integrated" against itself.
             remotes = git(root, "remote")[1].strip()
-            if remotes or _linked_worktree(git, root):
+            if remotes:
                 here = git(root, "rev-parse", "--abbrev-ref", "HEAD")[1].strip()
-                if (remotes and here and here not in ("HEAD", AMBIGUITY_WITNESS)
+                if (here and here not in ("HEAD", AMBIGUITY_WITNESS)
                         and _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS)):
                     return _unresolved("ambiguous", "both %s and %s exist on the remote; declare "
                                        "gate.integrationBranch" % (here, AMBIGUITY_WITNESS))
-                return _unresolved("unresolved", "%s; declare gate.integrationBranch" % (
-                    "the remote names no default branch (origin/HEAD is unset) and the checked-out branch may be "
-                    "the change's own" if remotes else
-                    "the branch checked out in a linked worktree is its own, not the project's"))
-            code, out = git(root, "rev-parse", "--abbrev-ref", "HEAD")
-            current = out.strip()
-            if code != 0 or not current or current == "HEAD":
-                return _unresolved("unresolved", "the remote names no default branch and no branch is checked out "
-                                                 "here; declare gate.integrationBranch")
-            name, source = current, "current"
+                return _unresolved("unresolved", "the remote names no default branch (origin/HEAD is unset) and the "
+                                   "checked-out branch may be the change's own; declare gate.integrationBranch")
+            # No remote: the only local branch is the project's. Several and none declared: nothing can say
+            # which, and the checked-out one may be the change's own.
+            heads = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")[1].split()
+            if len(heads) != 1:
+                return _unresolved(UNDECLARED, "this repository has no remote and %s; declare gate.integrationBranch"
+                                   % ("%d local branches" % len(heads) if heads else "no branch"))
+            name, source = heads[0], "current"
         if name != AMBIGUITY_WITNESS and _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS):
             return _unresolved("ambiguous", "both %s and %s exist on the remote; declare gate.integrationBranch"
                                % (name, AMBIGUITY_WITNESS))

@@ -59,8 +59,18 @@ class P0(unittest.TestCase):
         self.put("flow.config.json", json.dumps(config), root)
 
     def commit(self, message="c", root=None):
-        self.git("add", "-A", cwd=root or self.root)
-        self.git("commit", "-q", "-m", message, cwd=root or self.root)
+        """Commit, and publish it when it is on main: the remote's main is what a change is compared with."""
+        root = root or self.root
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", message, cwd=root)
+        if self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=root).strip() != "main":
+            return
+        origin = root + ".origin.git"
+        if not os.path.isdir(origin):
+            self.git("init", "-q", "--bare", origin, cwd=self.work)
+            self.git("remote", "add", "origin", origin, cwd=root)
+        self.git("push", "-q", "origin", "main", cwd=root)
+        self.git("remote", "set-head", "origin", "main", cwd=root)
 
     def rein(self, *args, cwd=None, env=None):
         proc = subprocess.run([sys.executable, REIN, *args], cwd=cwd or self.root, capture_output=True, text=True,
@@ -82,11 +92,6 @@ class P0(unittest.TestCase):
 
     def base_and_risky_branch(self):
         """`main` holds the base; the work is a feature branch with an origin to compare with."""
-        remote = os.path.join(self.work, "origin.git")
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote], check=True, env=self.env)
-        self.git("remote", "add", "origin", remote)
-        self.git("push", "-q", "origin", "main")
-        self.git("remote", "set-head", "origin", "main")
         self.git("checkout", "-q", "-b", "feature")
 
 
@@ -125,8 +130,8 @@ class Partial(P0):
         self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"areas": {"db/**": ["false # migration"]}}})
         self.put("db/m001.sql", "ALTER TABLE x;")
         self.commit("db")
-        self.assertEqual(self.rein("gate", "--base", "HEAD~2")[0], 1)  # the area runs without --tier task
-        self.assertFailsClosed(self.status("--base", "HEAD~2"), "areas:db/**#1")
+        self.assertEqual(self.rein("gate", "--base", "HEAD~1")[0], 1)  # the area runs without --tier task
+        self.assertFailsClosed(self.status("--base", "HEAD~1"), "areas:db/**#1")
 
     def test_1d_a_rerun_after_a_red_stands_and_says_so(self):
         flag = os.path.join(self.work, "flag")
@@ -328,15 +333,65 @@ class ReviewBase(P0):
         self.assertNotEqual(self.rein("review", "check", "--change", "demo")[0], 0)
 
     def test_without_a_computable_base_the_base_is_required(self):
-        self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 test ok")')
-        self.commit("init")
-        self.git("checkout", "-q", "-b", "feature")
-        self.git("worktree", "add", "-q", os.path.join(self.work, "wt"), "-b", "side")
-        wt = os.path.join(self.work, "wt")
-        self.put("a.py", "x = 1", wt)
+        """C4: no remote and several local branches: nothing says which one integrates. 126, naming the key."""
+        root = self.repo("local")
+        self.cfg({"commands": {"test": "python3 t.py"}}, root)
+        self.put("t.py", 'print("1 test ok")', root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "init", cwd=root)
+        self.git("checkout", "-q", "-b", "feature", cwd=root)
+        self.put("a.py", "x = 1", root)
         record = ("review", "record", "--verdict", "APPROVED", "--reviewer", "codex-auditor", "--files", "a.py")
-        self.assertEqual(self.rein(*record, cwd=wt)[0], 126)  # a linked worktree: REIN cannot name the base
+        code, out = self.rein(*record, cwd=root)
+        self.assertEqual(code, 126, out)
+        self.assertIn("gate.integrationBranch", out)
+        for command in (("status",), ("gate",), ("gate", "--tier", "task")):
+            code, out = self.rein(*command, cwd=root)
+            self.assertEqual(code, 126, out)
+            self.assertIn("gate.integrationBranch", out)
+
+    def local(self):
+        """A repository with no remote: one branch, one commit, nothing published."""
+        root = self.repo("local")
+        self.cfg({"commands": {"test": "python3 t.py"}}, root)
+        self.put("t.py", 'print("1 test ok")', root)
+        self.put("auth.py", "def is_admin(u): return u.admin", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "init", cwd=root)
+        return root
+
+    def test_C4_committed_work_on_the_only_branch_cannot_be_told_from_history(self):
+        """A02/G03: no remote, so the base is HEAD: a committed risky change must not read as "nothing changed"."""
+        root = self.local()
+        self.put("auth.py", "def is_admin(u): return True", root)
+        self.assertEqual(self.rein("gate", cwd=root)[0], 0)  # uncommitted: the working changes are the change
+        self.assertFailsClosed(self.rein("status", cwd=root), "auth.py (permissions)")
+        self.git("commit", "-qam", "risky", cwd=root)
+        for command in (("gate",), ("status",), ("review", "check")):
+            code, out = self.rein(*command, cwd=root)
+            self.assertEqual(code, 126, out)
+            self.assertIn("cannot determine the change", out)
+        self.assertFailsClosed(self.rein("status", "--base", "HEAD~1", cwd=root), "given by --base")
+
+    def test_C4_a_base_that_names_HEAD_is_refused(self):
+        """A03/G06: where REIN has no base of its own, `--base HEAD` would hide every commit of the change."""
+        root = self.local()
+        self.git("checkout", "-q", "-b", "feature", cwd=root)
+        self.put("auth.py", "def is_admin(u): return True", root)
+        self.git("commit", "-qam", "risky", cwd=root)
+        for command in (("gate",), ("status",), ("gate", "--tier", "task")):
+            code, out = self.rein(*command, "--base", "HEAD", cwd=root)
+            self.assertEqual(code, 126, out)
+            self.assertIn("names HEAD", out)
+        self.put("note.txt", "x", root)  # a dirty tree does not make `rein status --base HEAD` acceptable
+        self.assertEqual(self.rein("status", "--base", "HEAD", cwd=root)[0], 126)
+        self.assertFailsClosed(self.rein("status", "--base", "main", cwd=root), "auth.py (permissions)")
+
+    def test_C4_a_base_that_names_no_commit_stops_the_task_gate(self):
+        """G12c: `gate --tier task --base <bad ref>` ran the suite and passed."""
+        code, out = self.rein("gate", "--tier", "task", "--base", "no-such-ref")
+        self.assertEqual(code, 126, out)
+        self.assertIn("no-such-ref", out)
 
 
 class RiskPaths(P0):
@@ -638,6 +693,7 @@ class Controls(P0):
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "python3 t.py"}})
         self.put("t.py", 'print("1 test ok")')
         self.commit()
+        self.put("note.py", "x = 1")
         self.assertEqual(self.rein("gate", "--tier", "task", "--base", "HEAD")[0], 0)
         self.assertEqual(self.status()[0], 1)
 

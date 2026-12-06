@@ -274,9 +274,12 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     tree = snap["state"] if snap else ""
     cfg = _detect.resolve(root, facts=False)
     repo = _gate_env.repo_name_of(root)
-    base_why = ""
+    base_why, base_given, no_change = "", False, ""
     try:
-        base_sha = _gate.review_base(root, base_arg)
+        found = _gate.change_base(root, base_arg, strict=True)
+        base_sha, base_given = found["sha"], found["given"]
+    except _gate.CannotTell as exc:
+        base_sha, no_change = "", str(exc)
     except _gate.Undeterminable as exc:
         base_sha, base_why = "", str(exc)
     base_cfg = _risk.base_config(root, base_sha) if base_sha else None
@@ -297,8 +300,12 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         verification = {"state": "undeterminable", "checks": [], "reason": str(exc)}
     review = _review(root, change, base_arg, cfg=cfg, base_sha=base_sha, base_cfg=base_cfg, changed=changed,
                      doc=doc, primary=primary, repo=repo)
+    if no_change:
+        review.update(state="undeterminable", reason=no_change, required=True, why="")
     if base_why:
         review["baseNote"] = base_why
+    if base_given:
+        review["baseNote"] = "base: given by --base (%s), not computed by REIN" % base_sha[:12]
     review_ok = review["state"] == "approved" or (review["state"] == "missing" and not review["required"])
     if "undeterminable" in (verification["state"], review["state"]):
         code = EXIT_UNDETERMINABLE
@@ -309,6 +316,7 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     return {
         "root": root, "change": change, "repo": repo,
         "tree": {"state": tree, "head": snap["head"] if snap and snap["head"] != "unborn" else ""},
+        "base": {"sha": base_sha, "given": base_given},
         "verification": verification, "review": review,
         "guarantee": "attested locally",
         "limits": list(LIMITS),
