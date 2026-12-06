@@ -283,8 +283,9 @@ def change_base(root: str, override: str = "", strict: bool = False) -> dict:
 
     `override` (`--base`) is accepted when REIN cannot compute its own, or when it is that base or older (a
     later one would hide the changes between them); `given` says the caller chose it. An override that names
-    HEAD is refused when the tree is clean, and always when `strict` (`rein status`): it would call
-    everything committed "history". Raises Undeterminable; CannotTell is its exit-126 kind."""
+    HEAD, where that is not REIN's own base, is refused when the tree is clean, and always when `strict`
+    (`rein status`): it would call everything committed "history". Raises Undeterminable; CannotTell is its
+    exit-126 kind."""
     root = os.path.abspath(root)
     mine, branch, why, fatal = _own_base(root)
     if not override:
@@ -294,13 +295,15 @@ def change_base(root: str, override: str = "", strict: bool = False) -> dict:
                 "REIN cannot compute the base (%s): pass --base <the ref the change started from>" % why)
         return {"sha": mine, "given": False, "branch": branch}
     chosen = resolve_commit(root, override)
+    if chosen == mine:  # REIN's own base, named: nothing is hidden
+        return {"sha": mine, "given": False, "branch": branch}
     if chosen == resolve_commit(root, "HEAD") and (strict or not has_work(root)):
         raise CannotTell(CANNOT_TELL % ("--base %s names HEAD, so every commit of the change would count as "
                                         "history" % override))
     if mine and chosen != mine and _gitcmd.run(root, "merge-base", "--is-ancestor", chosen, mine)[0] != 0:
         raise BaseRefused("--base %s is newer than the base REIN computes from %s (%s): a later base hides "
                           "what changed in between" % (override, branch, mine[:12]))
-    return {"sha": chosen, "given": chosen != mine, "branch": branch}
+    return {"sha": chosen, "given": True, "branch": branch}
 
 
 def review_base(root: str, override: str = "") -> str:
