@@ -22,7 +22,7 @@ sys.path.insert(0, LIB)
 
 CORE = ("detect plan plan_check gate gate_run gate_cache gate_env gate_execution gate_log verify affected "
         "failure_triage integration_ready delivery verification_scope tmproot "
-        "version status gate_declared project_brief gitcmd risk").split()
+        "version status gate_declared project_brief gitcmd risk config_keys").split()
 DRIVER = ("ship ship_decide ship_done ship_state ship_answer ship_watch quick quick_driver quick_inbox "
           "orca_client quota guard").split()
 
