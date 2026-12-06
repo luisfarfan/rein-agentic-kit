@@ -455,28 +455,38 @@ def record_review(
     return {**episode, "path": path}
 
 
-def latest_episode(root: str, change: str = "") -> dict | None:
+def _episodes(root: str) -> list:
+    """Every readable episode of this schema under `root`, oldest first (by its timestamped directory)."""
     base = os.path.join(os.path.abspath(root), EPISODE_DIR)
-    if not os.path.isdir(base):
-        return None
-    best = None
-    for entry in sorted(os.listdir(base)):
+    out = []
+    for entry in sorted(os.listdir(base)) if os.path.isdir(base) else ():
         path = os.path.join(base, entry, "episode.json")
-        if not os.path.isfile(path):
-            continue
         try:
             with open(path, encoding="utf-8") as fh:
                 episode = json.load(fh)
         except (OSError, json.JSONDecodeError):
             continue
-        if (change and episode.get("change") != change) or episode.get("schema") != EPISODE_SCHEMA:
-            continue
-        episode["path"] = path
-        best = episode  # sorted by timestamped dir name: the last one wins
-    return best
+        if isinstance(episode, dict) and episode.get("schema") == EPISODE_SCHEMA:
+            out.append(dict(episode, path=path))
+    return out
 
 
-def check_review(root: str, change: str = "", base: str = "") -> dict:
+def latest_episode(root: str, change: str = "") -> dict | None:
+    found = [e for e in _episodes(root) if not change or e.get("change") == change]
+    return found[-1] if found else None
+
+
+def bound_episode(root: str, base_sha: str) -> dict | None:
+    """The latest episode, of whatever change name, that is about THIS change: recorded from the same base,
+    and naming at least one file the change touches. `.rein/` is untracked and travels between branches, so
+    the last episode in a checkout may be another change's: it neither approves this one nor makes it stale."""
+    required = set(required_changes(root, base_sha)["files"])
+    found = [e for e in _episodes(root) if e.get("base") == base_sha and required & (
+        set(e.get("reviewed_files") or {}) | set(e.get("deleted_files") or []))]
+    return found[-1] if found else None
+
+
+def check_review(root: str, change: str = "", base: str = "", bound: bool = False) -> dict:
     """Does an APPROVED review still apply to the code as it is right now? The one rule every caller shares.
 
     Ways to fail, each reported explicitly rather than as a bare False: no review, not approved, an episode
@@ -486,8 +496,15 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
 
     The required files are judged from REIN's base (`review_base`); `base` is only an override of it.
 
+    `bound` (no change was named): only an episode that binds this change counts (`bound_episode`).
+
     `state` is one word: approved, stale, not_approved, undeterminable or missing."""
     episode = latest_episode(root, change)
+    if bound and episode is not None:
+        try:
+            episode = bound_episode(root, review_base(root, base))
+        except Undeterminable:
+            pass  # no base to bind by: the latest episode is judged, and comes out undeterminable below
     if episode is None:
         return {"ok": False, "reason": "no review episode recorded", "verdict": "", "stale": False, "changed": [],
                 "coverage": "missing", "state": "missing", "uncovered": [], "undeterminable": False,
@@ -548,6 +565,7 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
         "stale": stale,
         "changed": changed,
         "episode": episode.get("path", ""),
+        "episode_base": reviewed_base,
         "findings": _normalize_findings(episode.get("findings", [])),
         "coverage": coverage,
         "state": state,

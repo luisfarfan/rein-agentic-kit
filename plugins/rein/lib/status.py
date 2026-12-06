@@ -215,11 +215,11 @@ def _review_required(root: str, cfg: dict, base_sha: str, base_cfg, changed, doc
 
 
 def _review(root: str, change: str, base_arg: str, **ctx) -> dict:
-    result = _gate.check_review(root, change, base_arg)
-    episode = _gate.latest_episode(root, change) or {}
+    # With no change named, only an episode that binds this change counts: another change's is not this one's.
+    result = _gate.check_review(root, change, base_arg, bound=not change)
     out = {
         "state": result["state"], "coverage": result.get("coverage"),
-        "reviewer": result.get("reviewer") or None, "base": episode.get("base"),
+        "reviewer": result.get("reviewer") or None, "base": result.get("episode_base") or None,
         "uncovered": result.get("uncovered") or [], "changed": result.get("changed") or [],
         "base_moved": bool(result.get("base_moved")), "note": result.get("note") or "",
         "reason": result.get("reason") or "",

@@ -852,6 +852,40 @@ class Reviewer(P0):
         self.assertEqual(self.rein("gate")[0], 1)  # lint is not covered: it runs here, and it is red
         self.assertFailsClosed(self.status(), "lint")
 
+    def test_C12_without_a_change_name_another_changes_episode_is_not_this_changes(self):
+        """G09: `.rein/` travels between branches, and `rein status` judged the checkout's last episode."""
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("auth.py", "def is_admin(u): return True")
+        self.commit("risky")
+        record = ("review", "record", "--verdict", "APPROVED", "--reviewer", "codex-auditor")
+        self.assertEqual(self.rein(*record, "--change", "one", "--files", "auth.py")[0], 0)
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.rein("status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("approved", out)
+        # Another branch, another change: no risk, all green. The first change's episode is not about it...
+        self.git("checkout", "-q", "-b", "other", "main")
+        self.put("notes.py", "x = 1")
+        self.commit("no risk")
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.rein("status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("not required", out)
+        # ...and does not approve it either: a risky change here still needs its own review.
+        self.put("payments.py", "def charge(): pass")
+        self.commit("risky too")
+        self.assertEqual(self.rein("gate")[0], 0)
+        out = self.assertFailsClosed(self.rein("status"), "payments.py (money)")
+        self.assertIn("review      : missing", out)
+        self.assertEqual(self.rein(*record, "--change", "two", "--files", "payments.py,notes.py")[0], 0)
+        self.assertEqual(self.rein("status")[0], 0)
+        self.put("payments.py", "def charge(): return 0")  # its own episode still goes stale
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertFailsClosed(self.rein("status"), "stale")
+
     def test_D13_a_mode_change_or_a_recreated_deletion_after_approval_makes_the_review_stale(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put("t.py", 'print("1 test ok")')
