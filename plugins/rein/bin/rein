@@ -365,7 +365,9 @@ def cmd_gate(argv: list[str]) -> int:
         timing = (f"  queue={res['queueMs']}ms run={res['runMs']}ms"
                   if "queueMs" in res else f"  {res['elapsedMs']}ms")
         print(f"  {slot:<10} [{res['outcome']:<13}] exit={code}{timing}{reused}  $ {res['command']}")
-        if res.get("executionState") and res.get("error"):
+        if res.get("cause"):
+            print(f"    cause: {res['cause']}")
+        elif res.get("executionState") and res.get("error"):
             print(f"    {res['error']}")
         for line in res["outputHead"][:5]:
             print(f"    | {line}")

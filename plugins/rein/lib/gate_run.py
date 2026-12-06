@@ -331,6 +331,19 @@ def tests_observed(output) -> str:
     return "counted" if any(p.search(text) for p in _COUNTED) else "unrecognised"
 
 
+CAUSE_TAIL_LINES = 4
+CAUSE_CHARS = 600
+
+
+def cause_of(entry: dict) -> str:
+    """Why a check could not run, for the person who has to fix the machine: the reason REIN (or the
+    execution engine) gave, then the last lines the runner printed, which is where a runner states its cause."""
+    tail = [line.strip()[:200] for line in entry.get("errorLines") or [] if line.strip()][-CAUSE_TAIL_LINES:]
+    text = "; ".join(part for part in (str(entry.get("error") or "").strip(),
+                                       "output ends: " + " | ".join(tail) if tail else "") if part)
+    return text[:CAUSE_CHARS] or "exit %s, no output" % entry.get("exitCode")
+
+
 def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], env: dict = None,
               run: Callable = _verify.run_one, history_repo: str = "",
               skipped: dict = None, prepare: str = "", resolved: dict | None = None) -> dict:
@@ -404,6 +417,8 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
                                   else "the test command ran no tests")
         if entry["outcome"] != _verify.OUTCOME_OK:
             entry["errorLines"] = _verify.failure_lines(res.output)
+            if entry["outcome"] in (_verify.OUTCOME_NOT_INVOCABLE, _verify.OUTCOME_TIMEOUT) or not entry["invocable"]:
+                entry["cause"] = cause_of(entry)
             entry.update(_triage.capture_evidence(res.output))  # the excerpt may leave it out
             stopped_by = slot
         elif history_repo and not entry.get("reusedEvidence"):

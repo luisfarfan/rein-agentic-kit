@@ -544,6 +544,7 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
     results = (report or {}).get("results") or {}
 
     setup, failed, passed, ignored = [], [], [], []
+    causes = {}  # slot -> why it could not be invoked (gate_run's `cause`), when the run said
     for slot in sorted(results):
         res = results[slot] or {}
         outcome = res.get("outcome", "")
@@ -552,6 +553,8 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
             continue
         if outcome in _SETUP_OUTCOMES or not res.get("invocable", True):
             setup.append(f"{slot} [{outcome or 'unknown'}]")
+            if res.get("cause"):
+                causes[setup[-1]] = str(res["cause"])
         elif outcome in _PASS_OUTCOMES:
             passed.append(slot)
         elif outcome == "skipped":
@@ -565,7 +568,8 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
 
     if setup:
         return _verdict(GATE_SETUP, EXIT_SETUP,
-                        "could not be invoked: " + ", ".join(setup) +
+                        "could not be invoked: " + ", ".join(
+                            "%s (%s)" % (item, causes[item]) if item in causes else item for item in setup) +
                         " -- a setup problem, not a code problem",
                         setup, failed, passed, ignored)
 
