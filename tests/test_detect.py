@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins", "rein", "lib"))
 
@@ -42,7 +43,7 @@ PKG_VITEST = json.dumps(
 
 class TestAutodetect(unittest.TestCase):
     def test_python_uv(self):
-        with Project({"pyproject.toml": "[tool.ruff]\n[tool.mypy]\n", "uv.lock": ""}) as root:
+        with Project({"pyproject.toml": "[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n", "uv.lock": ""}) as root:
             r = detect.resolve(root)
         self.assertEqual(r["stack"], "python")
         self.assertEqual(r["packageManager"], "uv")
@@ -50,6 +51,40 @@ class TestAutodetect(unittest.TestCase):
         self.assertIn("{target}", r["commands"]["testOne"])
         self.assertEqual(r["commands"]["lint"], "uv run ruff check .")
         self.assertEqual(r["commands"]["typecheck"], "uv run mypy .")
+
+    def test_C10_pytest_only_when_the_project_declares_it(self):
+        """G07: every pyproject.toml meant `pytest -q`, so a unittest project could never pass a gate."""
+        with Project({"pyproject.toml": "[project]\nname = 'calc'\n"}) as root:
+            r = detect.resolve(root)
+        self.assertEqual(r["commands"]["test"], "python3 -m unittest discover")
+        self.assertEqual(r["commands"]["testOne"], "python3 -m unittest {target}")
+        with Project({"pyproject.toml": "[project]\n", "uv.lock": ""}) as root:
+            self.assertEqual(detect.resolve(root)["commands"]["test"], "uv run python -m unittest discover")
+        for files in ({"pyproject.toml": "[project]\n", "requirements-dev.txt": "pytest>=8\n"},
+                      {"setup.py": "", "pytest.ini": "[pytest]\n"}, {"requirements.txt": "x\n", "conftest.py": ""},
+                      {"setup.py": "", "tests/conftest.py": ""}, {"setup.py": "", "tox.ini": "[testenv]\ndeps = pytest\n"},
+                      {"setup.py": "", "setup.cfg": "[tool:pytest]\n"}):
+            with self.subTest(files=sorted(files)), Project(files) as root:
+                self.assertEqual(detect.resolve(root)["commands"]["test"], "pytest -q")
+
+    def test_C10_a_task_runner_test_target_gives_no_guessed_test_one(self):
+        with Project({"pyproject.toml": "[tool.pytest.ini_options]\n", "Makefile": "test:\n\tpython3 -m unittest\n"}) as root:
+            r = detect.resolve(root)
+        self.assertEqual(r["commands"]["test"], "make test")
+        self.assertNotIn("testOne", r["commands"])
+        self.assertIn("testOne", r["missingCommands"])
+        self.assertEqual(r["states"]["commands"]["testOne"]["state"], "unknown")
+        with Project({"pyproject.toml": "[tool.pytest.ini_options]\n", "Makefile": "test:\n\tpytest\n",
+                      "flow.config.json": json.dumps({"commands": {"testOne": "pytest {target}"}})}) as root:
+            self.assertEqual(detect.resolve(root)["commands"]["testOne"], "pytest {target}")  # declared stays
+
+    def test_C10_a_detected_command_whose_program_is_not_on_path_is_unavailable(self):
+        with Project({"go.mod": "module x\n"}) as root, mock.patch.dict(os.environ, {"PATH": "/nonexistent"}):
+            states = detect.resolve(root)["states"]["commands"]
+        self.assertEqual(states["test"]["state"], "unavailable")
+        self.assertIn("`go` is not on PATH", states["test"]["consequence"])
+        with Project({"flow.config.json": json.dumps({"commands": {"test": "no-such-tool-e4 run"}})}) as root:
+            self.assertEqual(detect.resolve(root)["states"]["commands"]["test"]["state"], "declared")
 
     def test_node_pnpm_frontend_subtype(self):
         with Project({"package.json": PKG_VITEST, "pnpm-lock.yaml": ""}) as root:

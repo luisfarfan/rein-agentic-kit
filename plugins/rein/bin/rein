@@ -629,7 +629,7 @@ def _slot_detail(resolved: dict, slot: str, entry: dict) -> str:
         return f"median {passed['medianSeconds']:g}s over {passed['passes']} pass(es), last {passed['lastPassAt']}"
     if entry["state"] == "detected":
         return resolved["commandSources"].get(slot, "")
-    return entry.get("consequence", "") if entry["state"] == "unknown" else ""
+    return entry.get("consequence", "") if entry["state"] in ("unknown", "unavailable") else ""
 
 
 def cmd_context(argv: list[str]) -> int:

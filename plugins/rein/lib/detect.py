@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import threading
 
 import affected as _affected
@@ -320,7 +321,7 @@ def _resolve_subproject(root: str, rel: str) -> dict:
     runner_cmds = _from_task_runner(runner, targets) if runner else {}
     cfg = _read_json(os.path.join(sub_root, CONFIG_NAME))
     cfg_cmds = cfg.get("commands") or {}
-    commands = {**auto.get("commands", {}), **runner_cmds, **cfg_cmds}
+    commands = {**_without_guessed_test_one(auto.get("commands", {}), runner_cmds, cfg_cmds), **runner_cmds, **cfg_cmds}
     return {
         "path": rel,
         "stack": cfg.get("stack") or auto["stack"],
@@ -401,6 +402,30 @@ def _detect_node(root: str) -> dict:
     }
 
 
+def _declares_pytest(root: str, pyproject: str) -> bool:
+    """Whether the project says it uses pytest: named in pyproject.toml, a requirements file, setup.cfg or
+    tox.ini, or by its own files (pytest.ini, a conftest.py at the root or under tests/)."""
+    if _exists(root, "pytest.ini", "conftest.py", os.path.join("tests", "conftest.py"),
+               os.path.join("test", "conftest.py")):
+        return True
+    try:
+        names = sorted(n for n in os.listdir(root) if n.startswith("requirements") and n.endswith((".txt", ".in")))
+    except OSError:
+        names = []
+    return "pytest" in pyproject or any("pytest" in _read_text(os.path.join(root, n))
+                                        for n in names + ["setup.cfg", "tox.ini"])
+
+
+def _without_guessed_test_one(auto_cmds: dict, runner_cmds: dict, cfg_cmds: dict) -> dict:
+    """`auto_cmds` minus a Python `testOne` REIN guessed, when the project's own task runner defines `test`:
+    what `make test` runs is not known, so no single-test command can be assumed to match it."""
+    guessed = str(auto_cmds.get("testOne") or "")
+    if ("test" in runner_cmds and "test" not in cfg_cmds and "testOne" not in runner_cmds
+            and re.search(r"\b(?:pytest|unittest)\b", guessed)):
+        return {slot: cmd for slot, cmd in auto_cmds.items() if slot != "testOne"}
+    return auto_cmds
+
+
 def _detect_python(root: str) -> dict:
     text = _read_text(os.path.join(root, "pyproject.toml"))
     if _exists(root, "uv.lock"):
@@ -410,7 +435,11 @@ def _detect_python(root: str) -> dict:
     else:
         pm, run = "pip", ""
 
-    commands = {"test": f"{run}pytest -q", "testOne": f"{run}pytest -q {{target}}"}
+    if _declares_pytest(root, text):
+        commands = {"test": f"{run}pytest -q", "testOne": f"{run}pytest -q {{target}}"}
+    else:  # nothing says pytest: the standard library's runner, which every Python has
+        python = f"{run}python" if run else "python3"
+        commands = {"test": f"{python} -m unittest discover", "testOne": f"{python} -m unittest {{target}}"}
     if "ruff" in text:
         commands["lint"] = f"{run}ruff check ."
     if "mypy" in text:
@@ -694,6 +723,19 @@ def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
 # ------------------------------------------------------------------- states --
 
 
+def _missing_program(command: str) -> str:
+    """The program a detected command starts with, when it is not on PATH ("" when it is, or cannot be told):
+    past a leading `cd <dir> &&` and `NAME=value` words."""
+    try:
+        words = shlex.split(re.sub(r"^\s*cd\s+\S+\s*&&\s*", "", str(command or "")))
+    except ValueError:
+        return ""
+    words = [w for w in words if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
+    if not words or "/" in words[0] or shutil.which(words[0]):
+        return ""
+    return words[0]
+
+
 def _states(result: dict) -> dict:
     """Each fact REIN reports, in one of five states: `detected` (inferred from files), `declared` (from
     flow.config.json), `verified` (REIN ran it green on this machine: the history `verified` reports),
@@ -710,6 +752,10 @@ def _states(result: dict) -> dict:
         state = ("verified" if isinstance(passed.get(slot), dict)
                  else "declared" if sources.get(slot) == "flow.config.json" else "detected")
         slots[slot] = {"state": state, "command": commands[slot]}
+        missing = _missing_program(commands[slot]) if state == "detected" else ""
+        if missing:  # inferred from files, and the program it starts with is not on this machine's PATH
+            slots[slot] = {"state": "unavailable", "command": commands[slot],
+                           "consequence": "`%s` is not on PATH: this command cannot start (exit 126)" % missing}
     lacking = {"testOne": "a plan's test target cannot be run on its own",
                "lint": "rein gate has no lint step", "typecheck": "rein gate has no typecheck step"}
     for slot in ("test", "testOne", "lint", "typecheck"):
@@ -1182,7 +1228,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
     # Precedence: config > task runner > autodetect (a chosen sub-project
     # stands in for "autodetect" here -- it IS the root's resolution once a
     # sub-project has been named).
-    commands = {**auto_cmds, **runner_cmds, **cfg_cmds}
+    commands = {**_without_guessed_test_one(auto_cmds, runner_cmds, cfg_cmds), **runner_cmds, **cfg_cmds}
     sources = {}
     for slot in commands:
         if slot in cfg_cmds:
