@@ -44,6 +44,8 @@ NODE = {"stack": "node", "packageManager": "pnpm", "commands": {"test": "pnpm vi
 class Repo(unittest.TestCase):
     """A throwaway git repository on `main` plus a feature branch, with state kept inside the sandbox."""
 
+    PUBLISH = True  # `commit` pushes main to an origin; False for the tests that set their own remote up
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -69,8 +71,17 @@ class Repo(unittest.TestCase):
         self.write("flow.config.json", json.dumps(cfg))
 
     def commit(self, message="c"):
+        """Commit, and publish it when it is on main: a change is told from history by the remote's main."""
         self.git("add", "-A", "--", ".", ":(exclude).rein")
         self.git("commit", "-q", "-m", message)
+        if not self.PUBLISH or self.git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+            return
+        origin = os.path.join(self.tmp, "published.git")
+        if not os.path.isdir(origin):
+            subprocess.run(["git", "init", "--bare", "-q", origin], check=True, capture_output=True, env=self.env)
+            self.git("remote", "add", "origin", origin)
+        self.git("push", "-q", "origin", "main")
+        self.git("remote", "set-head", "origin", "main")
 
     def rein(self, *args, cwd=None):
         return subprocess.run([sys.executable, REIN, *args], capture_output=True, text=True, env=self.env,
@@ -117,8 +128,10 @@ class TestUnmappedStackNeverPassesSilently(unittest.TestCase):
         cfg = {"commands": {"test": "make test", "testOne": "make test T={target}"}}
         self.assertEqual(self.compute(["src/main.c"], cfg)["mode"], "full")
 
-    def test_python_files_in_an_unmapped_stack_keep_their_mapping(self):
-        self.assertEqual(self.compute(["scripts/gen.py"])["mode"], "none")
+    def test_a_python_file_no_test_is_mapped_to_runs_the_whole_suite_in_any_stack(self):
+        out = self.compute(["scripts/gen.py"])
+        self.assertEqual(out["mode"], "full")
+        self.assertIn("no test is mapped to", out["reason"])
 
     def test_prose_and_media_inside_test_or_fixture_directories_are_unmappable(self):
         for path in ("tests/fixtures/expected.txt", "crates/x/tests/data/golden.svg", "test/input.md",
@@ -175,12 +188,13 @@ class TestTaskGateEndToEnd(Repo):
         self.assertIn("src/lib.rs", report["affected"]["reason"])
         self.assertEqual(report["results"]["test"]["outcome"], "ok")
 
-    def test_a_python_project_is_unchanged_a_file_with_no_test_selects_none(self):
+    def test_C8_a_python_source_file_no_test_is_mapped_to_runs_the_whole_suite(self):
+        """G04: "no test is affected" for a changed source file was a guess, and a green task gate."""
         self.project({"stack": "python", "commands": {"test": "sh -c 'exit 1'",
                                                       "testOne": "echo {target}"}}, tracked=("pkg/mod.py",))
         res = self.rein("gate", self.root, "--tier", "task", "--base", "main")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("no test is affected", res.stdout)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("no test is mapped to (pkg/mod.py)", res.stdout)
 
 
 class TestAnnouncedMatchesExecuted(Repo):
@@ -207,10 +221,11 @@ class TestAnnouncedMatchesExecuted(Repo):
         self.commit("base")
         resolved, text = self.announced()
         self.assertEqual(affected.describe(resolved)["unmapped"], "selection")
-        self.assertNotIn("whole suite", text)
         self.assertIn("runs only the tests the change reaches", text)
+        self.assertIn("a changed source file no test is mapped to runs the whole suite", text)
         executed = affected.compute(self.root, resolved, ["config/x.yml"])
         self.assertEqual(executed["mode"], "none")
+        self.assertEqual(affected.compute(self.root, resolved, ["pkg/mod.py"])["mode"], "full")
 
     def test_with_no_testone_there_is_no_selection_and_the_whole_suite_is_announced_and_run(self):
         self.config(commands={"test": "make test"})
@@ -496,6 +511,8 @@ class TestSmallMessages(Repo):
 class RemoteRepo(Repo):
     """A repo with an origin that publishes main, and a helper that branches a change off it."""
 
+    PUBLISH = False
+
     def publish(self, *branches, head=""):
         origin = os.path.join(self.tmp, "origin.git")
         subprocess.run(["git", "init", "--bare", "-q", origin], check=True, capture_output=True)
@@ -555,7 +572,7 @@ class TestTheChangesOwnBranchIsNeverTheIntegrationBranch(RemoteRepo):
         wt = os.path.join(self.tmp, "wt")
         self.git("worktree", "add", "-q", "-b", "ship/c1", wt)
         decided = integration_ready.resolve_branch(wt)
-        self.assertEqual((decided["name"], decided["source"]), ("", "unresolved"))
+        self.assertEqual((decided["name"], decided["source"]), ("", "undeclared"))  # two local branches
         self.assertIn("gate.integrationBranch", decided["reason"])
 
 
