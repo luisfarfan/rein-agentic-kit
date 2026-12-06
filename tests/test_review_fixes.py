@@ -134,11 +134,14 @@ class B1RealVerificationInTheDriver(ShipCase):
         self.assertIn("task verification", workers[1]["spec"])
 
     def test_command_not_found_burns_no_retry(self):
+        """A check that cannot start is no verdict on the code: no retry is spent on the worker, and the
+        task is not passed on the gate alone -- the owner is asked (e2e D04)."""
         code, fake, workers = self.ship_one("`rein-no-such-tool-xyz --check` devuelve 0")
-        self.assertEqual(code, 0, self.out)
+        self.assertEqual(code, 1, self.out)
         self.assertEqual(len(workers), 1, self.out)
         self.assertIn("could not run", self.out)
-        self.assertEqual(fake.gates, [])
+        self.assertIn("the owner is asked", self.out)
+        self.assertEqual(len(fake.gates), 1, self.out)
 
 
 class LateStartAnswer(FakeOrca):
