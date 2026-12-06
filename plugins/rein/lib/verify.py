@@ -51,6 +51,11 @@ _SETUP_FAILURE_PATTERNS = (
     ("command not found", re.compile(r"\bcommand not found\b", re.IGNORECASE)),  # `poetry run <missing>`
     ("missing script", re.compile(r"missing script", re.IGNORECASE)),  # `npm run <missing-script>`
     ("script not found", re.compile(r'command ".*?" not found', re.IGNORECASE)),  # `yarn <missing-script>`
+    # A version manager's shim that has no toolchain to hand over to (mise, asdf, pyenv, rbenv, nodenv, volta):
+    # the tool never started, whatever exit code the shim chose.
+    ("toolchain shim", re.compile(r"^(?:mise ERROR\b|asdf: No (?:version|preset)|No (?:preset )?version (?:is set|installed) "
+                                  r"for (?:command|shim)|(?:pyenv|rbenv|nodenv): .*(?:command not found|is not installed)"
+                                  r"|Volta error:)", re.MULTILINE)),
 )
 
 

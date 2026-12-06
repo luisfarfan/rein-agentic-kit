@@ -155,16 +155,23 @@ class VerificationThatDoesNotRun(unittest.TestCase):
     def test_keep_policy_never_passes_on_an_empty_task_tier(self):
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
-                json.dump({"commands": {"test": "echo ok"}, "verify": {"mode": "unit"}}, fh)
+                json.dump({"stack": "python", "commands": {"test": "echo ok", "testOne": "echo {target}"},
+                           "verify": {"mode": "unit"}}, fh)
             env = dict(os.environ, REIN_CACHE_DIR=os.path.join(root, ".cache"),
                        REIN_GATE_LOG_DIR=os.path.join(root, ".log"))
+            for args in (("init", "-q"), ("add", "flow.config.json"),
+                         ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")):
+                subprocess.run(["git", "-C", root, *args], check=True, capture_output=True)
+            with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write("prose: the change reaches no test, and the repo has no lint\n")
 
             def gate(*flags):
-                # --only lint: nothing configured runs, as when no affected test and no lint exist.
                 return subprocess.run([sys.executable, REIN, "gate", root, "--json", "--tier", "task",
-                                       "--only", "lint", *flags], capture_output=True, text=True, env=env).returncode
+                                       "--base", "HEAD", *flags], capture_output=True, text=True, env=env).returncode
             self.assertEqual(gate(), 0, "an implementation task: nothing to check at task level")
             self.assertEqual(gate("--keep-policy"), 126, "a verification task: nothing proven is not green")
+            # C9: with no command to select with, nothing to run is 126, never a pass.
+            self.assertEqual(gate("--only", "lint"), 126)
 
 
 class PlanField(unittest.TestCase):

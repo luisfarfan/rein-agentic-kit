@@ -903,6 +903,45 @@ class Controls(P0):
         self.rein("gate")
         self.assertEqual(self.status()[0], 126)
 
+    def test_C9_a_task_gate_with_no_command_to_run_is_126_not_a_pass(self):
+        """G05: with nothing resolvable, `gate --tier task` said "PASS: nothing to check at task level"."""
+        self.put("notes.txt", "no manifest, no flow.config.json")
+        self.commit()
+        self.base_and_risky_branch()
+        self.put("src.c", "int x;")
+        self.commit("work")
+        for extra in ((), ("--base", "main")):
+            code, out = self.rein("gate", "--tier", "task", *extra)
+            self.assertEqual(code, 126, out)
+            self.assertNotIn("PASS", out)
+
+    def test_C9_a_selection_that_selects_nothing_still_passes_the_task_gate(self):
+        self.cfg({"stack": "python", "commands": {"test": "false", "testOne": "echo 1 passed {target}"}})
+        self.commit()
+        self.base_and_risky_branch()
+        self.put("README.md", "prose")
+        self.commit("docs")
+        code, out = self.rein("gate", "--tier", "task", "--base", "main")
+        self.assertEqual(code, 0, out)
+        self.assertIn("nothing to check at task level", out)
+
+    def test_C9_a_toolchain_that_cannot_start_is_setup_not_red(self):
+        """G10: a version manager's shim with no toolchain exited 1 and read as "FAIL: lint"."""
+        for i, failure in enumerate(("echo 'mise ERROR No version is set for shim: go' >&2; exit 1",
+                                     "echo 'No version is set for command go' >&2; exit 1",
+                                     "no-such-binary-e4 vet ./...", "exit 126")):
+            with self.subTest(failure=failure):
+                self.cfg({"commands": {"lint": "%s # %d" % (failure, i), "test": "python3 t.py"}})
+                self.put("t.py", 'print("1 test ok")')
+                self.commit()
+                code, out = self.rein("gate")
+                self.assertEqual(code, 126, out)
+                self.assertIn("SETUP", out)
+                self.assertEqual(self.status()[0], 126)
+        self.cfg({"commands": {"lint": "echo 'error: unused variable' >&2; exit 1", "test": "python3 t.py"}})
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 1)  # a tool that ran and found something is still red
+
     def test_the_task_tier_alone_does_not_stand(self):
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "python3 t.py"}})
         self.put("t.py", 'print("1 test ok")')

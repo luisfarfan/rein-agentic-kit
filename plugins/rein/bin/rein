@@ -343,13 +343,22 @@ def cmd_gate(argv: list[str]) -> int:
     serve = {"command": (resolved.get("commands") or {}).get("serve") or "",
              "url": _opt(argv, "url")}
 
+    # A task gate with nothing to run passes only when a real selection selected nothing (the change reaches
+    # no test, or the suite is deferred to the certifier). No command to select with is 126, never a pass.
+    nothing_selected = tier == "task" and (
+        (planned["affected"] or {}).get("mode") == "none" or
+        str(planned["skipped"].get("test") or "").startswith("deferred to the integration's certification"))
+
     def decide(with_review):
         return _gate.decide_gate(report, review=review if with_review else None, require_review=with_review,
                                  verify_policy=policy, serve=serve, render=render,
-                                 allow_empty=tier == "task" and "--keep-policy" not in argv)
+                                 allow_empty=nothing_selected and "--keep-policy" not in argv)
     checks = decide(False)  # what the log records: the review is judged from its episodes, not from this log
     decision = decide(True) if require_review else checks
     if (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
+            and planned["skipped"].get("test")):
+        decision["reason"] = "no gate command ran: %s -- nothing was verified" % planned["skipped"]["test"]
+    elif (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
             and not ((resolved.get("commands") or {}).get("test") or "").strip()):
         decision["reason"] = ("no test command resolves for this project (stack %s) -- set commands.test in "
                               "flow.config.json; nothing was verified, so nothing is proven" % (resolved.get("stack") or "unknown"))
