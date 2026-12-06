@@ -2853,7 +2853,7 @@ class _Driver:
             self.save()
         if self.state.delivery:
             self.say("delivery: %s%s" % (_delivery.label(self.state.delivery),
-                                         "; `rein ship %s --status` refreshes it" % self.change
+                                         "; `rein status --change %s` refreshes it" % self.change
                                          if _delivery.rank(self.state.delivery) < _delivery.rank("integrated") else ""))
         if pending:
             self.say("integration handoff pending for %s; the rest were handed off" % ", ".join(pending))

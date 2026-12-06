@@ -70,8 +70,8 @@ FIELDS = {
     "gateConfig": ("gate config", "gateconfig"),
     # `Gate: full`: the task's gate runs every slot (build, testIntegration) instead of its task tier.
     "gate": ("gate",),
-    # `Paths: src/catalog/**, tests/catalog/**`: where the task writes. With ship.lanesPerRepo > 1,
-    # tasks of one repo with disjoint declarations may run at once in separate worktrees.
+    # `Paths: src/catalog/**, tests/catalog/**`: where the task writes: the gate's scope check and the
+    # plan check's overlap test between the tasks of one unit read it.
     "paths": ("paths",),
     # `Unit: U1`: the execution unit the planner proposes; without it a repo's tasks are one sequential unit.
     "unit": ("unit",),
@@ -143,8 +143,7 @@ def classify_verification(raw: str) -> dict:
 
 
 # ---------------------------------------------------------- Paths: globs ----
-# Pure glob helpers shared by plan-check. `ship_decide.paths_overlap` carries the same rules for lanes;
-# tests/test_plan_units.py pins the two together.
+# Pure glob helpers shared by plan-check and the gate's scope check.
 
 _WILD = re.compile(r"[*?\[\]{}!]")
 

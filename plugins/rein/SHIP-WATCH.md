@@ -10,7 +10,7 @@ waits through normal progress without a model turn.
 | Host | What to do |
 | --- | --- |
 | The shell tool's own description promises to re-invoke this session when a background command exits (some Claude Code sessions) | Run `rein watch <change> --root <root>` once in the background, with no timeout, and end the turn. Read its output when re-invoked |
-| No such promise: Codex, headless runs, unknown hosts | Leave the run detached and end the turn. Say that nothing will wake this session. The owner checks with `rein ship <change> --status` or `rein answer <change> --root <root>` |
+| No such promise: Codex, headless runs, unknown hosts | Leave the run detached and end the turn. Say that nothing will wake this session. The owner checks with `rein status --change <change>` or `rein answer <change> --root <root>` |
 | The owner explicitly asks for attended supervision | Keep one untimed watch and collect it with the longest wait the host allows. Each host yield can cost a model turn, so say so first |
 
 A process id, a UI event or a past notification is not a promise. Claude Code's
@@ -49,7 +49,7 @@ with `--timeout`.
 - If an answer is refused or its gate is gone, read the current state again. Never
   forward an old answer to whichever worker runs next.
 - `FINISHED`: report tasks, audit and delivery as they are. `delivery queued` is not
-  integrated; `rein ship <change> --status` refreshes it. It authorizes no push or
+  integrated; `rein status --change <change>` refreshes it. It authorizes no push or
   cleanup.
 - `STOPPED`: explain it and get the owner's decision to resume. Never start a
   duplicate driver.

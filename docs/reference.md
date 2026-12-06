@@ -705,8 +705,7 @@ was. A task with more than one `Verification:` line, a bare-path target or a `[f
 
 `rein plan --check` adds, BLOCKING: a `Risk` token outside that vocabulary; a unit whose tasks name different
 `Repo`s; a cycle in the unit graph (U to V when a task of V depends on a task of U); two units with no
-dependency path between them whose tasks of one repo declare overlapping `Paths` (same comparison as lanes;
-tasks without `Paths` are not compared); a `target` that does not exist in its `Repo`, is not under the
+dependency path between them whose tasks of one repo declare overlapping `Paths` (tasks without `Paths` are not compared); a `target` that does not exist in its `Repo`, is not under the
 `Paths` of its task or of a task it depends on (transitively: creation is planned), and is not named by a
 criterion. Unit checks run only when some pending task declares `Unit`; the others then each count as their
 repo's implicit unit. Also BLOCKING: `[full]` on a target or prose, and the Risk rules above. IMPORTANT: a `none`

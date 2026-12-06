@@ -277,8 +277,7 @@ Conviene tener presentes estos límites:
   Los archivos ignorados y los cambios fuera de esos repositorios quedan fuera
   de esa detección.
 - Ship termina en revisión: publicar, abrir una PR, integrar y desplegar quedan
-  fuera de su ejecución. `rein done --push` permite únicamente el push opcional
-  del commit de archivo del plan, con sus propias restricciones.
+  fuera de su ejecución.
 - Las cuotas dependen de observaciones utilizables de Orca. REIN puede reanudar
   despachos cuando llegan datos válidos, pero no garantiza que la fuente se
   actualice ni que quede capacidad para terminar toda una tarea.

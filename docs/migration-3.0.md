@@ -87,6 +87,46 @@ judges the tree against the same list (reference, "Evidence status").
 - A corrupt `.rein/ship/<change>.json` is not renamed for you: `rein ship` refuses until you move
   it aside.
 
+## Driver
+
+`rein ship` and `rein quick` lost the knobs and commands that only managed their own waiting and
+retrying. Every old name is an unknown command, flag or (for a config key) a configuration error.
+
+| 2.5.2 | 3.0 |
+| --- | --- |
+| `quick resend` | the stall gate's `retry` (a stalled worker is asked about after a fixed 10 minutes: `wait` or `retry`) |
+| `quick allow-config` | `--allow-config <path,...>` when the task starts |
+| `ship --status` | `rein status` (reports delivery: queued, verifying, integrated, published) |
+| `ship --stop-wait` | none (no automatic waits) |
+| `accept-outside --hook`, `quick done --accept-hook` | none (pre-commit is no longer re-run; commit-msg still is) |
+| `ship.launchProfile` | none |
+| `ship.stallMinutes` | fixed 10 minutes |
+| `ship.lanesPerRepo`, `ship.hostMaxWorkers`, `REIN_HOST_MAX_WORKERS` | `ship.maxConcurrentWorkers` (one task per repo) |
+| `ship.admissionWaitMinutes` | an engine queue timeout is a blocked check the owner answers |
+
+## PROXIMA Engineering
+
+Per-repo changes, tested against PROXIMA Engineering's tooling (the queue, `candidate-handoff.py`,
+the execution engine); repos migrate one by one.
+
+- Config: `plan.source: "openspec"` becomes `plan.path: "openspec/changes/{change}/tasks.md"`;
+  `gate.integrationReady: [...]` becomes `gate.certifier: {"command": [...], "covers": ["test"]}` plus
+  `gate.integrationBranch: "develop"` where the repo integrates on develop with another default branch;
+  `gate.affected: "angular"` becomes your own template (`{tests}`, `{files}`) or `full`;
+  `ship.riskyPaths` becomes `review.riskyPaths`. `tracker`, `commands.testAffected`,
+  `gate.angularIterationMax` and `worktree.enabled`/`prefix` are deleted. All are configuration
+  errors now, so a repo that is not migrated stops with exit 126 and a message naming the fix.
+- `gate.certifier`, `gate.integrationBranch` and `review.*` are read from the base commit: a
+  migration takes effect once it is merged to the integration branch.
+- Execution engine: 3.0 sets only `REIN_EXEC_REPORT`, `REIN_EXEC_FRESH`, `REIN_EXEC_QUEUE_TIMEOUT`
+  and `REIN_EXEC_RUN_TIMEOUT` (no `PROXIMA_EXEC_*` mirror). The engine must read `REIN_EXEC_*`.
+- Review episodes are schema 3 (sha256 and git mode per file, deleted files). The queue on
+  Engineering's branch `rein-3-contract` accepts schema 1 and 3, by the episode's `schema` value, so
+  repos on either version keep flowing; any other schema is refused.
+- `rein context --json` has `missingCommands` at the top level (2.5.2 nested it under `config`).
+- Rollback: stay on the pinned 2.5.2. Engineering's branch is backward compatible with it; to undo a
+  repo, revert its migration commit and re-record reviews with the version you return to.
+
 ## Rolling back
 
 3.0 does not read the records 2.5.2 wrote (a ship state with fields it does not know is
