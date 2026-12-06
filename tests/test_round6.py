@@ -311,10 +311,11 @@ class PlanChange(unittest.TestCase):
             self.assertEqual([t["id"] for t in report["tasks"]], expected)
 
     def test_an_unknown_change_is_an_explicit_error_never_an_empty_green(self):
-        report = self.cli(self.tmp, "--change", "nope")
-        self.assertIn("no plan at", report["error"])
-        self.assertIn("nope", report["error"])
-        self.assertEqual(report["tasks"], [])
+        # B02: a change that names no plan is not "no plan, so no declared risk": it is refused (126).
+        proc = subprocess.run([sys.executable, REIN, "plan", self.tmp, "--change", "nope"],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 126, proc.stdout + proc.stderr)
+        self.assertIn("existing plan", proc.stdout + proc.stderr)
 
     def test_no_change_named_says_to_name_one(self):
         proc = subprocess.run([sys.executable, REIN, "plan", self.tmp], capture_output=True, text=True, timeout=120)
