@@ -173,7 +173,8 @@ def _poll(root: str, change: str, client: OrcaClient, printed: set, first: bool)
         tasks = state.get("tasks") if isinstance(state.get("tasks"), dict) else {}
         line = ", ".join("%s %s" % (tid, (t or {}).get("status", "?")) for tid, t in sorted(tasks.items()))
         delivered = str(state.get("delivery") or "")
-        print("FINISHED %s: audit %s%s" % (change, state.get("audit_result") or "none",
+        result = str(state.get("audit_result") or "none")
+        print("FINISHED %s: audit %s%s" % (change, ss.AUDIT_RESULT_WORDS.get(result, result),
                                           "; delivery %s" % _delivery.label(delivered) if delivered else ""))
         print("tasks: %s" % (line or "none"))
         return 0, phase

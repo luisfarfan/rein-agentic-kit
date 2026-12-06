@@ -49,7 +49,7 @@ class ShipCase(_ShipCase):
                 base = ""
             except gate.Undeterminable:
                 changed, base = ["reviewed.txt"], fallback
-            gate.record_review(where, "demo", verdict, changed, list(findings), "reviewer-1", base=base)
+            gate.record_review(where, "demo", verdict, changed, list(findings), self.audit_reviewer(), base=base)
         return hook
 
 

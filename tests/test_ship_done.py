@@ -136,6 +136,14 @@ class Env(unittest.TestCase):
 
 
 class DoneTests(Env):
+    def test_rein_done_words_an_owner_accept_as_such(self):
+        root = self.plan_repo()
+        self.state(root, {}, audit_result="owner_accepted")
+        code, _ = self.run_done(root, dry=True)
+        self.assertEqual(code, 0, self.text())
+        self.assertIn("accepted by the owner without an approving audit", self.text())
+        self.assertNotIn("Ship audit: approved", self.text())
+
     def test_phase_not_done_refuses(self):
         root = self.plan_repo()
         wt = self.worktree()

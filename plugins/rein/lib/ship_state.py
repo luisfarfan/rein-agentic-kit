@@ -20,6 +20,12 @@ import verify as _verify
 from version import VERSION
 
 
+# The two `audit_result` values a change may be closed with, as every summary words them. An owner's
+# `accept` on an audit gate is never stored as "approved": only an audit the driver ran gives that.
+AUDIT_RESULT_WORDS = {"approved": "approved",
+                      "owner_accepted": "accepted by the owner without an approving audit"}
+
+
 class ShipStateCorrupt(Exception):
     """An existing ship-state file could not be read; it is left where it is, not discarded."""
 
@@ -131,10 +137,18 @@ class ShipState:
     changed_files: list = field(default_factory=list)
     # Stamped by the first Tick after StartAudit; 0.0 = not started / reset.
     audit_started_at: float = 0.0
-    # Newest review episode present when the audit started; a verdict is only
-    # accepted from a different (newer) one, so a resume cannot take a stale one.
-    audit_baseline: str = ""
-    # "", "approved", "rejected", "skipped" or "unapproved" (a task failed, so no audit could approve).
+    # The reviewer id the driver gave the audit round it launched (in its brief only): a verdict is read
+    # only from an episode recorded under it, so one that was there before, or that anyone else wrote
+    # (the implementer included), is never taken.
+    audit_token: str = ""
+    # The commit that round's auditor was told to record its review from (`--base`): the verdict is
+    # judged from the same one.
+    audit_base: str = ""
+    # What the driver itself observed when that round ended: `{dispatch, reviewer, verdict,
+    # reviewed_state_hash, episode}`.
+    audit_observed: dict = field(default_factory=dict)
+    # "", "approved" (an audit the driver ran approved it), "owner_accepted" (the owner accepted the
+    # change without an approving audit), "rejected", "skipped" or "unapproved" (a task failed).
     audit_result: str = ""
     # Owner gates decide asked for that the driver has not yet created in Orca.
     pending_gates: list = field(default_factory=list)

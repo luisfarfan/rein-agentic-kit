@@ -244,6 +244,9 @@ class AuditVerdict:
     # What Rein's guard found the auditor did (wrote outside its worktree, edited protected config):
     # a verdict with any of it is never taken as given.
     guard: list = field(default_factory=list)
+    # The core's answer for this audit round's episode on the tree as it is (gate.check_review, the one
+    # rule that says "approved"); the driver reads it, this module never decides it again.
+    approved: bool = False
 
 
 # --- actions ----------------------------------------------------------------
@@ -1199,7 +1202,7 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
                 _start_fix_round(state, state.pending_changed_files, state.pending_findings)
                 state.pending_findings, state.pending_changed_files = [], []
             else:
-                _end_audit(state, actions, "approved" if resolution == "accept" else "rejected")
+                _end_audit(state, actions, "owner_accepted" if resolution == "accept" else "rejected")
     elif kind in ("repo_gate", "repo_gate_red", "repo_gate_inconclusive"):
         repo = gate.get("repo") or ""
         if state.repo_gates.get(repo) not in ("setup", "red", "inconclusive"):
@@ -1232,7 +1235,8 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             if pending:
                 _on_audit_verdict(state, AuditVerdict(pending["verdict"], pending["blocking"],
                                                       list(pending["changed_files"]),
-                                                      list(pending["findings"])), cfg, actions)
+                                                      list(pending["findings"]),
+                                                      approved=bool(pending.get("approved"))), cfg, actions)
     elif kind == "audit_timeout" and gate.get("audit") != state.audit_dispatch:
         pass  # it belonged to an earlier audit; resolving it must not touch this one
     elif kind == "audit_timeout":
@@ -1246,7 +1250,7 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             _drop_audit(state, actions)
             actions.append(ComputeChanges())
         else:
-            _end_audit(state, actions, "approved" if resolution == "accept" else "rejected")
+            _end_audit(state, actions, "owner_accepted" if resolution == "accept" else "rejected")
 
 
 def _after_stop(state: ShipState, task: TaskState, resolution: str, actions: list) -> None:
@@ -1443,7 +1447,9 @@ def _on_audit_verdict(state: ShipState, event: AuditVerdict, cfg: ShipConfig, ac
         # The auditor produced nothing usable. That is not the implementer's
         # fault, so no fix round: the owner decides.
         _open(state, actions, None,
-              "The audit produced no usable verdict: %s" % "; ".join(event.findings)[:400],
+              "The audit produced no usable verdict: %s. retry-audit = a new audit; accept = close the change as "
+              "accepted by the owner without an approving audit; reject = end it rejected."
+              % "; ".join(event.findings)[:400],
               ["retry-audit", "accept", "reject"], "audit_failed")
         return
     if event.guard:
@@ -1451,7 +1457,7 @@ def _on_audit_verdict(state: ShipState, event: AuditVerdict, cfg: ShipConfig, ac
         # to "request changes" on its own say. The owner decides (accept / re-audit / reject).
         if _owner_gate_open(state, "audit_guard"):
             return
-        state.pending_verdict = {"verdict": event.verdict, "blocking": event.blocking,
+        state.pending_verdict = {"verdict": event.verdict, "blocking": event.blocking, "approved": event.approved,
                                  "changed_files": list(event.changed_files), "findings": list(event.findings)}
         _open(state, actions, None,
               "The audit recorded %s, but Rein's guard found the auditor broke a rule, so that verdict is not "
@@ -1463,10 +1469,7 @@ def _on_audit_verdict(state: ShipState, event: AuditVerdict, cfg: ShipConfig, ac
               ["retry-audit", "accept", "reject"], "audit_guard")
         return
     state.audit_reviewed = True  # this reviewer's verdict is taken
-    approved = event.verdict == "APPROVED" or (
-        event.verdict == "CHANGES_REQUESTED" and event.blocking <= 0
-    )
-    if approved:
+    if event.approved:
         _end_audit(state, actions, "approved")
         return
     # maxAuditRounds counts audits: with the default 2, one fix round and a second, final audit.
@@ -1481,9 +1484,10 @@ def _on_audit_verdict(state: ShipState, event: AuditVerdict, cfg: ShipConfig, ac
         summary = "\n".join(event.findings)[:600]
         why = ("after %d audit(s)" % (state.audit_rounds + 1) if exhausted else
                "and you skipped the fix task(s) %s" % ", ".join(t.id for t in skipped))
-        # The run ends only when the owner answers: accept makes the audit approved, reject rejected.
+        # The run ends only when the owner answers: accept is `owner_accepted` (never an audit approval).
         _open(state, actions, None,
-              "The audit still has %d blocking finding(s) %s. Fix them in one more round, accept the change anyway, or reject it? %s"
+              "The audit still has %d blocking finding(s) %s. Fix them in one more round, accept the change anyway "
+              "(recorded as accepted by the owner without an approving audit), or reject it? %s"
               % (event.blocking, why, summary),
               ["fix", "accept", "reject"], "audit_exhausted")
         return

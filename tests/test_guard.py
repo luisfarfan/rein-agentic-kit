@@ -236,7 +236,7 @@ class ShipTask(ShipCase):
         def audit():  # judged from the commit the worktree branched from, not from the task's own head
             with open(os.path.join(path, "reviewed.txt"), "w", encoding="utf-8") as fh:
                 fh.write("x")
-            gate.record_review(path, "demo", "APPROVED", ["reviewed.txt"], [], "reviewer-1", base=base)
+            gate.record_review(path, "demo", "APPROVED", ["reviewed.txt"], [], self.audit_reviewer(), base=base)
         fake.on_audit = audit
         self.run_ship(fake, gates)
         specs = [t["spec"] for t in fake.tasks.values() if t["title"].startswith("T001")]

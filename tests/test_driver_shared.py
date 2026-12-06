@@ -50,25 +50,27 @@ class StopAndConfirm(unittest.TestCase):
         self.assertIn("worker-show failed", detail)
 
 
-class AuditEpisode(unittest.TestCase):
-    def test_a_new_episode_after_a_succeeded_worker_is_the_verdict(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "episode.json")
-            open(path, "w").close()
-            episode = {"path": path}
-            with mock.patch.object(ship._gate, "latest_episode", return_value=episode):
-                self.assertEqual(ship.audit_episode(tmp, "demo", "succeeded", "other"), (episode, ""))
-                got, why = ship.audit_episode(tmp, "demo", "succeeded", ship._episode_stamp(episode))
-        self.assertIsNone(got)
-        self.assertIn("without recording a review episode", why)
+class AuditVerdict(unittest.TestCase):
+    def test_only_the_episode_recorded_under_the_rounds_reviewer_id_is_its_verdict(self):
+        episode = {"path": "/x/e.json", "reviewer_actor": "audit-1", "verdict": "APPROVED"}
+        with mock.patch.object(ship._gate, "latest_episode", return_value=episode), \
+                mock.patch.object(ship._gate, "check_review", return_value={"ok": True}) as rule:
+            self.assertEqual(ship.audit_verdict("/wt", "demo", "succeeded", "audit-1", "b" * 40),
+                             (episode, {"ok": True}, ""))
+            rule.assert_called_once_with("/wt", "demo", "b" * 40)  # the core's rule says "approved", no other
+            for token in ("audit-2", ""):
+                got, review, why = ship.audit_verdict("/wt", "demo", "succeeded", token)
+                self.assertIsNone(got)
+                self.assertEqual(review, {})
+                self.assertIn("not this audit's verdict", why)
 
     def test_a_failed_worker_or_a_missing_episode_gives_a_reason_naming_the_worktree(self):
         with mock.patch.object(ship._gate, "latest_episode", return_value={"path": "/x"}):
-            got, why = ship.audit_episode("/wt", "demo", "failed", "")
+            got, _review, why = ship.audit_verdict("/wt", "demo", "failed", "audit-1")
         self.assertIsNone(got)
         self.assertIn("(failed)", why)
         self.assertIn("/wt", why)
-        got, why = ship.audit_episode("", "demo", "", "")
+        got, _review, why = ship.audit_verdict("", "demo", "", "audit-1")
         self.assertIsNone(got)
         self.assertIn("(no audit worktree)", why)
 

@@ -43,7 +43,8 @@ Pass `--model` only if named.
      (no text) and explain each pending gate plainly, in their language; none: say so. Keep
      collecting other events.
    - **FINISHED**: summarise tasks, audit result and where the work is. An audit other than
-     `approved` comes first. Offer pushing to the integration branch only with the owner's yes
+     `approved` comes first; `owner_accepted` is the owner's accept, never an approval: say
+     "accepted by the owner without an approving audit". Offer pushing to the integration branch only with the owner's yes
      (delivery order follows the plan's dependencies, respecting hooks), then `rein done <change> --root <root>` (`--dry-run` previews).
      Show blockers and stop.
      Listed gitignored losses need explicit acceptance before `--yes`. Do not restart the watcher.

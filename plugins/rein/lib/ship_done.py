@@ -348,8 +348,9 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         say("rein done: %s is in phase %s, not done; nothing removed" % (change, phase))
         return 1
     audit = str(state.get("audit_result") or "")
-    say("execution finished; Ship audit: %s; cleanup does not grant approval" % (audit or "none recorded"))
-    if audit != "approved":
+    say("execution finished; Ship audit: %s; cleanup does not grant approval"
+        % (ss.AUDIT_RESULT_WORDS.get(audit) or audit or "none recorded"))
+    if audit not in ss.AUDIT_RESULT_WORDS:  # an audit the driver ran approved it, or the owner accepted it by name
         say("rein done: no approved audit is recorded for %s (%s); nothing removed" % (change, audit or "none"))
         return 1
     if (driver_alive or (lambda c: sw.driver_alive(c, root=root)))(change):

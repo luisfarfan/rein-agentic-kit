@@ -823,10 +823,21 @@ class DoneCase(unittest.TestCase):
         def play():
             # A real schema-3 episode, judged from the base the quick record carries.
             with open(_state.record(self.ws), encoding="utf-8") as fh:
-                base = json.load(fh)["base_sha"]
+                record = json.load(fh)
+            # The id the driver gave this audit round; "opus-reviewer" is anyone else recording on their own.
             gate.record_review(self.ws, "quick-quick-fix", verdict, list(files), list(findings),
-                               "opus-reviewer", base=base)
+                               record.get("audit_token") or "opus-reviewer", base=record["base_sha"])
         return play
+
+    def standing(self, files=("src/auth/login.ts",)):
+        """An approval from an audit round this driver ran before: the episode its auditor recorded under
+        that round's id, and what the driver kept of the verdict it read (in the record)."""
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            record = json.load(fh)
+        _state.write_record(self.ws, json.dumps(dict(record, audit_token="audit-earlier-round")))
+        self.reviewer("APPROVED", files=files)()
+        seen = ship.observed(gate.latest_episode(self.ws, "quick-quick-fix"), "d_earlier")
+        _state.write_record(self.ws, json.dumps(dict(record, audit_token="audit-earlier-round", audit=seen)))
 
     def done(self, *, run=None, orca=None, cwd=None, env=None, clock=None, **kw):
         run = run or _Gate()
@@ -1006,13 +1017,51 @@ class DoneGateTests(DoneCase):
 
 
 class DoneAuditTests(DoneCase):
+    # D1 / A08: only an audit the driver ran approves a quick.
+    def forge(self, reviewer="definitely-not-me"):
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            base = json.load(fh)["base_sha"]
+        gate.record_review(self.ws, "quick-quick-fix", "APPROVED", ["src/auth/login.ts"], [], reviewer, base=base)
+
+    def test_an_episode_the_implementer_recorded_does_not_spare_the_audit(self):
+        self.risky()
+        self.forge()
+        code, _, orca = self.done(env=TERMINAL, orca=_AuditOrca(on_start=self.reviewer("APPROVED")))
+        self.assertEqual(len(orca.called("orchestration", "worker-start")), 1, self.text())
+        self.assertNotIn("auditoría vigente", self.text())
+        self.assertEqual(code, 0, self.text())
+
+    def test_an_episode_forged_while_the_auditor_runs_is_not_its_verdict(self):
+        self.risky()
+        code, _, orca = self.done(env=TERMINAL, orca=_AuditOrca(on_start=self.forge))  # the auditor records nothing
+        self.assertEqual(code, 126, self.text())
+        self.assertIn("not under the reviewer id this audit round was given", self.text())
+        self.assertNotIn("audit: APPROVED", self.text())
+
+    def test_the_brief_gives_the_auditor_an_id_nobody_else_has_and_the_record_keeps_what_was_observed(self):
+        self.risky()
+        orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
+        self.assertEqual(self.done(env=TERMINAL, orca=orca)[0], 0, self.text())
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            record = json.load(fh)
+        [task] = orca.called("orchestration", "task-create")
+        self.assertIn("--reviewer %s " % record["audit_token"], " ".join(task))
+        episode = gate.latest_episode(self.ws, "quick-quick-fix")
+        self.assertEqual(record["audit"]["reviewed_state_hash"], episode["reviewed_state_hash"])
+        self.assertEqual((record["audit"]["verdict"], record["audit"]["reviewer"]),
+                         ("APPROVED", record["audit_token"]))
+        # ... and that approval is reused while it stands: no second auditor
+        again = _AuditOrca()
+        self.assertEqual(self.done(env=TERMINAL, orca=again)[0], 0, self.text())
+        self.assertEqual(again.called("orchestration", "worker-start"), [])
+
     def risky(self, **kw):
         self.make_repo(**kw)
         self.write("src/auth/login.ts", "v2\n")
 
     def test_a_standing_approval_runs_no_full_suite(self):
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         code, run, orca = self.done(env=TERMINAL)
         self.assertEqual(code, 0, self.text())
         self.assertNotIn(SUITE, [c[1] for c in run.calls])
@@ -1106,7 +1155,7 @@ class DoneAuditTests(DoneCase):
 
         def play():
             seen.append(self.audit_rounds())
-            self.reviewer("APPROVED")()
+            self.standing()
         orca = _AuditOrca(on_start=play)
         self.done(orca=orca, env=TERMINAL)
         self.assertEqual(seen, [0])
@@ -1144,7 +1193,7 @@ class DoneAuditTests(DoneCase):
 
     def test_an_old_episode_is_not_a_new_verdict(self):
         self.risky()
-        self.reviewer("APPROVED")()  # left over from an earlier round...
+        self.standing()  # left over from an earlier round...
         self.write("src/auth/login.ts", "v3\n")  # ...and no longer matching the files
         code, _, _ = self.done(orca=_AuditOrca(), env=TERMINAL)
         self.assertEqual(code, 126)
@@ -1197,7 +1246,7 @@ class DoneAuditTests(DoneCase):
 
     def test_a_still_valid_approval_launches_nothing(self):
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         code, run, orca = self.done()  # no Orca terminal needed either
         self.assertEqual(code, 0)
         self.assertIn("auditoría vigente: aprobada", self.text())
@@ -1207,7 +1256,7 @@ class DoneAuditTests(DoneCase):
     def test_approved_then_a_tweak_outside_the_reviewed_files_is_audited_again(self):
         # The approval is bound to the state: every file that changed since the base is part of it.
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         self.write("src/bar.ts", "v2\n")  # not risky, but not reviewed either
         orca = _AuditOrca(on_start=self.reviewer("APPROVED", files=("src/auth/login.ts", "src/bar.ts")))
         code, _, _ = self.done(orca=orca, env=TERMINAL)
@@ -1217,7 +1266,7 @@ class DoneAuditTests(DoneCase):
 
     def test_approved_then_a_tweak_to_a_reviewed_file_is_audited_again(self):
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         self.write("src/auth/login.ts", "v3\n")
         orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
         code, _, _ = self.done(orca=orca, env=TERMINAL)
@@ -1227,7 +1276,7 @@ class DoneAuditTests(DoneCase):
 
     def test_a_new_risky_file_after_an_approval_is_audited(self):
         self.risky()
-        self.reviewer("APPROVED")()  # reviewed src/auth/login.ts only
+        self.standing()  # reviewed src/auth/login.ts only
         self.write("src/auth/session.ts", "v1\n")  # a second risky file, never reviewed
         orca = _AuditOrca(on_start=self.reviewer(
             "APPROVED", files=("src/auth/login.ts", "src/auth/session.ts")))
@@ -1240,7 +1289,7 @@ class DoneAuditTests(DoneCase):
     def test_an_approval_covering_every_risky_file_stands(self):
         self.risky()
         self.write("src/auth/session.ts", "v1\n")
-        self.reviewer("APPROVED", files=("src/auth/login.ts", "src/auth/session.ts"))()
+        self.standing(files=("src/auth/login.ts", "src/auth/session.ts"))
         code, _, orca = self.done()
         self.assertEqual(code, 0)
         self.assertIn("auditoría vigente: aprobada", self.text())
@@ -1248,7 +1297,7 @@ class DoneAuditTests(DoneCase):
 
     def test_an_approval_stands_even_after_the_cap(self):
         self.risky(audit_rounds=2)
-        self.reviewer("APPROVED")()
+        self.standing()
         code, _, _ = self.done()
         self.assertEqual(code, 0)
         self.assertIn("auditoría vigente: aprobada", self.text())
@@ -1285,7 +1334,7 @@ class DoneAuditTests(DoneCase):
         self.risky(audit_rounds=1)
         orca = _AuditOrca(on_start=self.reviewer("CHANGES_REQUESTED", ["BLOCKING: the real problem"]))
         self.done(orca=orca, env=TERMINAL)  # round 2 of 2: CHANGES_REQUESTED
-        self.reviewer("APPROVED")()  # a later episode of another verdict, now stale
+        self.standing()  # a later episode of another verdict, now stale
         self.write("src/auth/login.ts", "v9\n")
         self.out.clear()
         code, _, orca = self.done(env=TERMINAL)
@@ -1311,7 +1360,7 @@ class DoneAuditTests(DoneCase):
 
     def test_no_pending_audit_when_an_approval_stands(self):
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         self.done()
         self.assertIn("verdict: green", self.text())
 

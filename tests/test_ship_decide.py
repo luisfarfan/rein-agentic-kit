@@ -643,8 +643,8 @@ class QuestionsAndGates(unittest.TestCase):
         _, actions = tick(new)
         self.assertEqual(actions, [sd.Finish()])
 
-    def test_audit_exhausted_accept_approves_and_reject_rejects(self):
-        for resolution, result in (("accept", "approved"), ("reject", "rejected")):
+    def test_audit_exhausted_accept_is_owner_accepted_never_approved_and_reject_rejects(self):
+        for resolution, result in (("accept", "owner_accepted"), ("reject", "rejected")):
             state = ship(task("1", status="done"), phase="auditing", audit_rounds=1)
             new, actions = self.resolve(state, "audit_exhausted", None, resolution)
             self.assertEqual(actions, [sd.Finish()])
@@ -808,17 +808,21 @@ class Audit(unittest.TestCase):
         self.assertEqual(actions, [sd.StartAudit(*quota.SONNET)])
 
     def test_audit_approved_finishes(self):
-        new, actions = sd.decide(self.audited(), sd.AuditVerdict("APPROVED", 0, ["x.py"]), CFG)
+        new, actions = sd.decide(self.audited(), sd.AuditVerdict("APPROVED", 0, ["x.py"], approved=True), CFG)
         self.assertEqual(actions, [sd.Finish()])
         self.assertEqual(new.phase, "done")
 
-    def test_changes_requested_without_blockers_finishes(self):
-        _, actions = sd.decide(self.audited(), sd.AuditVerdict("CHANGES_REQUESTED", 0, ["x.py"], ["nit"]), CFG)
-        self.assertEqual(actions, [sd.Finish()])
+    def test_only_the_cores_answer_approves_never_a_rule_of_this_module(self):
+        # A20: this module once approved CHANGES_REQUESTED with no blocker, and any verdict named APPROVED.
+        for verdict in (sd.AuditVerdict("CHANGES_REQUESTED", 0, ["x.py"], ["nit"]),
+                        sd.AuditVerdict("APPROVED", 0, ["x.py"])):  # APPROVED the core did not confirm
+            new, actions = sd.decide(self.audited(), verdict, CFG)
+            self.assertNotIn(sd.Finish(), actions, verdict)
+            self.assertNotEqual(new.audit_result, "approved", verdict)
 
     def test_audit_verdict_outside_auditing_is_ignored(self):
         state = ship(task("1", status="done"))
-        new, actions = sd.decide(state, sd.AuditVerdict("APPROVED", 0, []), CFG)
+        new, actions = sd.decide(state, sd.AuditVerdict("APPROVED", 0, [], approved=True), CFG)
         self.assertEqual(actions, [])
         self.assertEqual(new, state)
 
@@ -885,7 +889,7 @@ class Audit(unittest.TestCase):
         self.assertEqual(again, [])
         _, started = sd.decide(gated, sd.ChangesComputed(["a/x"]), CFG)
         self.assertEqual(started, [])
-        for resolution, result in (("accept", "approved"), ("reject", "rejected")):
+        for resolution, result in (("accept", "owner_accepted"), ("reject", "rejected")):
             state = self.audited(audit_rounds=1)
             state.gates["g"] = {"task_id": None, "kind": "audit_exhausted", "message_id": ""}
             new, actions = sd.decide(state, sd.GateResolved("g", resolution), CFG)
@@ -1025,7 +1029,7 @@ class Audit(unittest.TestCase):
         self.assertEqual(len(new.tasks["AUDIT1-a"].last_failure), sd.GATE_FAILURE_CAP)
 
     def test_findings_default_is_not_shared(self):
-        a, b = sd.AuditVerdict("APPROVED", 0, []), sd.AuditVerdict("APPROVED", 0, [])
+        a, b = sd.AuditVerdict("APPROVED", 0, [], approved=True), sd.AuditVerdict("APPROVED", 0, [], approved=True)
         a.findings.append("x")
         self.assertEqual(b.findings, [])
 
@@ -1203,7 +1207,7 @@ class AuditSupervision(unittest.TestCase):
         new, actions = sd.decide(state, sd.GateResolved("g1", "retry-audit"), CFG)
         self.assertEqual((actions, new.phase), ([sd.ComputeChanges()], "auditing"))
         new, actions = sd.decide(state, sd.GateResolved("g1", "accept"), CFG)
-        self.assertEqual((actions, new.phase, new.audit_result), ([sd.Finish()], "done", "approved"))
+        self.assertEqual((actions, new.phase, new.audit_result), ([sd.Finish()], "done", "owner_accepted"))
         new, actions = sd.decide(state, sd.GateResolved("g1", "reject"), CFG)
         self.assertEqual((actions, new.phase, new.audit_result), ([sd.Finish()], "done", "rejected"))
         _, ignored = sd.decide(state, sd.GateResolved("g1", "bogus"), CFG)
@@ -1266,7 +1270,7 @@ class AuditSupervision(unittest.TestCase):
         self.assertEqual(again, [])
 
     def test_ending_the_audit_releases_a_held_auditor(self):
-        for resolution, result in (("accept", "approved"), ("reject", "rejected")):
+        for resolution, result in (("accept", "owner_accepted"), ("reject", "rejected")):
             state = self.open_gate(self.auditing(), kind="audit_failed")
             new, actions = sd.decide(state, sd.GateResolved("g1", resolution), CFG)
             self.assertEqual(actions, [sd.Release("da"), sd.Finish()])
@@ -1294,7 +1298,7 @@ class AuditSupervision(unittest.TestCase):
         self.assertEqual(new.pending_gates[0]["audit"], "da")
 
     def test_approval_records_the_result(self):
-        new, _ = sd.decide(self.auditing(), sd.AuditVerdict("APPROVED", 0, []), CFG)
+        new, _ = sd.decide(self.auditing(), sd.AuditVerdict("APPROVED", 0, [], approved=True), CFG)
         self.assertEqual(new.audit_result, "approved")
 
     def test_every_opened_gate_is_queued_until_the_driver_creates_it(self):

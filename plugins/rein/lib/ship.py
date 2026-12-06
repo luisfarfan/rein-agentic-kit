@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from typing import Callable
 
 import affected as _affected
@@ -308,10 +309,14 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
                      audit_root: str = "", change: str = "", previous_blocking: list = (),
                      fix_commits: dict = None, env_lines: dict = None, gate_commands: dict = None,
                      owner_decisions: list = (), deferred_unrun: dict = None,
-                     certification_deferred: dict = None, audit_base: str = "", project_briefs: dict = None) -> str:
+                     certification_deferred: dict = None, audit_base: str = "", project_briefs: dict = None,
+                     reviewer: str = "") -> str:
     """The auditor's brief. The verdict is recorded in the audit worktree, never the plan repo.
 
     `project_briefs` maps a checkout path to its standing project brief (project_brief.render).
+
+    `reviewer` is this audit round's id (`audit_token`): the record command carries it, and only an
+    episode recorded under it is read as this round's verdict.
 
     `audit_base` (a commit or ref the audit worktree's change started from) goes into the record
     command as `--base`, so the record covers every file that changed since it.
@@ -358,10 +363,13 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
         # Files outside the audit worktree are listed absolute, so --files can name them.
         lines += ["  changed: %s" % (f if path == audit_root else os.path.join(path, f)) for f in files[:50]]
     record = ("  rein review record --root %s --change %s --verdict <APPROVED|CHANGES_REQUESTED> "
-              "--reviewer <your name> --files <comma-separated changed files that still exist; "
+              "--reviewer %s --files <comma-separated changed files that still exist; "
               "absolute paths for files outside %s> --findings \"BLOCKING: <file:line> expected: ... observed: ... "
               "evidence: ... breaks: ...|IMPORTANT: ...\""
-              % (shlex.quote(audit_root), shlex.quote(change), audit_root))
+              % (shlex.quote(audit_root), shlex.quote(change), shlex.quote(reviewer or "<your name>"), audit_root))
+    if reviewer:
+        lines.append("Your reviewer id for this audit is %s: pass it as --reviewer exactly as written. A verdict "
+                     "recorded under any other name is not read." % reviewer)
     if audit_base:
         # The record then refuses an APPROVED that leaves a changed file out, and names it.
         record = record.replace(" --verdict ", " --base %s --verdict " % shlex.quote(audit_base), 1).replace(
@@ -1043,25 +1051,35 @@ def stop_and_confirm(client, dispatch_id: str) -> tuple:
     return confirmed, detail or "Orca still reports the worker as running"
 
 
-def _episode_stamp(episode) -> str:
-    """Identity of a review episode: its path plus mtime, so a rewrite in the same second differs."""
-    if not episode:
-        return ""
-    try:
-        return "%s@%d" % (episode["path"], os.stat(episode["path"]).st_mtime_ns)
-    except (OSError, KeyError):
-        return str(episode.get("path", ""))
+def audit_token() -> str:
+    """A fresh reviewer id for one audit round. It is written only into that round's brief and the
+    driver's state: an episode recorded under any other name is not that round's verdict."""
+    return "audit-" + uuid.uuid4().hex[:16]
 
 
-def audit_episode(root: str, change: str, outcome: str, baseline: str) -> tuple:
-    """`(episode, "")` when the audit worker recorded a review episode after `baseline` (the stamp taken
-    before it started), else `(None, why)`: it did not succeed, or recorded nothing new. Ship and quick both
-    read an auditor's verdict through this."""
+def audit_verdict(root: str, change: str, outcome: str, token: str, base: str = "") -> tuple:
+    """What the audit round the driver launched under `token` decided: `(episode, review, "")`, where
+    `review` is the core's answer for the tree as it is (`gate.check_review`: the one rule that says
+    "approved", for core and drivers); `(None, {}, why)` when that round left no verdict. An episode that
+    was already there, or that anyone but that auditor recorded, never counts. Ship and quick both read an
+    auditor's verdict through this."""
     episode = _gate.latest_episode(root, change) if root else None
-    if outcome != "succeeded" or episode is None or _episode_stamp(episode) == baseline:
-        return None, "the audit worker ended (%s) without recording a review episode in %s" % (
-            outcome or "?", root or "(no audit worktree)")
-    return episode, ""
+    where = root or "(no audit worktree)"
+    if outcome != "succeeded" or episode is None:
+        return None, {}, "the audit worker ended (%s) without recording a review episode in %s" % (
+            outcome or "?", where)
+    if not token or episode.get("reviewer_actor") != token:
+        return None, {}, ("the audit worker ended (%s) and the latest review episode in %s was recorded by %r, "
+                          "not under the reviewer id this audit round was given: it is not this audit's verdict"
+                          % (outcome, where, episode.get("reviewer_actor") or "?"))
+    return episode, _gate.check_review(root, change, base), ""
+
+
+def observed(episode: dict, dispatch_id: str) -> dict:
+    """What the driver keeps, in its own state, of a verdict it read itself."""
+    return {"dispatch": dispatch_id, "reviewer": str(episode.get("reviewer_actor") or ""),
+            "verdict": str(episode.get("verdict") or ""), "episode": str(episode.get("path") or ""),
+            "reviewed_state_hash": str(episode.get("reviewed_state_hash") or "")}
 
 
 # --- the driver ----------------------------------------------------------------
@@ -2331,26 +2349,30 @@ class _Driver:
             gate_repo = repo_of.get(path, "")
             scoped = getattr(self.state, "integration_bases", {}).get(gate_repo, "")
             gate_commands[path] = audit_gate_command(path, gate_repo, self.root, task_base=scoped)
+        # Saved with the start below, before the worker exists: a resume reads the same round's verdict.
+        token = audit_token()
+        audit_base = _ready.base_commit(audit_root, self.base_ref(repo))
         spec = build_audit_spec(self.plan, self.changed_by_wt, self.ctx["reviewer_profile"],
                                 audit_root, self.change, self.state.previous_blocking, fix_commits,
                                 env_lines, gate_commands, owner_decisions=self.state.owner_decisions,
                                 deferred_unrun=getattr(self.state, "deferred_unrun", None),
                                 certification_deferred=getattr(self.state, "certification_deferred", None),
-                                audit_base=_ready.base_commit(audit_root, self.base_ref(repo)),
-                                project_briefs={p: self.project_brief(repo_of.get(p, "")) for p in self.changed_by_wt})
+                                audit_base=audit_base,
+                                project_briefs={p: self.project_brief(repo_of.get(p, "")) for p in self.changed_by_wt},
+                                reviewer=token)
         try:
             task_id = oc.task_id_of(self.client.task_create(
                 spec, "%s audit round %d" % (self.change, self.state.audit_rounds + 1), []))
             # Persisted before the start, with what reading the verdict needs: a kill mid-start
             # is adopted on resume instead of starting a second auditor.
             self.state.audit_starting = task_id
+            self.state.audit_token, self.state.audit_base, self.state.audit_observed = token, audit_base, {}
             self.state.audit_allowed = [list(m) for m in a.allowed]
             self.state.audit_requested, self.state.audit_identity = "%s/%s" % (a.agent, a.model), ""
             self.state.audit_start_basis = self.state.audit_basis
             self.state.audit_strict, self.state.audit_allowed = self.restriction(
                 False, self.state.audit_allowed, self.state.audit_requested)
             self.state.audit_root = audit_root
-            self.state.audit_baseline = _episode_stamp(_gate.latest_episode(audit_root, self.change))
             self.state.audit_guard_before = self.audit_guard_snapshot(repo)
             self.save()
             res = self.client.worker_start(task_id, worktree="id:%s" % first, agent=a.agent, model=a.model,
@@ -2549,10 +2571,17 @@ class _Driver:
     def read_verdict(self, outcome):
         changed = list(self.state.changed_files)
         audit_root = self.state.audit_root
-        episode, why = audit_episode(audit_root, self.change, outcome, self.state.audit_baseline)
+        episode, review, why = audit_verdict(audit_root, self.change, outcome, self.state.audit_token,
+                                             self.state.audit_base)
         if episode is None:
             return sd.AuditVerdict("NO_VERDICT", 1, changed, [why])
-        findings = _gate.check_review(audit_root, self.change).get("findings") or []
+        self.state.audit_observed = observed(episode, self.state.audit_dispatch)
+        verdict, approved = str(episode.get("verdict")), bool(review.get("ok"))
+        if verdict == "APPROVED" and not approved:  # recorded, but not an approval of the tree as it is
+            return sd.AuditVerdict("NO_VERDICT", 1, changed, [
+                "the auditor recorded APPROVED, but it does not stand on %s as it is now: %s"
+                % (audit_root, review.get("reason") or "the review is not current")])
+        findings = review.get("findings") or []
         blocking = sum(1 for f in findings if f["severity"] == "BLOCKING")
         guard = self.audit_guard_verdict()
         if guard:
@@ -2561,11 +2590,11 @@ class _Driver:
             log = self.gate_log_path()
             if log:
                 _gate_log.append(log, {"kind": "audit", "change": self.change, "exit": 1, "slots": [],
-                                       "verdict": str(episode.get("verdict")), "guard": "; ".join(guard)[:600]})
+                                       "verdict": verdict, "guard": "; ".join(guard)[:600]})
         else:
             self.state.audit_guard_held = {}
-        return sd.AuditVerdict(str(episode.get("verdict")), blocking, changed,
-                               ["%s: %s" % (f["severity"], f["text"]) for f in findings], guard)
+        return sd.AuditVerdict(verdict, blocking, changed,
+                               ["%s: %s" % (f["severity"], f["text"]) for f in findings], guard, approved=approved)
 
     def probe_audit(self):
         """Ask Orca about the audit worker; a finished one whose message we missed is read now."""
@@ -2794,7 +2823,7 @@ class _Driver:
         result = self.state.audit_result
         summary = "rein ship %s: %d/%d tasks done, audit %s" % (
             self.change, sum(t.status == "done" for t in tasks), len(tasks),
-            "approved" if approved else ("%s (not approved)" % result if result else "not approved"))
+            ss.AUDIT_RESULT_WORDS.get(result) or ("%s (not approved)" % result if result else "not approved"))
         if not self.state.audit_reviewed and self.state.audit_start_basis:  # an earlier REIN kept neither
             summary += " (no reviewer's verdict taken)"
         elif self.state.audit_basis:

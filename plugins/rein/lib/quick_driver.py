@@ -669,12 +669,16 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
             "or ask the owner to review the diff")
         return 126
     repo = str(record.get("repo") or "")
+    # This round's reviewer id, kept in the record (outside the worktree) before the auditor exists:
+    # only an episode recorded under it is this audit's verdict.
+    token = ship.audit_token()
+    update_record(workspace, lambda fresh: fresh.update(audit_token=token, audit={}))
     spec = ship.build_audit_spec(
         {"why": record.get("sentence") or ""}, {workspace: changed}, ship.REVIEWER_PROFILE, workspace, change,
         env_lines={workspace: _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=repo))},
         gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base)},
-        owner_decisions=quick.owner_decisions(record), audit_base=str(record.get("base_sha") or ""))
-    baseline = ship._episode_stamp(_gate.latest_episode(workspace, change))
+        owner_decisions=quick.owner_decisions(record), audit_base=str(record.get("base_sha") or ""),
+        reviewer=token)
     # The auditor is a reviewer: it must not write outside its worktree or edit protected config.
     # Looked at now, compared when it ends (an APPROVED recorded after a breach is never green).
     guard_before = _audit_snapshot(workspace, record, _detect.resolve(workspace, facts=False))
@@ -719,11 +723,12 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     except OrcaError as error:
         say("could not release %s: %s" % (dispatch_id, error.message))
 
-    episode, why = ship.audit_episode(workspace, change, outcome, baseline)
+    episode, review, why = ship.audit_verdict(workspace, change, outcome, token, str(record.get("base_sha") or ""))
     if episode is None:
         say(why)
         return 126
     found = str(episode.get("verdict"))
+    update_record(workspace, lambda fresh: fresh.update(audit=ship.observed(episode, dispatch_id)))
     problems, pending, broken = _audit_guard(guard_before, workspace, record, accept_outside, say)
     if problems or pending or broken:
         # Kept in the record: a later `done` checks it before any standing approval is reused.
@@ -752,6 +757,10 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
             "slots": [], "note": "audit guard", "verdict": found,
             "guard": "; ".join(problems + pending + ([broken] if broken else []))[:600]})
         return 126 if broken and not (problems or pending) else 1
+    if found == "APPROVED" and not review.get("ok"):
+        say("the auditor recorded APPROVED, but it does not stand on the tree as it is now: %s"
+            % (review.get("reason") or "the review is not current"))
+        return 126
     if found == "APPROVED":
         say("audit: APPROVED")
         return 0
@@ -821,6 +830,18 @@ def _outside_verdict(record: dict, accept_outside: bool, say, accept=None, unmat
             pending.append(item)
             say("guard: UNRESOLVED: %s" % item)
     return problems, pending, accepted, broken
+
+
+def _standing_approval(workspace: str, change: str, record: dict) -> bool:
+    """An approval that still counts: the one an audit THIS driver launched recorded (kept in the record
+    when its verdict was read), still the latest episode, and still current for the tree by the core's
+    rule (gate.check_review). An episode nobody here dispatched -- one the implementer recorded -- is not it."""
+    seen = record.get("audit") if isinstance(record.get("audit"), dict) else {}
+    episode = _gate.latest_episode(workspace, change) or {}
+    return (seen.get("verdict") == "APPROVED" and bool(seen.get("reviewer"))
+            and episode.get("reviewer_actor") == seen.get("reviewer")
+            and episode.get("reviewed_state_hash") == seen.get("reviewed_state_hash")
+            and bool(_gate.check_review(workspace, change, record["base_sha"]).get("ok")))
 
 
 def _deliver(workspace: str, state: str, say: Callable[[str], None]) -> None:
@@ -926,7 +947,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         say("integration handoff pending: the approved handoff is unavailable (%s)" % handoff_why)
         return 126
     needs_review = risky or bool(handoff)
-    approved = needs_review and bool(_gate.check_review(workspace, change, record["base_sha"]).get("ok"))
+    approved = needs_review and _standing_approval(workspace, change, record)
     pending = needs_review and not approved and rounds < AUDIT_MAX_ROUNDS
     # New files are usually the change itself (a new test is the commonest quick task).
     # Impact planners that refuse untracked inputs, such as proxima-api's Fast CI plan,

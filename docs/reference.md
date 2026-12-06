@@ -31,7 +31,8 @@ rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run 
                  # Resumes from its state file (outside every checkout; see "Where the drivers keep their state"). --dry-run prints every orca call
                  # and runs nothing. Never pushes, merges or deploys.
                  # --agent alone uses that agent's default model; --model needs --agent.
-                 # Exit: 0 shipped and approved · 1 failed tasks or rejected audit
+                 # Exit: 0 shipped and approved by an audit this driver ran · 1 failed tasks, a rejected or
+                 #       skipped audit, or one the owner accepted without an approving audit (`owner_accepted`)
                  #       2 usage · 126 preflight or environment (e.g. not in an Orca terminal)
                  # --detach opens a new Orca tab "rein ship <change>" that runs the loop and
                  # returns; refuses if that tab is already live. Not combinable with --dry-run.
@@ -272,6 +273,17 @@ Everything `rein ship` and `rein quick` decide from is kept outside every checko
   `outside-accept.json` (`rein accept-outside`);
 - a quick workspace: `quick.json` (the record: base commit, questions, the audit the driver ran) and
   `quick-report.md`.
+
+**Who approved.** `audit_result` is `approved` only when an audit round this driver launched recorded
+`APPROVED` and the core's rule (`rein review check`, `gate.check_review`: the same one `rein status`
+uses) says that review is current for the tree. The driver gives each round a reviewer id of its own,
+written only in that round's brief and in the driver's state: a review episode that was already there, or
+recorded under any other name (the implementer's, for one), is not the round's verdict. What the driver
+read is kept in its state (`audit_observed` in a ship run, `audit` in a quick record: the auditor's
+dispatch, reviewer id, verdict, episode and `reviewed_state_hash`). The owner's `accept` on an audit gate
+is stored as `owner_accepted` and every summary words it "accepted by the owner without an approving
+audit": the run ends with exit 1, its delivery stays `implemented`, nothing is handed to an integration
+queue, and `rein done` closes it saying so.
 
 Nothing under a worktree's or the plan root's `.rein/` is read as driver state. What still lives in a
 checkout: review episodes (`.rein/reviews/`, written by `rein review record` in the audit worktree) and the
@@ -620,7 +632,7 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | `human_review` | a `Human review` task (below) | `approve` · `reject` |
 | `repo_gate` · `repo_gate_red` | a repo's full gate could not run / is red | `retry` · `skip` |
 | `repo_gate_inconclusive` | a repo's full gate is red for a reason no worker should be sent to fix | `retry` · `fix` · `skip` |
-| `audit_exhausted` | blocking findings after `maxAuditRounds` | `fix` · `accept` · `reject` |
+| `audit_exhausted` | blocking findings after `maxAuditRounds` | `fix` · `accept` (recorded as `owner_accepted`, never `approved`) · `reject` |
 | `audit_timeout` · `audit_failed` | the audit timed out / could not run | `retry` · `skip` / `retry-audit` · `accept` · `reject` |
 | `audit_guard` | the auditor edited protected config or wrote outside its worktree; its verdict is held | `retry-audit` · `accept` · `reject` |
 | `brake` | no eligible provider has verified capacity: a configured percentage limit, unknown usage or an unusable observation (also applies to `--agent` overrides) | `retry` · `pause` |

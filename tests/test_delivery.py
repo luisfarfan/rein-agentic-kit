@@ -59,7 +59,7 @@ class Vocabulary(unittest.TestCase):
         st.tasks["T1"] = ss.TaskState(id="T1", repo="a", deps=[], human_review=False, verification="", type="",
                                       status="done")
         st.delivery = "implemented"
-        st, _ = sd.decide(st, sd.AuditVerdict("APPROVED", 0, []), sd.ShipConfig())
+        st, _ = sd.decide(st, sd.AuditVerdict("APPROVED", 0, [], approved=True), sd.ShipConfig())
         self.assertEqual(st.delivery, "reviewed")
         done = ss.ShipState(change="c", plan_path="")
         done.tasks["T1"] = ss.TaskState(id="T1", repo="a", deps=[], human_review=False, verification="", type="",
