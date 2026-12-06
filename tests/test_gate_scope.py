@@ -123,7 +123,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
         self.assertEqual(verdict.exit_code, 0)
         self.assertTrue(any("the full gate runs instead" in line for line in said))
 
-    def test_a_full_fallback_without_capacity_is_a_mechanical_wait(self):
+    def test_a_full_fallback_without_capacity_is_a_setup_verdict(self):
         import ship_decide as sd
         queued = json.dumps({"decision": {"decision": "setup"}, "report": {"results": {"test": {
             "slot": "test", "outcome": "not_invocable", "exitCode": 75, "invocable": False, "command": "pnpm test",
@@ -150,8 +150,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
             drv.worktree_env = lambda repo, path: {}
             verdict = drv.run_gate(sd.RunGate("T1"))
         self.assertEqual(calls, ["task", ""])
-        self.assertTrue(verdict.admission_waiting, "a queue timeout of the full gate waits, it asks nobody")
-        self.assertEqual(verdict.reason, "queue_timeout after 90s in test")
+        self.assertEqual(verdict.exit_code, 126, "a queue timeout is not judged: the owner decides")
 
     def test_keep_policy_never_passes_on_an_empty_task_tier(self):
         with tempfile.TemporaryDirectory() as root:

@@ -40,21 +40,7 @@ rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run 
                  # notifies you from a background tab. If Orca restarts mid-run (an update),
                  # it waits up to 10 minutes for Orca and resumes by itself, up to 3 times.
                  # A gate the project's execution engine did not admit (gate.execution queue
-                 # timeout) waits and re-runs by itself: same worker attempt, no retry spent,
-                 # 30 s doubling to 5 min, within ship.admissionWaitMinutes; then an `admission`
-                 # gate asks you with the diagnostic. The wait survives a driver restart.
-rein ship <change> --status [--root <plan repo>]
-                 # where the change is: implemented → reviewed → queued → verifying → integrated
-                 # (→ published, only when the project's queue reports it), per repo and overall
-                 # (the least advanced repo). Asks `<gate.certifier.command> status <change>`; when the
-                 # queue cannot say (exit 78) or there was no handoff, only the change's commits being
-                 # in origin/<gate.integrationBranch> prove `integrated`: the head the run ended with
-                 # (never the worktree's HEAD now, never one equal to the change's base). Updates the ship state when
-                 # no driver runs it. The driver's end and `rein watch`'s FINISHED say the same.
-rein ship <change> --stop-wait [--task <id> | --repo <name>] [--root <plan repo>]
-                 # stop the automatic capacity waits of a running driver (all, one task's, or one
-                 # repo's full gate): each becomes an `admission` gate at once (a task's: retry |
-                 # skip; a repo full gate's: retry only).
+                 # timeout) is not judged: it opens a question with the diagnostic (retry | skip).
 rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
                  # No text: list the owner gates a running ship is waiting on (question,
                  # options). With text: resolve one (option gates take one of their options,
@@ -238,7 +224,6 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.maxRetries` | `2` | Fresh workers a red task gets before the owner is asked (`retry_exhausted`). A worker that fails exactly as the one before it (same failure once ids, shas, timings and temp paths are set aside) asks at once: another worker would meet it again, e.g. the guard's "wrote outside its worktree" about a commit in another checkout. The question says what a worker cannot do (`rein accept-outside` …); the text a retry is given has no colour codes |
 | `ship.maxAuditRounds` | `2` | Audit + fix rounds. When it runs out with blocking findings the gate offers `fix` (one more round), `accept` or `reject` |
 | `ship.taskTimeoutMinutes` | `45` | Wall time per task (its gating included) before a `timeout` gate opens |
-| `ship.admissionWaitMinutes` | `120` | How long a task or repo gate the execution engine did not admit (queue timeout, exit 75) keeps re-running by itself (30 s doubling to 5 min, same worker attempt, no retry spent, no worker slot held) before an `admission` gate asks you with the diagnostic; `0` = ask at once |
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
 | `review.riskyPaths` | `[]` | Globs ADDED to REIN's built-in risk path classes (see "Risk"): a changed file matching one is risky. They route the audit to Opus and make `rein quick done` run the full suite and an audit; an empty list removes nothing |
 | `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list keeps the default |
@@ -395,8 +380,8 @@ one that could not be.
 `<prefix> status <change>` (optional) prints one JSON object: `{"change", "state": waiting | held |
 verifying | integrated | failed | stalled | unknown, "base", "candidate", "run", "diagnostic",
 "queued_at", "published_at"}`; exit 78 means the verb is unsupported. It feeds the **delivery** state
-(`implemented → reviewed → queued → verifying → integrated → published`) that `rein ship <change>
---status`, the driver's end, `rein watch` and `rein quick done` report: approved is `reviewed`, a queue
+(`implemented → reviewed → queued → verifying → integrated → published`) that `rein status`, the
+driver's end, `rein watch` and `rein quick done` report: approved is `reviewed`, a queue
 entry is `queued`, and nothing is `integrated` without the queue's word or the ancestry proof. `rein
 done` already removes a worktree only once its commits are in `origin/<base>`. Rein has no dependency
 between changes (plans' `Depends on:` are within one plan), so a change that needs another's code in
@@ -615,7 +600,6 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | `audit_exhausted` | blocking findings after `maxAuditRounds` | `fix` · `accept` · `reject` |
 | `audit_timeout` · `audit_failed` | the audit timed out / could not run | `retry` · `skip` / `retry-audit` · `accept` · `reject` |
 | `audit_guard` | the auditor edited protected config or wrote outside its worktree; its verdict is held | `retry-audit` · `accept` · `reject` |
-| `admission` | a gate the execution engine did not admit kept waiting past `admissionWaitMinutes`, or you ran `rein ship <change> --stop-wait` (until then it is a status, not a question) | task: `retry` (wait again, a run now) · `skip` (the task fails); a repo's full gate: `retry` only (never skipped for capacity: the audit needs it) |
 | `brake` | no eligible provider has verified capacity: a configured percentage limit, unknown usage or an unusable observation (also applies to `--agent` overrides) | `retry` · `pause` |
 
 **After a held audit verdict.** In `rein ship`, `audit_guard` keeps the verdict Rein did not take:
@@ -745,7 +729,7 @@ integration's certification. So Ship splits each backticked Verification (`verif
   tasks deferred. Without an integration handoff, after the local full gate passes each deferred command runs
   once, in order, on the repo's worktree (same execution slot and environment as a task Verification); one the
   full gate just ran on the unchanged tree is not run again. The first red one makes the repo gate red
-  (exit 1, with the command's output), a queue timeout waits like the gate, and a command that cannot run is
+  (exit 1, with the command's output), a queue timeout or a command that cannot run is
   exit 126. The log has `deferredRun` (`exit N $ command`) and `deferredReused`. With a handoff
   (`gate.certifier`) the repo gate runs the task tier scoped at the base, with `rein gate --tier task
   --defer-full-test`, which skips the test step when the affected selection is the whole suite; the deferred

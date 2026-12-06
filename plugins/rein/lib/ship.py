@@ -44,7 +44,6 @@ import project_brief as _brief
 import quota
 import ship_decide as sd
 import ship_state as ss
-import ship_watch as _watch
 import verification_scope as _vscope
 import verify as _verify
 from orca_client import OrcaClient, OrcaError
@@ -710,25 +709,6 @@ def verification_runs(lines: list, resolved: dict) -> dict:
     return out
 
 
-def wait_snapshot(path: str) -> dict:
-    """What a capacity wait starts on: the worktree's HEAD and tree state (gate_cache.tree_state)."""
-    return {"head": head_sha(path), "tree": _gate_cache.tree_state(path)}
-
-
-def revalidate_wait(path: str, recorded: dict) -> str:
-    """Before an automatic re-run of a waiting gate: "" when there was no wait, else whether the
-    worktree is still what the wait started on. A change is not refused: the gate judges the current
-    state, and the log says so."""
-    if not recorded:
-        return ""
-    now = wait_snapshot(path)
-    if now == {k: recorded.get(k, "") for k in now}:
-        return "inputs unchanged since the capacity wait started (head %s)" % (now["head"][:12] or "?")
-    return ("inputs changed since the capacity wait started (head %s -> %s, tree %s); the gate re-runs "
-            "on the current state" % ((recorded.get("head") or "?")[:12], (now["head"] or "?")[:12],
-                                      "changed" if now["tree"] != recorded.get("tree") else "same"))
-
-
 class GateCancelled(Exception):
     """The driver no longer needs this gate (its task timed out while gating)."""
 
@@ -822,23 +802,15 @@ call_with = _gate_run.call_with  # older gate runners take three arguments
 
 
 def run_task_verification(command: str, path: str, timeout: float, env: dict = None, *,
-                          execution: object = None, execution_slot: str = "verification", cancel=None,
-                          execution_report: dict | None = None, result: dict | None = None) -> tuple:
+                          cancel=None, result: dict | None = None) -> tuple:
     """Run Verification in its worktree using the gate's result and exit contract.
-    `result` gets its structured outcome and the same evidence a gate slot reports.
-
-    Exit 75 means admission expired before the command started.
-    """
+    `result` gets its structured outcome and the same evidence a gate slot reports."""
     res = _verify.run_one("verification", command, path, timeout=timeout, env=env or None,
-                          execution=execution, execution_slot=execution_slot, cancel=cancel, fresh=True)
-    if execution_report is not None:
-        execution_report.update(res.execution)
+                          cancel=cancel, fresh=True)
     if result is not None:
         result.update(outcome=res.outcome, errorLines=_verify.failure_lines(res.output or ""),
                       outputHead=list(res.output_head or []), exitCode=res.exit_code,
                       **_triage.capture_evidence(res.output or ""))
-    if res.execution.get("executionState") == "queue_timeout":
-        return _execution.QUEUE_EXIT, res.error
     if res.outcome == _verify.OUTCOME_OK:
         if (_verify._looks_like_synthetic_target_noise("\n".join(res.output_head))
                 or _verify.selected_no_tests(res.output)):
@@ -871,16 +843,14 @@ def recheck_alone(tests, path: str, timeout: float, env: dict = None, cancel=Non
     gave no verdict (the environment) and none failed on the code."""
     resolved = _detect.resolve(path, facts=False)
     template = str(((resolved or {}).get("commands") or {}).get("testOne") or "")
-    execution = _execution.settings(resolved)
     if "{target}" not in template:
         return 126, "no testOne command with {target} is configured"
     failed, kinds = [], []
     for test in tests:
         result: dict = {}
         code, text = call_with(run_task_verification, template.replace("{target}", shlex.quote(test)),
-                               path, timeout, env, execution=execution, execution_slot="testOne", cancel=cancel,
-                               result=result)
-        if code in (126, _execution.QUEUE_EXIT):
+                               path, timeout, env, cancel=cancel, result=result)
+        if code == 126:
             return code, text
         if code:
             failed.append("FAILED %s (run alone)\n%s" % (test, text[:1500]))
@@ -890,96 +860,38 @@ def recheck_alone(tests, path: str, timeout: float, env: dict = None, cancel=Non
     return (1, "\n".join(failed)) if failed else (0, "")
 
 
-def gate_step_reuse(out: str, command: str, env_digest: str, tree_before: str, tree_after: str) -> tuple:
-    """`((code, text) or None, why)`: the result of the gate step that ran exactly `command`, to stand
-    in for the task's Verification instead of a second run of the same thing. Only a step that ran
-    for real (no cache hit, no reused evidence) and completed (ok or failed), on the tree state the
-    Verification would run on (unchanged across the gate, `tree_before == tree_after`), with the same
-    gate environment (`envDigest` of the report). `why` names the step reused, or why the one that
-    matched was not; `(None, "")` when no gate step ran that command."""
-    try:
-        data = json.loads(out or "")
-        report = data["report"]
-        results = report["results"]
-    except (ValueError, KeyError, TypeError):
-        return None, ""
-    matches = [r for r in results.values() if isinstance(r, dict) and r.get("slot") in _gate.GATE_SLOTS
-               and (r.get("executedCommand") or r.get("command") or "").strip() == command.strip()]
-    if not matches:
-        return None, ""
-    step = matches[0]
-    name = step.get("slot")
-    if step.get("outcome") not in (_verify.OUTCOME_OK, _verify.OUTCOME_FAILED):
-        return None, "gate step %s did not complete (%s)" % (name, step.get("outcome"))
-    if step.get("reusedEvidence"):
-        return None, ("gate step %s was itself reused by the execution engine; the acceptance Verification "
-                      "needs a run" % name)
-    if not report.get("envDigest"):
-        return None, "the gate report does not bind its environment (no envDigest)"
-    if report.get("envDigest") != env_digest:
-        return None, "gate step %s ran with a different gate environment" % name
-    if not tree_before or not tree_after:
-        return None, "the worktree's tree state is unknown"
-    if tree_before != tree_after:
-        return None, "the worktree changed while the gate ran (gate step %s judged another state)" % name
-    if step.get("outcome") == _verify.OUTCOME_OK:
-        return (0, ""), "verification reused gate step %s (same command, tree state and env)" % name
-    lines = step.get("errorLines") or step.get("outputHead") or ["exit %s" % step.get("exitCode")]
-    return (1, "\n".join(str(x) for x in lines)), (
-        "verification reused gate step %s (same command, tree state and env): it failed" % name)
-
-
 def _verification_block(command: str, code: int, text: str) -> str:
     return "task verification [%s] exit=%s $ %s\n%s" % (
         "failed" if code == 1 else "could not run", code, command, text)
 
 
-def run_deferred(commands, path: str, timeout: float, env: dict, gate_out: str, tree_before: str, *,
+def run_deferred(commands, path: str, timeout: float, env: dict, *,
                  cancel=None, say: Callable = lambda text: None) -> dict:
     """The candidate-level commands the done tasks deferred, run once each, in order, on the worktree
-    after its full gate passed. A command the gate just ran uncached on this very tree (gate_step_reuse)
-    is not run again. Stops at the first that is not green.
+    after its full gate passed. Stops at the first that is not green.
 
-    `{"code", "reason", "checks", "waiting", "ran", "reused"}`: `code` 0 when every command passed (or was
-    reused), 1 red, 126 could not run (`waiting` when the execution queue did not admit it); `ran` is
-    `["exit N $ command"]`, `reused` what stood in for a run."""
-    done = {"code": 0, "reason": "", "checks": None, "waiting": False, "ran": [], "reused": []}
-    resolved = _detect.resolve(path, facts=False)
-    execution = _execution.settings(resolved)
-    digest, seen = _gate_run.digest(env or {}), set()
+    `{"code", "reason", "checks", "ran"}`: `code` 0 when every command passed, 1 red, 126 could not
+    run; `ran` is `["exit N $ command"]`."""
+    done = {"code": 0, "reason": "", "checks": None, "ran": []}
+    seen = set()
     for command in commands:
         command = (command or "").strip()
         key = _vscope.normalize(command)
         if not key or key in seen:
             continue
         seen.add(key)
-        reused, why = gate_step_reuse(gate_out, command, digest, tree_before,
-                                      _gate_cache.tree_state(path) if tree_before else "")
-        if reused is not None and reused[0] == 0:
-            done["reused"].append("%s: %s" % (command, why))
-            say("deferred verification not run again: %s" % why)
-            continue
-        governed, report, result = False, {}, {}
+        result = {}
         try:
-            slot = _execution.verification_slot(execution, resolved.get("commands") or {}, command)
-            governed = bool(_execution.mode_for(execution, slot))
-            code, text = call_with(run_task_verification, command, path, timeout, env=env, execution=execution,
-                                   execution_slot=slot, cancel=cancel, execution_report=report, result=result)
-        except ValueError as exc:
-            governed, code, text = True, 126, "could not run: %s" % exc
-        except OSError as exc:
+            code, text = call_with(run_task_verification, command, path, timeout, env=env, cancel=cancel,
+                                   result=result)
+        except (ValueError, OSError) as exc:
             code, text = 126, "could not run: %s" % exc
         say("deferred verification exit %s $ %s" % (code, command))
         done["ran"].append("exit %s $ %s" % (code, command))
         if code == 0:
             continue
         block = _verification_block(command, code, text)
-        if code == _execution.QUEUE_EXIT or (code == 126 and (governed or (cancel is not None and cancel.is_set()))):
-            done["waiting"] = code == _execution.QUEUE_EXIT
-            done.update(code=126, checks=["blocked"], reason=(
-                _execution.queue_detail([dict(report, slot="verification")]) if done["waiting"]
-                else block[:_FAILURE_CAP]))
-        elif code == 126:
+        if code in (126, _execution.QUEUE_EXIT):  # not run (or never admitted): the owner, not a fix
             done.update(code=126, checks=["blocked"], reason=block[:_FAILURE_CAP])
         else:
             done.update(code=1, checks=[verification_kind(result, text)], reason=block[:_FAILURE_CAP])
@@ -2037,7 +1949,6 @@ class _Driver:
         root, say = getattr(self, "root", ""), self.say
         log, change = self.gate_log_path(), getattr(self, "change", "")
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
-        wait_inputs = dict(((getattr(self.state, "repo_waits", None) or {}).get(repo) or {}).get("inputs") or {})
         options = {"tier": "full"}
         handoff, owned = "", False
         # Read from the state, not only from the action: a gate restarted after a kill (resume) or by
@@ -2068,35 +1979,28 @@ class _Driver:
         def job(cancel=None):
             if not path:
                 return sd.RepoGateVerdict(repo, 126, "no worktree is recorded for %s" % repo, recheck)
-            revalidated = revalidate_wait(path, wait_inputs)
-            if revalidated:
-                say("%s full gate: %s" % (repo, revalidated))
             if recheck:
                 code, text = call_with(recheck_alone, recheck, path, timeout, env, cancel=cancel)
                 say("%s failing tests run alone: %s" % (repo, {0: "all pass", 1: "some still fail"}.get(
                     code, "could not run")))
-                waiting = code == _execution.QUEUE_EXIT
-                return sd.RepoGateVerdict(repo, 126 if waiting else code, text, recheck, waiting,
-                                          inputs=wait_snapshot(path) if waiting else {})
+                return sd.RepoGateVerdict(repo, code, text, recheck)
             # Candidate-level commands the tasks deferred run here only when this gate is the repo's
-            # whole verification; the tree state around the gate lets one of its steps stand in for one.
+            # whole verification.
             own_run = bool(deferred) and not owned
-            tree_before = _gate_cache.tree_state(path) if own_run else ""
             try:
                 code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, **options)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             say("%s %s gate exit %s" % (repo, options["tier"], code))
             summary = _gate_log.summarize(out)
-            waiting = code == 126 and _execution.admission_waiting(summary["slots"])
             checks = red_checks(out) if code else None
-            reason = _execution.queue_detail(summary["slots"]) if waiting else (failure_detail(out) if code else "")
+            reason = failure_detail(out) if code else ""
             ran = {}
             if own_run and code == 0:
-                ran = run_deferred(deferred, path, timeout, env, out, tree_before, cancel=cancel,
+                ran = run_deferred(deferred, path, timeout, env, cancel=cancel,
                                    say=lambda text: say("%s %s" % (repo, text)))
                 if ran["code"]:
-                    code, waiting, reason, checks = ran["code"], ran["waiting"], ran["reason"], ran["checks"]
+                    code, reason, checks = ran["code"], ran["reason"], ran["checks"]
                 elif ran["ran"]:
                     say("%s full gate green; the deferred verification ran once: %s" % (repo, "; ".join(ran["ran"])))
             if owned and deferred and code == 0:
@@ -2107,24 +2011,16 @@ class _Driver:
                 entry.setdefault("tier", options["tier"])
                 if not entry["slots"] and code and not ran.get("code"):
                     entry["error"] = (out or "")[-300:]
-                if revalidated:
-                    entry["waitInputs"] = revalidated
                 if handoff:
                     entry["handoff"] = handoff
-                if waiting:
-                    entry["admission"] = reason if ran.get("waiting") else _execution.queue_detail(summary["slots"])
                 if checks:
                     entry["checks"] = checks
                 if owned and deferred:
                     entry["certificationOwns"] = deferred
                 if ran.get("ran"):
                     entry["deferredRun"] = ran["ran"]
-                if ran.get("reused"):
-                    entry["deferredReused"] = ran["reused"]
                 _gate_log.append(log, entry)
-            return sd.RepoGateVerdict(repo, code, reason, admission_waiting=waiting,
-                                      inputs=wait_snapshot(path) if waiting else {},
-                                      checks=checks,
+            return sd.RepoGateVerdict(repo, code, reason, checks=checks,
                                       deferred_to_certification=list(deferred) if owned and code == 0 else [])
         return job
 
@@ -2162,7 +2058,6 @@ class _Driver:
         plan_file = getattr(self.state, "plan_path", "")
         launch_head = getattr(task, "launch_head", "")
         inherited = self.root_protected()
-        wait_inputs = dict((getattr(task, "admission_wait", None) or {}).get("inputs") or {})
 
         def job(cancel=None):
             held, flagged, vchecks, policy = [], False, [], []
@@ -2170,12 +2065,6 @@ class _Driver:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
             if no_base:
                 return sd.GateVerdict(task_id, 126, no_base, dispatch_id)
-            revalidated = revalidate_wait(path, wait_inputs)
-            if revalidated:
-                say("%s gate: %s" % (task_id, revalidated))
-            # The tree state around the gate: a step that ran the Verification's very command on it
-            # stands in for a second run (gate_step_reuse).
-            tree_before = _gate_cache.tree_state(path) if verification.strip() else ""
             try:
                 code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, **tier)
             except OSError as exc:
@@ -2190,9 +2079,6 @@ class _Driver:
                 entry["base"], entry["baseReason"] = tier["base"], base_why
             if scope_why:
                 entry["scope"] = scope_why
-            if revalidated:
-                entry["waitInputs"] = revalidated
-            waiting = code == 126 and _execution.admission_waiting(entry["slots"])
             if not entry["slots"] and code:
                 entry["error"] = (out or "")[-300:]
             if cancel is not None and cancel.is_set():
@@ -2241,44 +2127,21 @@ class _Driver:
             elif runnable and sequence:
                 for command in sequence:
                     # The task's own check, not only the project's: done needs both.
-                    execution = _execution.settings(resolved)
-                    governed = execution is not None
-                    verification_execution, vresult = {}, {}
-                    reused, why_reuse = gate_step_reuse(out, command, _gate_run.digest(env or {}), tree_before,
-                                                        _gate_cache.tree_state(path) if tree_before else "")
-                    if why_reuse:
-                        entry["verificationReuse"] = why_reuse if reused is not None else "not reused: %s" % why_reuse
-                        say("%s %s" % (task_id, why_reuse if reused is not None else "verification not reused: %s"
-                                       % why_reuse))
+                    vresult = {}
                     try:
-                        slot = _execution.verification_slot(execution, resolved.get("commands") or {}, command)
-                        governed = bool(_execution.mode_for(execution, slot))
-                        if reused is not None:
-                            vcode, vtext = reused
-                        else:
-                            vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
-                                                     execution=execution, execution_slot=slot, cancel=cancel,
-                                                     execution_report=verification_execution, result=vresult)
-                    except ValueError as exc:
-                        governed = True
-                        vcode, vtext = 126, "could not run: %s" % exc
-                    except OSError as exc:
+                        vcode, vtext = call_with(run_task_verification, command, path, timeout, env=env,
+                                                 cancel=cancel, result=vresult)
+                    except (ValueError, OSError) as exc:
                         vcode, vtext = 126, "could not run: %s" % exc
                     say("%s verification exit %s" % (task_id, vcode))
                     entry["verification"] = "exit %s $ %s" % (vcode, command)
                     if multi:
                         entry.setdefault("verifications", []).append(entry["verification"])
-                    if verification_execution:
-                        entry["verificationExecution"] = verification_execution
-                    if vcode == _execution.QUEUE_EXIT or (
-                            vcode == 126 and (governed or multi or (cancel is not None and cancel.is_set()))):
+                    if vcode == 126 and (multi or (cancel is not None and cancel.is_set())):
                         vchecks = ["blocked"]
                         block = _verification_block(command, vcode, vtext)
                         if code == 0:
-                            waiting = vcode == _execution.QUEUE_EXIT
                             code, detail = 126, block[:_FAILURE_CAP]
-                            if waiting:
-                                detail = _execution.queue_detail([dict(verification_execution, slot="verification")])
                         else:
                             detail = _fit_blocks([("gate", detail.split("\n")),
                                                   (block.split("\n", 1)[0], block.split("\n")[1:])], _FAILURE_CAP)
@@ -2296,15 +2159,12 @@ class _Driver:
                         detail = failure_detail(out)
                         entry.update(_gate_log.summarize(out), tier="default", gateExit=code,
                                      scope="its Verification could not run: the full gate decided")
-                        # That full gate may itself meet no capacity: a mechanical wait, not a setup question.
-                        waiting = code == 126 and _execution.admission_waiting(entry["slots"])
                     elif vcode == 126:
-                        # Outside admission policy a verification that cannot run leaves the decision to the gate.
+                        # A single verification that cannot run leaves the decision to the gate.
                         say("%s verification could not run ($ %s): %s; the gate alone decides"
                             % (task_id, command, (vtext or "").splitlines()[0] if vtext else "not invocable"))
                     elif vcode != 0:
-                        if reused is None:  # a reused step is already among the gate's own checks
-                            vchecks = [verification_kind(vresult, vtext)]
+                        vchecks = [verification_kind(vresult, vtext)]
                         block = _verification_block(command, vcode, vtext)
                         if code == 0:
                             code, detail = vcode, block[:_FAILURE_CAP]
@@ -2358,15 +2218,10 @@ class _Driver:
             checks = (red_checks(out) if gate_code else []) + vchecks + policy if code else None
             if checks:
                 entry["checks"] = checks
-            if waiting and code == 126 and entry["slots"] and _execution.admission_waiting(entry["slots"]):
-                detail = _execution.queue_detail(entry["slots"])
-            if waiting:
-                entry["admission"] = detail[:300]
             if log:
                 _gate_log.append(log, dict(entry, exit=code))
             return sd.GateVerdict(task_id, code, detail, dispatch_id, touched=attempt_touched(path, launch_head),
                                   unresolved=held if code == 0 else [], outside_flagged=flagged,
-                                  admission_waiting=waiting, inputs=wait_snapshot(path) if waiting else {},
                                   checks=checks,
                                   deferred=list(deferred))
         return job
@@ -2592,12 +2447,6 @@ class _Driver:
     def apply_answers(self):
         """Resolve, as the coordinator, the gates the owner answered through `rein answer` (the mailbox)."""
         answers = ss.read_answers(self.root, self.change)
-        for a in [a for a in answers if a["gate"] == ss.STOP_WAIT]:
-            ss.drop_answer(self.root, self.change, a["gate"])
-            kind, _, name = a["resolution"].partition(":")
-            self.say("the owner stopped the automatic capacity wait (%s)" % (a["resolution"] or "all"))
-            self.feed(sd.WaitCancelled(task_id=name if kind == "task" else "", repo=name if kind == "repo" else ""))
-        answers = [a for a in answers if a["gate"] != ss.STOP_WAIT]
         if not answers:
             return
         try:
@@ -2770,7 +2619,7 @@ class _Driver:
             self.feed(event)
         # After the feed above: a recovered task's worker is held by `gating`, or already released.
         held = {t.dispatch_id for t in self.state.tasks.values()
-                if t.dispatch_id and t.status in ("running", "gating", "gated", sd.WAITING)}
+                if t.dispatch_id and t.status in ("running", "gating", "gated")}
         for row in rows:
             action = (row.get("projection") or {}).get("nextAction")
             kind = action.get("kind") if isinstance(action, dict) else ""
@@ -2815,14 +2664,6 @@ class _Driver:
         covered = {g.get("task_id") for g in list(self.state.gates.values()) + self.state.pending_gates}
         for t in self.state.tasks.values():
             if t.status == "gated" and t.id not in covered:
-                if (getattr(t, "admission_wait", None) or {}).get("gate") == "admission":
-                    # It was waiting for execution capacity (its owner gate was lost): a wait again, never
-                    # a "timeout" whose retry would start a new implementer. The clock re-checks the budget.
-                    t.status = sd.WAITING
-                    t.admission_wait = {k: v for k, v in t.admission_wait.items() if k != "gate"}
-                    t.admission_wait["next_at"] = 0.0
-                    self.say("%s: restored its capacity wait (no new worker)" % t.id)
-                    continue
                 if getattr(t, "check_blocked", ""):
                     self.state.pending_gates.append({
                         "task_id": t.id, "kind": "task_gate", "message_id": "",
@@ -2842,11 +2683,6 @@ class _Driver:
                     question = "Task %s was waiting on a decision that was lost. Retry it, or skip it?" % t.id
                 self.state.pending_gates.append({
                     "task_id": t.id, "kind": kind, "message_id": "", "options": options, "question": question})
-        for repo, status in list(self.state.repo_gates.items()):
-            if status == "admission" and not any(g.get("kind") == "admission" and g.get("repo") == repo
-                                                 for g in list(self.state.gates.values()) + self.state.pending_gates):
-                self.state.repo_gates[repo] = sd.WAITING  # its owner gate was lost: wait again
-                self.state.repo_waits[repo] = dict(self.state.repo_waits.get(repo) or {}, next_at=0.0)
         if self.state.phase == "braked" and not any(
                 g.get("kind") == "brake" for g in list(self.state.gates.values()) + self.state.pending_gates):
             self.state.pending_gates.append({
@@ -3019,29 +2855,6 @@ class _Driver:
         return 0 if ok else 1
 
 
-def stop_wait(root: str, change: str, task: str = "", repo: str = "", now: Callable[[], float] = time.time) -> int:
-    """`rein ship <change> --stop-wait [--task T | --repo R]`: queue the control that stops the
-    automatic capacity waits of a running driver; each one it names becomes the owner's admission
-    gate (retry | skip), with what the wait saw."""
-    root = os.path.abspath(root)
-    if not os.path.exists(ss.state_path(root, change)):
-        print("ship: no ship run for %r under %s" % (change, root))
-        return 1
-    resolution = "task:%s" % task if task else ("repo:%s" % repo if repo else "all")
-    ss.write_answer(root, change, ss.STOP_WAIT, resolution, now())
-    print("ship: queued: the driver stops the automatic capacity wait (%s) and asks you instead" % resolution)
-    return 0
-
-
-def _ancestor_of(path: str, ancestor: str, descendant: str) -> bool:
-    try:
-        proc = subprocess.run(["git", "-C", path, "merge-base", "--is-ancestor", ancestor, descendant],
-                              capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0
-
-
 def default_base_ref(path: str) -> tuple:
     """`(ref, why)`: the ref of the project's integration branch in the checkout `path`, for a repo Orca
     reports no worktreeBaseRef for; `("", why)` when it cannot be decided. Never a guessed branch."""
@@ -3049,104 +2862,6 @@ def default_base_ref(path: str) -> tuple:
         return "", "no checkout of the repo is known"
     decided = _ready.resolve_branch(path)
     return decided["ref"], ("" if decided["ref"] else decided["reason"])
-
-
-def recorded_change_base(state, repo: str, path: str) -> str:
-    """Where the change starts in `repo`, as the run recorded it: the oldest of `change_bases` and the
-    gate bases of the repo's tasks -- the one every other is built on (a run upgraded mid-way recorded
-    `change_bases` only at a later launch). With no such one, `change_bases`, else the first gate base in
-    plan order. "" when the run recorded neither."""
-    recorded = (getattr(state, "change_bases", None) or {}).get(repo, "")
-    candidates = [recorded] if recorded else []
-    for task in (state.tasks or {}).values():
-        sha = getattr(task, "gate_base", "") or getattr(task, "launch_head", "")
-        if getattr(task, "repo", "") == repo and sha and sha not in candidates:
-            candidates.append(sha)
-    if len(candidates) > 1 and path:
-        for sha in candidates:
-            if all(_ancestor_of(path, sha, other) for other in candidates if other != sha):
-                return sha
-    return candidates[0] if candidates else ""
-
-
-def change_commits(path: str, base: str, head: str):
-    """The non-merge commits on the first-parent line from `base` to `head`: what the change itself
-    committed (a worker that only pulled the integration branch committed none). None when git cannot say."""
-    try:
-        proc = subprocess.run(["git", "-C", path, "rev-list", "--no-merges", "--first-parent",
-                               "%s..%s" % (base, head), "--"], capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return [line for line in proc.stdout.splitlines() if line.strip()]
-
-
-def delivery_status(root: str, change: str, client=None, driver_alive=None) -> int:
-    """`rein ship <change> --status`: where the change is now (delivery.py), per repo. Asks the
-    project's queue (`<certifier command> status <change>`), else proves integration by ancestry in
-    origin/<integration branch>; never calls an approval or a queue entry integrated. The ship state
-    is updated only when no driver runs it."""
-    root = os.path.abspath(root)
-    path = ss.state_path(root, change)
-    try:
-        state = ss.load(path)
-    except ss.ShipStateCorrupt as exc:
-        print("ship: %s" % exc)
-        return 1
-    if state is None:
-        print("ship: no ship run for %r under %s" % (change, root))
-        return 1
-    checkouts, base_refs = {}, {}
-    if client is not None:
-        try:
-            listed = [r for r in client.repo_list().get("repos") or [] if isinstance(r, dict)]
-            checkouts = {r.get("displayName"): str(r.get("path") or "") for r in listed}
-            base_refs = {r.get("displayName"): str(r.get("worktreeBaseRef") or "") for r in listed}
-        except OrcaError:
-            checkouts = {}
-    approved = state.audit_result == "approved"
-    floor = state.delivery or ("implemented" if sd._all_done(state) else "")
-    lines = []
-    for repo, wt in sorted(state.worktree_paths.items()):
-        here = wt if wt and os.path.isdir(wt) else checkouts.get(repo, "")
-        # The commits the run ended with, not whatever the worktree holds now (it may have been reset
-        # or moved on since); the live HEAD only for a run that has not recorded its end.
-        recorded = state.delivery_heads.get(repo, "")
-        head = recorded or (head_sha(wt) if wt and os.path.isdir(wt) else "")
-        repo_floor = (state.delivery_repos.get(repo) or {}).get("state") or floor
-        if not here or not head:
-            lines.append((repo, repo_floor, "no checkout or commit to check (the worktree is gone and Orca "
-                                            "names no checkout)"))
-            continue
-        # The base the run recorded, never the live base ref alone: once the change is integrated,
-        # that ref contains the head and the check below could never pass.
-        change_base = (recorded_change_base(state, repo, here) or state.integration_bases.get(repo, "")
-                       or _ready.base_commit(here, base_refs.get(repo) or default_base_ref(here)[0]))
-        if change_base and _ready.base_commit(here, head) == _ready.base_commit(here, change_base):
-            lines.append((repo, repo_floor, "the recorded head %s is the change's base: no commit of the "
-                                            "change to prove integrated" % head[:12]))
-            continue
-        if change_base and change_commits(here, change_base, head) == []:
-            lines.append((repo, repo_floor, "no commit of the change between its base %s and the recorded head "
-                                            "%s (only merges on its first-parent line): nothing to prove "
-                                            "integrated" % (change_base[:12], head[:12])))
-            continue
-        base = state.integration_bases.get(repo, "") if approved else ""
-        found, detail = _delivery.repo_delivery(here, head, base, change, repo_floor)
-        lines.append((repo, found, detail))
-    overall = _delivery.least([s for _r, s, _d in lines]) or floor
-    note = "" if approved or _delivery.rank(overall) < _delivery.rank("integrated") else         " (audit %s)" % (state.audit_result or "not approved")
-    print("delivery %s: %s%s" % (change, _delivery.label(overall), note))
-    for repo, found, detail in lines:
-        print("  %s: %s -- %s" % (repo, found or "unknown", detail))
-    alive = driver_alive if driver_alive is not None else (lambda c: _watch.driver_alive(c, root=root))
-    if state.phase == "done" and not alive(change):
-        state.delivery = overall
-        for repo, found, detail in lines:
-            state.delivery_repos[repo] = {"state": found, "detail": detail[:300]}
-        ss.save(state, path)
-    return 0
 
 
 def ship_tab_title(change: str) -> str:

@@ -193,13 +193,6 @@ class RepoGate(Base):
         self.assertNotIn("certificationOwns", entry)
         self.assertTrue(any("the deferred verification ran once" in s for s in self.said))
 
-    def test_a_command_the_full_gate_just_ran_for_real_on_the_same_tree_is_not_run_again(self):
-        verdict = self.run_repo(["mise run test", "mise run verify"], out=gate_report("mise run test"))
-        self.assertEqual((verdict.exit_code, self.ran), (0, ["mise run verify"]))
-        [entry] = self.entries()
-        self.assertIn("reused gate step test", entry["deferredReused"][0])
-        self.assertEqual(entry["deferredRun"], ["exit 0 $ mise run verify"])
-
     def test_a_gate_step_the_engine_reused_does_not_stand_in_for_the_run(self):
         self.run_repo(["mise run test"], out=gate_report("mise run test", reused=True))
         self.assertEqual(self.ran, ["mise run test"])
@@ -239,16 +232,15 @@ class RepoGate(Base):
         self.assertEqual(self.entries()[0]["deferredRun"], ["exit 1 $ mise run verify"])
         self.assertEqual(self.entries()[0]["exit"], 1)
 
-    def test_a_queue_timeout_waits_like_the_gate(self):
-        self.results["mise run verify"] = (ship._execution.QUEUE_EXIT, "")
+    def test_a_queue_timeout_is_a_command_that_could_not_run(self):
+        self.results["mise run verify"] = (75, "")
         verdict = self.run_repo(["mise run verify"])
-        self.assertEqual((verdict.exit_code, verdict.admission_waiting), (126, True))
-        self.assertTrue(verdict.inputs)
+        self.assertEqual(verdict.exit_code, 126)
 
     def test_a_command_that_cannot_run_is_126(self):
         self.results["mise run verify"] = (126, "mise: command not found")
         verdict = self.run_repo(["mise run verify"])
-        self.assertEqual((verdict.exit_code, verdict.admission_waiting), (126, False))
+        self.assertEqual(verdict.exit_code, 126)
         self.assertIn("could not run", verdict.reason)
 
     def test_a_red_gate_runs_no_deferred_command(self):

@@ -100,9 +100,6 @@ class TaskState:
     # rejected or unresolved: every retry is judged against it, so a new snapshot never makes that
     # write the baseline. Cleared when the task closes clean or the owner accepts it.
     outside_held: dict = field(default_factory=dict)
-    # The automatic wait of this task's gate for execution capacity (status "waiting"): `since`,
-    # `attempts`, `next_at`, `reason` and the `inputs` (head, tree) it started on. Survives restarts.
-    admission_wait: dict = field(default_factory=dict)
     # The candidate-level commands of this task's Verification (verification_scope.split) its gate
     # did not run: the repo gate runs them once, or the integration's certification owns them.
     # Set by each green gate verdict; never a pass of this task.
@@ -195,9 +192,6 @@ class ShipState:
     repo_gate_reds: dict = field(default_factory=dict)
     # Repos whose full gate already ran again by itself after an infrastructure failure.
     repo_rechecked: list = field(default_factory=list)
-    # `{repo: wait}` of each full gate waiting for execution capacity (repo_gates "waiting"), as
-    # TaskState.admission_wait, plus the `recheck` it re-runs.
-    repo_waits: dict = field(default_factory=dict)
     # Where the change is (delivery.py): implemented -> reviewed -> queued -> verifying -> integrated
     # -> published; "" before every task is done. `delivery_repos` = {repo: {"state", "detail"}};
     # `delivery_heads` = {repo: the worktree HEAD at the end}, the commits an ancestry proof checks.
@@ -232,11 +226,6 @@ def answers_dir(repo_root: str, change: str) -> str:
 
 def _answer_file(repo_root: str, change: str, gate_id: str) -> str:
     return os.path.join(answers_dir(repo_root, change), re.sub(r"[^A-Za-z0-9._-]", "_", gate_id) + ".json")
-
-
-# The queued control that stops automatic capacity waits (`rein ship <change> --stop-wait`): its
-# resolution is "task:<id>", "repo:<name>" or "all". Not an Orca gate: the driver applies it.
-STOP_WAIT = "stop-wait"
 
 
 def write_answer(repo_root: str, change: str, gate_id: str, resolution: str, now: float) -> str:
