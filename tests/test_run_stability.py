@@ -223,9 +223,9 @@ class SetupTroubleInALongOutput(unittest.TestCase):
             fh.write("cat out.txt; exit 1\n")
         with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
             json.dump({"stack": "python", "commands": {
-                "lint": "", "typecheck": "", "test": "true", slot: "sh c.sh"}}, fh)
+                "lint": "", "typecheck": "", "test": "echo ok", slot: "sh c.sh"}}, fh)
         with mock.patch.dict(os.environ, {"REIN_GATE_LOG_DIR": os.path.join(root, "log")}):
-            _, out = ship.default_gate_runner(root, True, 30)
+            _, out = ship.default_gate_runner(root, 30)
         return ship.red_checks(out)
 
     def test_an_echoed_local_binary_is_no_setup_trouble(self):
@@ -266,7 +266,7 @@ class RerunOnlyTheCheck(unittest.TestCase):
     def test_a_failing_test_the_environment_breaks_alone_proves_nothing(self):
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
-                json.dump({"commands": {"test": "true", "testOne": "sh {target}"}}, fh)
+                json.dump({"commands": {"test": "echo ok", "testOne": "sh {target}"}}, fh)
             for name, body in (("down.sh", "echo '%s'; exit 1" % REFUSED), ("bug.sh", "echo 'AssertionError: x'; exit 1")):
                 with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
                     fh.write(body + "\n")

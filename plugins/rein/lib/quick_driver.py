@@ -929,8 +929,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     commands = resolved.get("commands") or {}
     change = "quick-" + os.path.basename(workspace)
     rounds = int(record.get("audit_rounds") or 0)
-    policy = _risk.read(_risk.base_config(workspace, record["base_sha"]) or resolved)  # the base's, not the change's
-    risky = policy["mode"] != "never" and (policy["mode"] == "always" or quick.needs_audit(changed, policy["extra"]))
+    review = _risk.read(_risk.base_config(workspace, record["base_sha"]) or resolved)  # the base's, not the change's
+    risky = review["mode"] != "never" and (review["mode"] == "always" or quick.needs_audit(changed, review["extra"]))
     handoff, handoff_why = ((), "a risky change is audited and gated here") if risky else \
         _ready.resolve(workspace, record["base_sha"])
     handoff_base = record["base_sha"] if handoff else ""

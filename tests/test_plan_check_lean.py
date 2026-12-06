@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 
 import plan  # noqa: E402
 import plan_check  # noqa: E402
-import verification_scope  # noqa: E402
 
 BLOCKING = "BLOCKING"
 
@@ -171,15 +170,16 @@ class VerificationLines(unittest.TestCase):
         found = mech(task("T001", extra="  - Verification [full]: `pnpm validate`"))
         self.assertEqual([f for f in found if f["classId"] == plan_check.FIELD_CLASS], [])
 
-    def test_full_on_a_target_or_prose_is_important(self):
+    def test_full_on_a_target_or_prose_blocks_because_nothing_can_ever_run_it(self):
+        # `rein status` requires every `[full]` line: one that is not a command is owed forever.
         for extra in ("  - Verification [full]: tests/a.py", "  - Verification [full]: look at it",
                       "  - Verification [full]:"):
             found = [f for f in mech(task("T001", extra=extra)) if f["classId"] == plan_check.FIELD_CLASS]
-            self.assertEqual([f["severity"] for f in found], ["IMPORTANT"], extra)
-            self.assertIn("applies to commands", found[0]["text"])
+            self.assertEqual([f["severity"] for f in found], ["BLOCKING"], extra)
+            self.assertIn("owes it forever", found[0]["text"])
 
-    def test_none_of_these_ever_blocks(self):
-        found = mech(task("T001", verification="run it", extra="  - Verification [full]: tests/a.py"))
+    def test_prose_on_the_task_tier_never_blocks(self):
+        found = mech(task("T001", verification="run it"))
         self.assertEqual(blocking(found), [])
 
 
@@ -387,7 +387,7 @@ class Targets(unittest.TestCase):
         self.assertEqual(tasks["T003"]["verification"], 'rg -q "CashCloseResponseV2" openapi/shop.yaml')
 
 
-class Heavy(unittest.TestCase):
+class CandidateLevel(unittest.TestCase):
     PLAN = """- [ ] T001 a
   - Verification: `pnpm validate`
   - Acceptance:
@@ -421,17 +421,17 @@ class Heavy(unittest.TestCase):
     def found(self):
         return plan_check.candidate_findings(self.PLAN, self.root)
 
-    def test_a_heavy_command_on_a_task_tier_line_is_the_candidate_finding_with_a_suggestion(self):
-        self.config({"gate": {"heavy": ["pnpm  validate", "mise run ci"]}})
+    def test_a_task_tier_line_that_is_a_repo_command_is_the_candidate_finding_with_a_suggestion(self):
+        self.config({"commands": {"test": "pnpm  validate"}, "gate": {"fullVerify": ["mise run ci"]}})
         found = self.found()
         self.assertEqual([f["taskId"] for f in found], ["T001", "T004"])
         self.assertEqual({f["severity"] for f in found}, {"IMPORTANT"})
         self.assertEqual({f["classId"] for f in found}, {plan_check.CANDIDATE_CLASS})
-        self.assertIn("`Verification [full]:`", found[0]["text"])
+        self.assertIn("candidate-level", found[0]["text"])
         self.assertIn("mise run ci", found[1]["text"])
 
     def test_a_full_tier_line_is_never_flagged(self):
-        self.config({"gate": {"heavy": ["pnpm validate"]}})
+        self.config({"commands": {"test": "pnpm validate"}})
         self.assertNotIn("T002", [f["taskId"] for f in self.found()])
         self.assertNotIn("T003", [f["taskId"] for f in self.found()])
 
@@ -439,25 +439,10 @@ class Heavy(unittest.TestCase):
         self.config({"commands": {"test": "mise run ci"}})
         found = self.found()
         self.assertEqual([f["taskId"] for f in found], ["T004"])
-        self.assertNotIn("gate.heavy", found[0]["text"])
 
-    def test_it_is_an_exact_match_and_only_a_list_of_commands(self):
-        self.config({"gate": {"heavy": ["pnpm", "pnpm validate --fast", 7, None, ""]}})
+    def test_gate_heavy_is_no_longer_read(self):
+        self.config({"gate": {"heavy": ["pnpm validate", "mise run ci"]}})
         self.assertEqual(self.found(), [])
-        self.config({"gate": {"heavy": "pnpm validate"}})
-        self.assertEqual([f["taskId"] for f in self.found()], ["T001"])
-
-    def test_it_is_a_candidate_command_for_the_scope_split_and_a_template_is_never_one(self):
-        resolved = {"gate": {"heavy": ["pnpm validate", "pytest {tests}"]}}
-        self.assertEqual(verification_scope.heavy_commands(resolved), ["pnpm validate"])
-        self.assertEqual(verification_scope.split("pnpm   validate", resolved), ("", ["pnpm   validate"]))
-        self.assertEqual(verification_scope.heavy_commands({}), [])
-        self.assertEqual(verification_scope.heavy_commands({"gate": {"heavy": 3}}), [])
-
-    def test_the_resolved_config_carries_the_key_through_detect(self):
-        import detect
-        self.config({"gate": {"heavy": ["pnpm validate"]}})
-        self.assertEqual(detect.resolve(self.root)["gate"]["heavy"], ["pnpm validate"])
 
 
 if __name__ == "__main__":

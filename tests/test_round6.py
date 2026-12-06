@@ -30,7 +30,31 @@ import ship_state  # noqa: E402
 from test_guard import commit as _commit, make_repo, run_git  # noqa: E402
 from test_guard_outside import write  # noqa: E402
 from test_quick_driver import DoneCase, TERMINAL, _AuditOrca  # noqa: E402
-from test_ship import Drained, FakeOrca, ShipCase, scripted_gate  # noqa: E402
+from test_ship import Drained, FakeOrca, scripted_gate  # noqa: E402
+from test_ship import ShipCase as _ShipCase, _git_base  # noqa: E402
+import gate  # noqa: E402
+
+
+class ShipCase(_ShipCase):
+    """An auditor that reviews everything the change touched, as a 3.0 review must: the worktrees here carry
+    task commits and edits on top of their base, so the base is the one REIN computes (`origin/develop`)
+    and every changed file is declared."""
+
+    def approve_audit(self, verdict="APPROVED", findings=(), root=None):
+        def hook():
+            where = root or self.wtpath("proxima-api")
+            os.makedirs(where, exist_ok=True)
+            fallback = _git_base(where)  # a plain folder becomes a repo with one commit
+            with open(os.path.join(where, "reviewed.txt"), "w", encoding="utf-8") as fh:
+                fh.write("x")
+            try:
+                changed = gate.required_changes(where, gate.review_base(where))["files"]
+                base = ""
+            except gate.Undeterminable:
+                changed, base = ["reviewed.txt"], fallback
+            gate.record_review(where, "demo", verdict, changed, list(findings), "reviewer-1", base=base)
+        return hook
+
 
 def _clone_works():
     with tempfile.TemporaryDirectory() as root:
@@ -252,8 +276,8 @@ class QuickAudit(DoneCase):
         self.make_repo(outside_before=self.before)
         self.write("src/auth/login.ts", "v2\n")
 
-    def auditor(self, *effects):
-        approve = self.reviewer("APPROVED")
+    def auditor(self, *effects, files=("src/auth/login.ts",)):
+        approve = self.reviewer("APPROVED", files=files)  # a file the auditor edits is part of what changed
 
         def play():
             for effect in effects:
@@ -281,7 +305,8 @@ class QuickAudit(DoneCase):
 
     def test_an_auditor_that_edits_the_gate_config_never_gives_green(self):
         self.risky()
-        orca = _AuditOrca(on_start=self.auditor(lambda: self.write("flow.config.json", '{"commands": {}}\n')))
+        orca = _AuditOrca(on_start=self.auditor(lambda: self.write("flow.config.json", '{"commands": {}}\n'),
+                                                       files=("src/auth/login.ts", "flow.config.json")))
         code, _, _ = self.done(orca=orca, env=TERMINAL)
         self.assertEqual(code, 1, self.text())
         self.assertIn("the auditor changed flow.config.json", self.text())
@@ -738,8 +763,8 @@ class QuickAuditRound6b(DoneCase):
         self.admin = os.path.join(self.root, "proxima-admin")
         self.other = os.path.join(self.root, "proxima-api")
 
-    def auditor(self, *effects):
-        approve = self.reviewer("APPROVED")
+    def auditor(self, *effects, files=("src/auth/login.ts",)):
+        approve = self.reviewer("APPROVED", files=files)  # a file the auditor edits is part of what changed
 
         def play():
             for effect in effects:
@@ -780,7 +805,8 @@ class QuickAuditRound6b(DoneCase):
         self.write("src/auth/login.ts", "v2\n")
         cfg = json.loads(open(os.path.join(self.ws, "flow.config.json")).read())
         cfg["gate"] = {"affectedMax": 3}
-        orca = _AuditOrca(on_start=self.auditor(lambda: put(self.ws, "flow.config.json", json.dumps(cfg))))
+        orca = _AuditOrca(on_start=self.auditor(lambda: put(self.ws, "flow.config.json", json.dumps(cfg)),
+                                                       files=("src/auth/login.ts", "flow.config.json")))
         self.assertEqual(self.done(orca=orca, env=TERMINAL)[0], 1, self.text())
         self.out.clear()
         code, _, orca2 = self.done(orca=_AuditOrca(), env=TERMINAL)  # not reverted, not accepted
@@ -792,7 +818,9 @@ class QuickAuditRound6b(DoneCase):
         cfg.pop("gate")
         put(self.ws, "flow.config.json", json.dumps(cfg))
         self.out.clear()
-        self.assertEqual(self.done(orca=_AuditOrca(), env=TERMINAL)[0], 0, self.text())
+        # The approval covered the config as the auditor left it, so reverting it makes that review stale:
+        # a clean audit of the reverted change is what clears the breach.
+        self.assertEqual(self.done(orca=_AuditOrca(on_start=self.auditor()), env=TERMINAL)[0], 0, self.text())
         self.assertNotIn("audit_breach", json.load(open(os.path.join(self.ws, ".rein", "quick.json"))))
 
 
@@ -1003,7 +1031,7 @@ class ShipAuditFrozenIgnoresOfOtherWorktrees(ShipCase):
         def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task" and p == admin and not done:
                 done.append(1)
-                put(admin, "flow.config.json", json.dumps({"commands": {"test": "true"},
+                put(admin, "flow.config.json", json.dumps({"commands": {"test": "echo ok"},
                                                           "gate": {"outsideIgnore": ["app.py"]}}))
                 run_git(admin, "add", "-A")
                 run_git(admin, "commit", "-q", "--no-verify", "-m", "chore: gate config")

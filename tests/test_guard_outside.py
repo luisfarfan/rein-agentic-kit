@@ -341,7 +341,7 @@ class RepoHooksOutsideIgnore(unittest.TestCase):
         self.assertIn(".beads/issues.jsonl", problems[0])
 
     def test_the_repo_config_ignores_the_hook_write(self):
-        self.configure({"commands": {"test": "true"}, "gate": {"outsideIgnore": [".beads/"]}})
+        self.configure({"commands": {"test": "echo ok"}, "gate": {"outsideIgnore": [".beads/"]}})
         before = guard.outside_snapshot([self.main])
         self.worker_commits()
         self.assertEqual(guard.outside_changes(before), [])
@@ -352,7 +352,7 @@ class RepoHooksOutsideIgnore(unittest.TestCase):
         self.assertEqual(guard.outside_changes(before), [])
 
     def test_a_write_outside_the_pattern_still_fails(self):
-        self.configure({"commands": {"test": "true"}, "gate": {"outsideIgnore": [".beads/"]}})
+        self.configure({"commands": {"test": "echo ok"}, "gate": {"outsideIgnore": [".beads/"]}})
         before = guard.outside_snapshot([self.main])
         self.worker_commits()
         write(self.main, "CLAUDE.md", "@rules/new.md\n")
@@ -372,7 +372,7 @@ class RepoHooksOutsideIgnore(unittest.TestCase):
         self.assertIn("CLAUDE.md", problems[0])
 
     def test_a_pattern_never_hides_a_new_commit(self):
-        self.configure({"commands": {"test": "true"}, "gate": {"outsideIgnore": ["*"]}})
+        self.configure({"commands": {"test": "echo ok"}, "gate": {"outsideIgnore": ["*"]}})
         before = guard.outside_snapshot([self.main])
         commit(self.main, "app.py", "x = 9\n", "chore: sneaky")
         self.assertEqual(len(guard.outside_changes(before)), 1)

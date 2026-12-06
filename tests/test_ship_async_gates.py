@@ -210,7 +210,7 @@ class TestCancelKillsTheProcess(unittest.TestCase):
         cancel = threading.Event()
         threading.Timer(1.0, cancel.set).start()
         started = time.monotonic()
-        code, out = ship.default_gate_runner(tmp, True, 60, cancel=cancel)
+        code, out = ship.default_gate_runner(tmp, 60, cancel=cancel)
         self.assertEqual(code, 126)
         self.assertIn("cancelled", out)
         self.assertLess(time.monotonic() - started, 15)

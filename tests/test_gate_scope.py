@@ -156,7 +156,7 @@ class VerificationThatDoesNotRun(unittest.TestCase):
     def test_keep_policy_never_passes_on_an_empty_task_tier(self):
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
-                json.dump({"commands": {"test": "true"}, "verify": {"mode": "unit"}}, fh)
+                json.dump({"commands": {"test": "echo ok"}, "verify": {"mode": "unit"}}, fh)
             env = dict(os.environ, REIN_CACHE_DIR=os.path.join(root, ".cache"),
                        REIN_GATE_LOG_DIR=os.path.join(root, ".log"))
 

@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
+import gate  # noqa: E402
 import guard  # noqa: E402
 import quick  # noqa: E402
 import ship  # noqa: E402
@@ -45,7 +46,7 @@ def make_repo(path, config=None, hook=True):
     subprocess.run(["git", "init", "-q", "-b", "develop", path], check=True)
     run_git(path, "config", "user.email", "t@t")  # the identity of the commits `commit` makes
     with open(os.path.join(path, "flow.config.json"), "w") as fh:
-        json.dump(config or {"commands": {"test": "true"}}, fh)
+        json.dump(config or {"commands": {"test": "echo ok"}}, fh)
     with open(os.path.join(path, "app.py"), "w") as fh:
         fh.write("x = 1\n")
     run_git(path, "add", "-A")
@@ -195,7 +196,7 @@ class QuickDone(DoneCase):
     def test_a_quick_change_to_the_gate_config_is_red_with_its_reason(self):
         self.make_repo()
         self.write("src/foo.ts", "v2\n")
-        self.write("flow.config.json", json.dumps({"commands": {"test": "true"}}))
+        self.write("flow.config.json", json.dumps({"commands": {"test": "echo ok"}}))
         code, _, _ = self.done()
         self.assertEqual(code, 1, self.text())
         self.assertIn("flow.config.json", self.text())
@@ -227,10 +228,15 @@ class ShipTask(ShipCase):
                 if len(calls) == 1:  # the first worker loosened the gate
                     commit(path, "flow.config.json", "{}", "fix: endpoint")
                 else:  # the retry put it back
-                    commit(path, "flow.config.json", json.dumps({"commands": {"test": "true"}}), "fix: revert")
+                    commit(path, "flow.config.json", json.dumps({"commands": {"test": "echo ok"}}), "fix: revert")
             return 0, "ok"
         fake = FakeOrca(self.root, repos=("proxima-api",))
-        fake.on_audit = self.approve_audit()
+
+        def audit():  # judged from the commit the worktree branched from, not from the task's own head
+            with open(os.path.join(path, "reviewed.txt"), "w", encoding="utf-8") as fh:
+                fh.write("x")
+            gate.record_review(path, "demo", "APPROVED", ["reviewed.txt"], [], "reviewer-1", base=base)
+        fake.on_audit = audit
         self.run_ship(fake, gates)
         specs = [t["spec"] for t in fake.tasks.values() if t["title"].startswith("T001")]
         self.assertEqual(len(specs), 2, self.out)
@@ -265,7 +271,7 @@ class Renames(unittest.TestCase):
         run_git(self.repo, "rm", "-q", "flow.config.json")
         run_git(self.repo, "commit", "-q", "-m", "chore: drop")
         with open(os.path.join(self.repo, "cfg.json"), "w") as fh:
-            fh.write('{"commands": {"test": "true"}}')
+            fh.write('{"commands": {"test": "echo ok"}}')
         run_git(self.repo, "add", "cfg.json")
         run_git(self.repo, "commit", "-q", "-m", "chore: add")
         base = run_git(self.repo, "rev-parse", "HEAD").strip()
@@ -320,7 +326,7 @@ class RunnerProvenance(unittest.TestCase):
 
     def test_a_runner_that_feeds_no_gate_command_may_change(self):
         base = self.repo_with({"mise.toml": '[tasks.deploy]\nrun = "echo"\n'},
-                              config={"commands": {"test": "true", "lint": "true"}})
+                              config={"commands": {"test": "echo ok", "lint": "true"}})
         with open(os.path.join(self.repo, "mise.toml"), "a") as fh:
             fh.write('[tasks.dev]\nrun = "echo"\n')
         self.assertEqual(self.problems(base), [])
@@ -400,14 +406,14 @@ class QuickAuthorization(DoneCase):
     def test_a_sentence_that_mentions_the_file_does_not_allow_it(self):
         self.make_repo(sentence="arregla el botón; no toques flow.config.json")
         self.write("src/foo.ts", "v2\n")
-        self.write("flow.config.json", json.dumps({"commands": {"test": "true"}}))
+        self.write("flow.config.json", json.dumps({"commands": {"test": "echo ok"}}))
         code, _, _ = self.done()
         self.assertEqual(code, 1, self.text())
 
     def test_allow_config_in_the_record_allows_it(self):
         self.make_repo(allow_config=["flow.config.json"])
         self.write("src/foo.ts", "v2\n")
-        self.write("flow.config.json", json.dumps({"commands": {"test": "true"}}))
+        self.write("flow.config.json", json.dumps({"commands": {"test": "echo ok"}}))
         code, _, _ = self.done()
         self.assertEqual(code, 0, self.text())
 

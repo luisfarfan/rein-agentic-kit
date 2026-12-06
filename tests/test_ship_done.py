@@ -116,8 +116,8 @@ class Env(unittest.TestCase):
         self.root = root
         return root
 
-    def state(self, root, paths, phase="done"):
-        data = {"change": CHANGE, "plan_path": root, "phase": phase,
+    def state(self, root, paths, phase="done", audit_result="approved"):
+        data = {"change": CHANGE, "plan_path": root, "phase": phase, "audit_result": audit_result,
                 "worktrees": {r: "id::" + p for r, p in paths.items()}, "worktree_paths": paths}
         sp = ship_state.state_path(root, CHANGE)
         os.makedirs(os.path.dirname(sp), exist_ok=True)
@@ -143,6 +143,19 @@ class DoneTests(Env):
         self.assertEqual(code, 1)
         self.assertEqual(orca.rm_paths(), [])
         self.assertIn("phase", self.text())
+
+    def test_an_audit_that_is_not_approved_removes_nothing(self):
+        root = self.plan_repo()
+        wt = self.worktree()
+        for audit in ("", "rejected", "skipped"):
+            with self.subTest(audit=audit):
+                self.out.clear()
+                self.state(root, {"api": wt}, audit_result=audit)
+                code, orca = self.run_done(root)
+                self.assertEqual(code, 1)
+                self.assertEqual(orca.rm_paths(), [])
+                self.assertTrue(os.path.isdir(wt))
+                self.assertIn("no approved audit", self.text())
 
     def test_driver_alive_refuses(self):
         root = self.plan_repo()

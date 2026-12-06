@@ -286,116 +286,9 @@ class TaskGate(Base):
         self.run_task("  - Verification: `make a`\n  - Verification: `make b`\n")
         self.assertNotIn("task_verification", self.gate_options[0])
 
-    def test_with_task_test_affected_a_runnable_verification_is_declared_to_the_gate(self):
-        with open(os.path.join(self.wt, "flow.config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"commands": COMMANDS, "gate": {"taskTest": "affected", "fullVerify": ["mise run verify"]}}, fh)
-        self.run_task("  - Verification: `make a`\n")
-        self.assertIs(self.gate_options[0].get("task_verification"), True)
-        self.run_task("  - Verification: prose only\n")
-        self.assertNotIn("task_verification", self.gate_options[0])
-        self.run_task("  - Verification: `mise run verify`\n")  # candidate-level: no selection of its own
-        self.assertNotIn("task_verification", self.gate_options[0])
-        self.run_task("  - Verification [full]: `make f`\n")
-        self.assertNotIn("task_verification", self.gate_options[0])
-
-
-SCENARIOS = r"""
-import json, os, subprocess, sys, tempfile
-sys.path.insert(0, sys.argv[1])
-import gate_cache, ship, ship_decide as sd, ship_state as ss
-
-tmp = tempfile.mkdtemp()
-wt = os.path.join(tmp, "wt")
-os.makedirs(wt)
-for args in (("init", "-q"), ("config", "user.email", "t@e.x"), ("config", "user.name", "t")):
-    subprocess.run(["git", "-C", wt, *args], check=True, capture_output=True)
-with open(os.path.join(wt, "flow.config.json"), "w") as fh:
-    json.dump({"commands": {"test": "mise run test", "build": "pnpm build"},
-               "gate": {"fullVerify": ["mise run verify"]}}, fh)
-with open(os.path.join(wt, "a.py"), "w") as fh:
-    fh.write("x = 1\n")
-subprocess.run(["git", "-C", wt, "add", "."], check=True, capture_output=True)
-subprocess.run(["git", "-C", wt, "commit", "-qm", "a"], check=True, capture_output=True)
-ENV = {"APP_DB": "x"}
-ran, said, results = [], [], {"make red": (1, "FAILED red")}
-ship.run_task_verification = lambda command, path, timeout, env=None, **kw: (ran.append(command),
-                                                                              results.get(command, (0, "")))[1]
-ship._guard.run_guard = lambda *a, **k: ([], "")
-report = json.dumps({"decision": {"decision": "green"}, "report": {"results": {"test": {
-    "slot": "test", "command": "mise run test", "outcome": "ok", "exitCode": 0, "invocable": True,
-    "outputHead": [], "errorLines": [], "cached": False}}, "envDigest": gate_cache.env_digest(ENV)}})
-out = []
-for verification, task_type in (("`make a`", "implementation"), ("`make red`", "implementation"),
-                                ("`pytest a.py && mise run verify`", "implementation"), ("`mise run verify`", "verification"),
-                                ("some prose", "implementation"), ("", "implementation"), ("`make a`", "manual")):
-    del ran[:], said[:]
-    log = os.path.join(tmp, "g.jsonl")
-    if os.path.exists(log):
-        os.remove(log)
-    options = []
-    def runner(path, timeout=900.0, **kw):
-        options.append(sorted(kw))
-        return 0, report
-    drv = ship._Driver.__new__(ship._Driver)
-    drv.state = ss.ShipState(change="c", plan_path="")
-    drv.state.tasks["T1"] = ss.TaskState(id="T1", repo="api", deps=[], human_review=False,
-                                         verification=verification, type=task_type, status="gating",
-                                         dispatch_id="d1")
-    drv.state.worktree_paths = {"api": wt}
-    drv.ctx, drv.cfg = {"repos": {}}, sd.ShipConfig()
-    drv.say = said.append
-    drv.gate_runner = runner
-    drv.gate_log_path = lambda: log
-    drv.root_protected = lambda: []
-    drv.worktree_env = lambda repo, path: dict(ENV)
-    drv.save = lambda: None
-    drv.base_ref = lambda repo: "main"
-    v = drv.run_gate(sd.RunGate("T1"))
-    entries = ship._gate_log.read(log)
-    for e in entries:
-        for k in ("at", "reinVersion", "treeState", "head", "worktree", "base", "baseReason"):
-            e.pop(k, None)
-        for slot in e.get("slots", []):
-            for k in ("elapsedMs", "runMs", "queueMs", "budgetSeconds"):
-                slot.pop(k, None)
-    out.append({"case": [verification, task_type], "exit": v.exit_code, "reason": v.reason, "deferred": v.deferred,
-                "checks": v.checks, "ran": list(ran), "said": [x.replace(wt, "<wt>") for x in said],
-                "options": options, "entries": entries})
-print(json.dumps(out, sort_keys=True))
-"""
-
-
-class TheOldPathIsUntouched(unittest.TestCase):
-    """The same single-line scenarios under the code this work started from and under this code print the same."""
-
-    BEFORE = "99de2de"
-
-    def run_scenarios(self, lib: str) -> list:
-        import subprocess
-        res = subprocess.run([sys.executable, "-c", SCENARIOS, lib], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr[-2000:])
-        return json.loads(res.stdout)
-
-    def test_single_line_task_gates_are_identical_before_and_after(self):
-        import subprocess
-        import tempfile
-        repo = os.path.dirname(HERE)
-        if subprocess.run(["git", "-C", repo, "cat-file", "-e", self.BEFORE + "^{commit}"],
-                          capture_output=True).returncode:
-            self.skipTest("the commit before this change is not in this clone")
-        with tempfile.TemporaryDirectory() as tmp:
-            archive = subprocess.run(["git", "-C", repo, "archive", self.BEFORE, "plugins/rein/lib"],
-                                     capture_output=True, check=True)
-            subprocess.run(["tar", "-x", "-C", tmp], input=archive.stdout, check=True)
-            before = self.run_scenarios(os.path.join(tmp, "plugins", "rein", "lib"))
-        after = self.run_scenarios(os.path.join(repo, "plugins", "rein", "lib"))
-        self.assertEqual(len(after), 7)
-        self.assertEqual(after, before)
-        self.assertTrue(any(c["ran"] for c in after))  # the scenarios did run Verifications
-
 
 class RunnerArgv(unittest.TestCase):
-    def test_the_flag_is_sent_only_when_asked(self):
+    def test_the_removed_task_verification_flag_is_never_sent(self):
         seen = []
 
         def process(argv, timeout, cancel=None):
@@ -407,10 +300,8 @@ class RunnerArgv(unittest.TestCase):
         saved = ship._gate_process
         ship._gate_process = process
         self.addCleanup(setattr, ship, "_gate_process", saved)
-        ship.default_gate_runner("/p", True, 5.0, tier="task", base="abc")
-        ship.default_gate_runner("/p", True, 5.0, tier="task", base="abc", task_verification=True)
+        ship.default_gate_runner("/p", 5.0, tier="task", base="abc")
         self.assertNotIn("--task-verification", seen[0])
-        self.assertIn("--task-verification", seen[1])
 
 
 if __name__ == "__main__":

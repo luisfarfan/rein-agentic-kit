@@ -7,8 +7,10 @@ predates it must still load a record that has it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -98,33 +100,48 @@ class TestQuickRecord(unittest.TestCase):
             self.assertEqual((record["repo"], why), ("r", ""))
 
 
+def _change(root):
+    """A repo with one commit and an uncommitted `a.py`: the change a review covers. Returns the base sha."""
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+    for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "base"]):
+        subprocess.run(["git", "-C", root, *args], capture_output=True, env=env, check=True)
+    with open(os.path.join(root, "a.py"), "w", encoding="utf-8") as fh:
+        fh.write("print(1)\n")
+    return subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True,
+                          env=env, check=True).stdout.strip()
+
+
 class TestReviewEpisode(unittest.TestCase):
-    def test_the_episode_carries_rein_version_and_the_consumer_keys_are_unchanged(self):
-        """An external queue reads these five keys: their names and values must stay exactly as before."""
+    def test_the_episode_carries_rein_version_and_the_keys_a_reader_needs(self):
+        """Schema 3: the content and mode of each file, the base and head, the deletions, one state hash."""
         with tempfile.TemporaryDirectory() as root:
-            with open(os.path.join(root, "a.py"), "w", encoding="utf-8") as fh:
-                fh.write("print(1)\n")
-            ep = gate.record_review(root, "demo", "APPROVED", ["a.py"], [], "rev")
+            root = os.path.realpath(root)
+            base = _change(root)
+            ep = gate.record_review(root, "demo", "APPROVED", ["a.py"], [], "rev", base=base)
             with open(ep["path"], encoding="utf-8") as fh:
                 on_disk = json.load(fh)
         self.assertEqual(on_disk["rein_version"], version.VERSION)
-        self.assertEqual(on_disk["schema"], 1)
+        self.assertEqual(on_disk["schema"], 3)
         self.assertEqual(on_disk["verdict"], "APPROVED")
         self.assertEqual(on_disk["reviewer_actor"], "rev")
-        self.assertEqual(on_disk["reviewed_files"], {
-            "a.py": "cc42155088fca5730758db72b2a5bca33112a941dfaa2d43098ec422ce4ea213"})
-        self.assertEqual(on_disk["reviewed_state_hash"],
-                         "1b24bc53c1326b144c24245003d4d5a605644386d05c524c1fbd3417f73bcbd5")
+        self.assertEqual(on_disk["base"], base)
+        self.assertEqual(on_disk["deleted_files"], [])
+        files = {"a.py": {"mode": "100644",
+                          "sha256": "cc42155088fca5730758db72b2a5bca33112a941dfaa2d43098ec422ce4ea213"}}
+        self.assertEqual(on_disk["reviewed_files"], files)
+        canonical = json.dumps({"deleted": [], "files": files}, sort_keys=True, separators=(",", ":"))
+        self.assertEqual(on_disk["reviewed_state_hash"], hashlib.sha256(canonical.encode("utf-8")).hexdigest())
         self.assertEqual(
             sorted(set(on_disk) - {"rein_version"}),
             sorted(["schema", "change", "verdict", "reviewer_actor", "agent", "reviewed_files",
-                    "reviewed_state_hash", "findings", "timestamp_utc"]))
+                    "reviewed_state_hash", "findings", "timestamp_utc", "base", "head", "deleted_files"]))
 
     def test_an_episode_without_it_is_still_read(self):
         with tempfile.TemporaryDirectory() as root:
-            with open(os.path.join(root, "a.py"), "w", encoding="utf-8") as fh:
-                fh.write("x\n")
-            ep = gate.record_review(root, "demo", "APPROVED", ["a.py"], [], "rev")
+            root = os.path.realpath(root)
+            base = _change(root)
+            ep = gate.record_review(root, "demo", "APPROVED", ["a.py"], [], "rev", base=base)
             with open(ep["path"], encoding="utf-8") as fh:
                 data = json.load(fh)
             del data["rein_version"]
@@ -132,7 +149,8 @@ class TestReviewEpisode(unittest.TestCase):
                 json.dump(data, fh)
             latest = gate.latest_episode(root, "demo")
             self.assertEqual(latest["verdict"], "APPROVED")
-            self.assertTrue(gate.check_review(root, "demo")["ok"])
+            self.assertTrue(gate.check_review(root, "demo", base=base)["ok"])
+
 
 
 if __name__ == "__main__":

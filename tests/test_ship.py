@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -290,6 +291,22 @@ def scripted_gate(*codes, full=()):
     return run
 
 
+def _git_base(where):
+    """The sha a review of `where` starts from: its HEAD, after making `where` a repo with one commit when it is none."""
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", where, *args], capture_output=True, text=True, env=env, check=True)
+    if not os.path.exists(os.path.join(where, ".git")):
+        git("init", "-q")
+        with open(os.path.join(where, "seed.txt"), "w", encoding="utf-8") as fh:
+            fh.write("seed")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+    return git("rev-parse", "HEAD").stdout.strip()
+
+
 class ShipCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -360,9 +377,18 @@ class ShipCase(unittest.TestCase):
         def hook():
             where = root or self.wtpath("proxima-api")
             os.makedirs(where, exist_ok=True)
-            with open(os.path.join(where, "reviewed.txt"), "w", encoding="utf-8") as fh:
-                fh.write("x")
-            gate.record_review(where, "demo", verdict, ["reviewed.txt"], list(findings), "reviewer-1")
+            # A 3.0 review judges what changed since a base: a repo with a commit to start from and one change.
+            base = _git_base(where)
+            target = os.path.join(where, "reviewed.txt")
+            prior = os.path.getsize(target) if os.path.exists(target) else 0
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write("x" * (prior + 1))  # a round after the first changes the file again
+            try:
+                gate.record_review(where, "demo", verdict, ["reviewed.txt"], list(findings), "reviewer-1", base=base)
+            finally:
+                # The driver's other tests give workers folders that are not checkouts and leave the guard out
+                # there: the repo existed only to give the review its base.
+                shutil.rmtree(os.path.join(where, ".git"), ignore_errors=True)
         return hook
 
     def run_ship(self, fake, gates, **kw):
@@ -400,16 +426,17 @@ class TestGateTimeout(ShipCase):
 
     def test_default_gate_runner_passes_timeout_to_rein_gate(self):
         seen = self._stub_run(subprocess.CompletedProcess([], 0, "ok", ""))
-        code, _out = ship.default_gate_runner("/wt", True, 1200)
+        code, _out = ship.default_gate_runner("/wt", 1200)
         self.assertEqual(code, 0)
         argv = seen["argv"]
         self.assertEqual(argv[argv.index("--timeout") + 1], "1200")
-        self.assertIn("--unit-only", argv)
+        self.assertNotIn("--unit-only", argv)  # 3.0 has no such option: it would be a usage error
+        self.assertNotIn("--tier", argv)
         self.assertGreater(seen["kw"]["timeout"], 1200)
 
     def test_default_gate_runner_outer_timeout_is_126(self):
         self._stub_run(exc=subprocess.TimeoutExpired(["rein"], 5))
-        code, out = ship.default_gate_runner("/wt", False, 900)
+        code, out = ship.default_gate_runner("/wt", 900)
         self.assertEqual(code, 126)
         self.assertIn("timed out", out)
 
@@ -2102,7 +2129,7 @@ class TestFailureDetail(ShipCase):
         saved = ship.subprocess.run
         ship.subprocess.run = lambda *a, **k: P()
         try:
-            code, out = ship.default_gate_runner("/wt", True, 5)
+            code, out = ship.default_gate_runner("/wt", 5)
         finally:
             ship.subprocess.run = saved
         self.assertIn("AssertionError: the one", ship.failure_detail(out))

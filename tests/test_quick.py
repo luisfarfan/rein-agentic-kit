@@ -284,10 +284,14 @@ class AuditDecisionTests(unittest.TestCase):
     CFG = ship_decide.ShipConfig()
 
     def test_needs_audit_risky_only(self):
-        self.assertTrue(quick.needs_audit(["src/auth/login.py"], self.CFG))
+        self.assertTrue(quick.needs_audit(["src/auth/login.py"]))
         big_safe = ["src/f%d.py" % i for i in range(self.CFG.large_change_files + 5)]
-        self.assertFalse(quick.needs_audit(big_safe, self.CFG))
-        self.assertFalse(quick.needs_audit([], self.CFG))
+        self.assertFalse(quick.needs_audit(big_safe))
+        self.assertFalse(quick.needs_audit([]))
+
+    def test_the_projects_review_risky_paths_add_to_the_built_in_classes(self):
+        self.assertFalse(quick.needs_audit(["src/engine/core.py"]))
+        self.assertTrue(quick.needs_audit(["src/engine/core.py"], ["src/engine/**"]))
 
     def test_reviewer_respects_configured_brake_in_both_windows(self):
         for window in ("session", "weekly"):

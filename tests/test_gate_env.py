@@ -114,7 +114,7 @@ class TestGateCliEnv(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = os.path.join(tmp, "Feature-WT")
             _write_config(root, {"stack": "python", "gate": {"env": {"REIN_T_DB": "t_{worktree}_{repo}"}},
-                                 "commands": {"test": 'test "$REIN_T_DB" = t_feature_wt_api'}})
+                                 "commands": {"test": 'test "$REIN_T_DB" = t_feature_wt_api && echo ok'}})
             res = subprocess.run([sys.executable, REIN, "gate", root, "--repo", "api", "--json"],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

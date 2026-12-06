@@ -23,7 +23,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 sys.path.insert(0, HERE)
 import gate  # noqa: E402
 import project_brief  # noqa: E402
-from review_fixture import record_legacy  # noqa: E402
 import quick  # noqa: E402
 import quick_driver  # noqa: E402
 import ship  # noqa: E402
@@ -690,6 +689,9 @@ CONFIG = {"commands": {"lint": LINT, "typecheck": TYPES, "test": SUITE, "testOne
 
 
 def _result(slot, outcome="ok", code=0, output=""):
+    # A test check that exits 0 with no output proves nothing (RED): a green test slot prints something.
+    if not output and outcome == "ok" and slot in ("test", "testOne", "testIntegration"):
+        output = "ok"
     return verify.CommandResult(slot, "cmd", outcome != "not_invocable", outcome, code, [], 7,
                                 output=output)
 
@@ -839,9 +841,11 @@ class DoneCase(unittest.TestCase):
 
     def reviewer(self, verdict, findings=(), files=("src/auth/login.ts",)):
         def play():
-            # A 2.5.2-style episode: one written by this REIN without --base never approves.
-            record_legacy(gate.record_review, self.ws, "quick-quick-fix", verdict, list(files), list(findings),
-                          "opus-reviewer")
+            # A real schema-3 episode, judged from the base the quick record carries.
+            with open(os.path.join(self.ws, ".rein", "quick.json"), encoding="utf-8") as fh:
+                base = json.load(fh)["base_sha"]
+            gate.record_review(self.ws, "quick-quick-fix", verdict, list(files), list(findings),
+                               "opus-reviewer", base=base)
         return play
 
     def done(self, *, run=None, orca=None, cwd=None, env=None, clock=None, **kw):
@@ -871,7 +875,7 @@ class DoneGateTests(DoneCase):
         code, _, _ = self.done()
         self.assertEqual(code, 0)
         self.assertIn("delivery: implemented (not integrated yet)", self.text())
-        self.assertIn("integration handoff unavailable (gate.integrationReady is not configured)", self.text())
+        self.assertIn("integration handoff unavailable (gate.certifier is not configured)", self.text())
         with open(os.path.join(self.ws, ".rein", "quick.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["delivery"], "implemented")
 
@@ -1019,16 +1023,6 @@ class DoneGateTests(DoneCase):
         self.assertEqual(code, 1)
         self.assertEqual(run.slots(), ["lint"])
         self.assertIn("skipped", self.text())
-
-    def test_the_same_state_is_not_checked_twice(self):
-        self.make_repo()
-        self.write("src/foo.ts", "v2\n")
-        first, second = _Gate(), _Gate()
-        self.done(run=first)
-        self.done(run=second)
-        self.assertEqual(first.slots(), ["lint", "typecheck", "test"])
-        self.assertEqual(second.slots(), [])
-        self.assertIn("cached", self.text())
 
 
 class DoneAuditTests(DoneCase):
@@ -1230,14 +1224,16 @@ class DoneAuditTests(DoneCase):
         self.assertEqual(_beyond_tidying(orca.calls), [])
         self.assertEqual(self.audit_rounds(), 0)
 
-    def test_approved_then_a_tweak_outside_the_reviewed_files_stays_approved(self):
+    def test_approved_then_a_tweak_outside_the_reviewed_files_is_audited_again(self):
+        # The approval is bound to the state: every file that changed since the base is part of it.
         self.risky()
         self.reviewer("APPROVED")()
-        self.write("src/bar.ts", "v2\n")  # not risky, not reviewed
-        code, _, orca = self.done(env=TERMINAL)
-        self.assertEqual(code, 0)
-        self.assertIn("auditoría vigente: aprobada", self.text())
-        self.assertEqual(orca.called("orchestration", "worker-start"), [])
+        self.write("src/bar.ts", "v2\n")  # not risky, but not reviewed either
+        orca = _AuditOrca(on_start=self.reviewer("APPROVED", files=("src/auth/login.ts", "src/bar.ts")))
+        code, _, _ = self.done(orca=orca, env=TERMINAL)
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(len(orca.called("orchestration", "worker-start")), 1)
+        self.assertNotIn("auditoría vigente", self.text())
 
     def test_approved_then_a_tweak_to_a_reviewed_file_is_audited_again(self):
         self.risky()

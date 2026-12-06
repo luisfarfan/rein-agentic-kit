@@ -163,14 +163,14 @@ class TestTaskGateEndToEnd(Repo):
 
     def test_a_red_test_command_turns_the_task_gate_red_for_a_file_the_mapper_does_not_know(self):
         self.project({"commands": {"test": "sh -c 'echo cargo-says-red; exit 1'", "testOne": "echo {target}"}})
-        res = self.rein("gate", self.root, "--tier", "task", "--base", "main", "--no-cache")
+        res = self.rein("gate", self.root, "--tier", "task", "--base", "main")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("FAIL", res.stdout)
         self.assertIn("src/lib.rs", res.stdout)  # the log says why the whole suite ran
 
     def test_the_reason_is_in_the_json_report(self):
-        self.project({"commands": {"test": "true", "testOne": "echo {target}"}})
-        res = self.rein("gate", self.root, "--tier", "task", "--base", "main", "--no-cache", "--json")
+        self.project({"commands": {"test": "echo ok", "testOne": "echo {target}"}})
+        res = self.rein("gate", self.root, "--tier", "task", "--base", "main", "--json")
         report = json.loads(res.stdout)["report"]
         self.assertEqual(report["affected"]["mode"], "full")
         self.assertIn("src/lib.rs", report["affected"]["reason"])
@@ -179,7 +179,7 @@ class TestTaskGateEndToEnd(Repo):
     def test_a_python_project_is_unchanged_a_file_with_no_test_selects_none(self):
         self.project({"stack": "python", "commands": {"test": "sh -c 'exit 1'",
                                                       "testOne": "echo {target}"}}, tracked=("pkg/mod.py",))
-        res = self.rein("gate", self.root, "--tier", "task", "--base", "main", "--no-cache")
+        res = self.rein("gate", self.root, "--tier", "task", "--base", "main")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("no test is affected", res.stdout)
 
@@ -378,7 +378,9 @@ class TestBarePathNeedsPathSemantics(Repo):
     def test_the_cli_reports_it_and_stays_exit_zero_under_gate(self):
         self.config(stack="rust", commands={"test": "cargo test", "testOne": "cargo test {target}"})
         self.write("crates/schema/src/validate.rs", "fn f() {}\n")
-        self.write("tasks.md", PLAN % "crates/schema/src/validate.rs::rejects_blank")
+        # a path in a persistence class would add its own BLOCKING (no Risk declared): not this test's subject
+        self.write("tasks.md", (PLAN % "crates/schema/src/validate.rs::rejects_blank").replace(
+            "  - Paths:", "  - Risk: none\n  - Paths:"))
         self.commit("base")
         res = self.rein("plan", "--plan", "tasks.md", "--root", self.root, "--gate")
         self.assertEqual(res.returncode, 0, res.stdout)
@@ -387,183 +389,40 @@ class TestBarePathNeedsPathSemantics(Repo):
 
 
 sys.path.insert(0, HERE)
-from test_review_coverage import commit as _commit, write as _write  # noqa: E402
-from test_status import Project, slot  # noqa: E402
 
 
-class TestStatusNeedsTheRightLevel(Project):
-    """F04: a pass stands only if tests ran at the level the project requires."""
-
-    def verification(self):
-        return self.collect()["verification"]
-
-    def test_a_task_tier_pass_alone_is_partial_and_does_not_stand(self):
-        self.log(tier="task")
-        self.review()
-        result = self.collect()
-        self.assertEqual((result["verification"]["state"], result["verification"]["tier"]), ("partial", "task"))
-        self.assertEqual((result["exit"], result["stands"]), (1, False))
-        text = status.render(result)
-        self.assertIn("task-tier only", text)
-        self.assertIn("tier=task", text)
-
-    def test_a_pass_whose_test_slot_was_skipped_is_no_tests_ran(self):
-        self.log(tier="full", slots=[slot("skipped"), dict(slot(), slot="lint")])
-        self.review()
-        result = self.collect()
-        self.assertEqual(result["verification"]["state"], "no_tests")
-        self.assertEqual(result["exit"], 1)
-        self.assertIn("no tests ran", status.render(result))
-
-    def test_a_pass_with_no_test_slot_at_all_is_no_tests_ran(self):
-        self.log(tier="full", slots=[dict(slot(), slot="lint")])
-        self.assertEqual(self.verification()["state"], "no_tests")
-
-    def test_a_later_task_gate_does_not_hide_the_full_pass_on_the_same_tree(self):
-        now = time.time()
-        self.log(tier="full", at=now - 5)
-        self.log(tier="task", slots=[slot("skipped")], at=now)
-        self.review()
-        result = self.collect()
-        self.assertEqual((result["verification"]["state"], result["verification"]["tier"]), ("passed", "full"))
-        self.assertEqual(result["exit"], 0)
-
-    def test_a_task_pass_after_a_full_red_does_not_clear_it(self):
-        now = time.time()
-        self.log(tier="full", exit=1, slots=[slot("failed")], at=now - 5)
-        self.log(tier="task", at=now)
-        self.assertEqual(self.verification()["state"], "partial")
-
-    def test_a_task_red_after_a_full_pass_still_fails(self):
-        now = time.time()
-        self.log(tier="full", at=now - 5)
-        self.log(tier="task", exit=1, slots=[slot("failed")], at=now)
-        self.assertEqual(self.verification()["state"], "failed")
-
-    def test_every_non_task_tier_with_tests_run_stands(self):
-        for tier in ("full", "release", "integration", "default", "task+full-suite"):
-            with self.subTest(tier=tier):
-                self.log(tier=tier, at=time.time())
-                self.assertEqual(self.verification()["state"], "passed")
-                shutil.rmtree(self.logs, ignore_errors=True)
-
-    def test_a_deferred_task_pass_stays_deferred(self):
-        self.log(tier="task", slots=[slot("skipped")], certificationOwns=["pnpm test"])
-        self.assertEqual(self.verification()["state"], "deferred")
-
-
-class TestStatusWithoutATestCommand(Project):
-    """F06: nothing resolves as the test command: status cannot determine, exit 126 (what detect promises)."""
+class TestStatusWithoutATestCommand(Repo):
+    """F06: nothing resolves as the test command: gate and status cannot determine, exit 126."""
 
     def test_126_and_the_reason_names_the_key(self):
-        os.remove(os.path.join(self.root, "flow.config.json"))
-        _commit(self.root, "no config")
-        self.log()
-        proc = self.rein("status", self.root, "--change", "demo")
+        self.write("a.py", "x\n")
+        self.commit("no config")
+        self.rein("gate", self.root)
+        proc = self.rein("status", self.root)
         self.assertEqual(proc.returncode, 126, proc.stdout)
         self.assertIn("commands.test", proc.stdout)
         self.assertIn("cannot determine", proc.stdout)
 
-    def rein(self, *args):
-        return subprocess.run([sys.executable, REIN, *args], capture_output=True, text=True,
-                              env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
 
-
-class TestReviewRequired(Project):
-    """F05: `review.required` (risk | always | never), read by `rein status` only."""
-
-    def with_config(self, **review):
-        cfg = {"commands": {"test": "true"}}
-        if review:
-            cfg["review"] = review
-        _write(self.root, "flow.config.json", json.dumps(cfg))
-        _commit(self.root, "config")
-
-    def plan(self, risk=""):
-        _write(self.root, "tasks.md", "# Change\n- [ ] T001 first\n" + ("  - Risk: %s\n" % risk if risk else "")
-               + "  - Verification: `true`\n")
-        _commit(self.root, "plan")
-
-    def test_no_plan_read_means_risk_is_unknown_so_the_review_is_still_required(self):
-        self.log()
-        result = self.collect()
-        self.assertEqual((result["review"]["state"], result["review"]["required"]), ("missing", True))
-        self.assertEqual((result["exit"], result["stands"]), (1, False))
-        text = status.render(result)
-        self.assertIn("no plan read: pass --change, or set review.required", text)
-        self.assertNotIn("not required", text)
-
-    def test_no_plan_read_with_a_current_approved_review_stands(self):
-        self.log()
-        self.review()
-        self.assertEqual(self.collect()["exit"], 0)
-
-    def test_no_plan_read_with_review_required_never_does_not_need_one(self):
-        self.with_config(required="never")
-        self.log()
-        self.assertEqual(self.collect()["exit"], 0)
-
-    def test_only_a_plan_that_was_read_and_declares_no_risk_relaxes_it(self):
-        self.plan()
-        self.log()
-        result = self.collect()
-        self.assertEqual((result["review"]["required"], result["exit"]), (False, 0))
-        self.assertIn("not required (no declared risk)", status.render(result))
-
-    def test_a_plan_without_risk_is_the_same(self):
-        self.plan()
-        self.log()
-        self.assertEqual(self.collect()["exit"], 0)
-
-    def test_a_declared_risk_requires_the_review(self):
-        self.plan(risk="contract")
-        self.log()
-        result = self.collect()
-        self.assertEqual((result["review"]["required"], result["exit"]), (True, 1))
-        self.assertNotIn("not required", status.render(result))
-
-    def test_always_requires_it_and_never_does_not(self):
-        self.with_config(required="always")
-        self.log()
-        self.assertEqual(self.collect()["exit"], 1)
-        self.with_config(required="never")
-        self.plan(risk="money")
-        self.log()
-        result = self.collect()
-        self.assertEqual(result["exit"], 0, result)
-        self.assertIn("review.required: never", status.render(result))
-
-    def test_an_existing_stale_or_unapproved_review_fails_even_when_not_required(self):
-        self.plan()
-        self.log()
-        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "tasks.md"], [], "rev", base="main")
-        _write(self.root, "b.py", "# changed after approval\n")
-        _commit(self.root, "late")
-        self.log()
-        self.assertEqual(self.collect()["review"]["state"], "stale")
-        self.assertEqual(self.collect()["exit"], 1)
-
-    def test_an_approved_review_still_stands_when_not_required(self):
-        self.plan()
-        self.log()
-        gate.record_review(self.root, "demo", "APPROVED", ["a.py", "tasks.md"], [], "rev", base="main")
-        self.assertEqual(self.collect()["exit"], 0)
+class TestReviewRequiredIsAConfigurationKey(Repo):
+    """F05: `review.required` (risk | always | never) is validated; `rein status` and `rein context` say so."""
 
     def test_a_bad_value_is_a_configuration_error_not_an_ignored_key(self):
-        self.with_config(required="sometimes")
-        self.log()
-        result = self.collect()
-        self.assertEqual(result["exit"], 126)
-        self.assertIn("review.required", status.render(result))
-        proc = subprocess.run([sys.executable, REIN, "context", self.root], capture_output=True, text=True,
-                              env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
-        self.assertIn("CONFIG ERROR: review.required", proc.stdout)
+        self.config(commands={"test": "echo ok"}, review={"required": "sometimes"})
+        self.commit("base")
+        self.rein("gate", self.root)
+        res = self.rein("status", self.root)
+        self.assertEqual(res.returncode, 126, res.stdout)
+        self.assertIn("review.required", res.stdout)
+        ctx = self.rein("context", self.root)
+        self.assertIn("CONFIG ERROR: review.required", ctx.stdout)
 
-    def test_gate_does_not_read_the_key(self):
-        self.with_config(required="sometimes")
-        proc = subprocess.run([sys.executable, REIN, "gate", self.root, "--only=test"], capture_output=True,
-                              text=True, env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
-        self.assertEqual(proc.returncode, 0, proc.stdout)
+    def test_the_three_values_are_accepted(self):
+        for value in ("risk", "always", "never"):
+            with self.subTest(value=value):
+                self.config(commands={"test": "echo ok"}, review={"required": value})
+                self.commit(value)
+                self.assertNotIn("CONFIG ERROR", self.rein("context", self.root).stdout)
 
 
 def _command_table():
@@ -580,7 +439,7 @@ class TestHelpNeverActs(Repo):
 
     def setUp(self):
         super().setUp()
-        self.config(commands={"test": "true"})
+        self.config(commands={"test": "echo ok"})
         self.write("a.py", "x\n")
         self.commit("base")
         self.home = os.path.join(self.tmp, "home")
@@ -652,7 +511,7 @@ class TestSmallMessages(Repo):
         self.assertIn("flow.config.json", res.stdout)
 
     def test_verify_plan_does_not_claim_every_verification_can_prove_something_when_one_was_skipped(self):
-        self.config(commands={"test": "true"})
+        self.config(commands={"test": "echo ok"})
         self.write("tasks.md", "# Change: c\n## Why\nx\n---\n- [ ] T001 a\n  - Verification: prose only\n"
                    "  - Acceptance:\n    - ok\n- [ ] T002 b\n  - Verification: `true`\n  - Acceptance:\n    - ok\n")
         self.commit("base")
@@ -662,7 +521,7 @@ class TestSmallMessages(Repo):
         self.assertIn("T001", res.stdout.split("NOT RUN")[-1] if "NOT RUN" in res.stdout else "")
 
     def test_verify_plan_keeps_the_claim_when_every_verification_ran(self):
-        self.config(commands={"test": "true"})
+        self.config(commands={"test": "echo ok"})
         self.write("tasks.md", "# Change: c\n## Why\nx\n---\n- [ ] T002 b\n  - Verification: `true`\n"
                    "  - Acceptance:\n    - ok\n")
         self.commit("base")
@@ -670,7 +529,7 @@ class TestSmallMessages(Repo):
         self.assertIn("every verification can prove something", res.stdout)
 
     def test_an_unresolvable_base_names_the_ref(self):
-        self.config(commands={"test": "true"})
+        self.config(commands={"test": "echo ok"})
         self.write("a.py", "x\n")
         self.commit("base")
         with self.assertRaises(gate.Undeterminable) as caught:
@@ -786,47 +645,86 @@ class TestBriefIntegrationBranch(RemoteRepo):
         self.assertEqual(project_brief.gather(self.root)["integration"], "main")
 
 
-class TestMalformedHeavyIsAConfigError(Repo):
-    """Audit A4: `gate.heavy: 5` was silently ignored."""
+class TestAcceptanceStacks(Repo):
+    """What 3.0 promises on a small repo of each stack: `rein gate` then `rein status` agree. A clean repo
+    with a real test stands (0), a red test is 1 in both, and nothing that resolves as a test command is 126."""
 
-    def test_the_value_is_validated_like_the_other_gate_keys(self):
-        for bad in (5, {"a": 1}, [1], [""], True):
-            with self.subTest(bad=bad):
-                errors = gate_declared.errors({"gate": {"heavy": bad}})
-                self.assertEqual(len(errors), 1, errors)
-                self.assertIn("gate.heavy", errors[0])
-        for good in ("make verify", ["make verify", "pnpm e2e"], []):
-            with self.subTest(good=good):
-                self.assertEqual(gate_declared.errors({"gate": {"heavy": good}}), [])
+    PY_TEST = "python3 -m unittest discover -s tests -q"
 
-    def test_heavy_alone_does_not_turn_the_declared_machinery_on(self):
-        self.assertFalse(gate_declared.read({"gate": {"heavy": ["make verify"]}})["declared"])
-
-    def test_gate_refuses_with_126_and_names_the_key(self):
-        self.config(commands={"test": "true"}, gate={"heavy": 5})
+    def python_repo(self, passes=True):
+        self.config(commands={"test": self.PY_TEST})
+        self.write("pkg/__init__.py", "def double(x):\n    return x * 2\n")
+        self.write("tests/test_pkg.py", "import unittest\n\nfrom pkg import double\n\n\n"
+                   "class T(unittest.TestCase):\n    def test_double(self):\n"
+                   "        self.assertEqual(double(2), %d)\n" % (4 if passes else 5))
+        self.write(".gitignore", "__pycache__/\n")
         self.commit("base")
-        res = self.rein("gate", self.root, "--only=test")
-        self.assertEqual(res.returncode, 126, res.stdout)
-        self.assertIn("gate.heavy", res.stdout)
-        doctor = self.rein("context", self.root)
-        self.assertIn("CONFIG ERROR: gate.heavy", doctor.stdout)
 
-    def test_a_valid_heavy_leaves_the_gate_as_it_was(self):
-        self.config(commands={"test": "true"}, gate={"heavy": ["make verify"]})
+    def test_a_clean_python_repo_with_one_real_test_gates_then_stands(self):
+        self.python_repo()
+        gate = self.rein("gate", self.root)
+        self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
+        status = self.rein("status", self.root)
+        self.assertEqual(status.returncode, 0, status.stdout)
+
+    def test_a_red_python_test_is_1_for_the_gate_and_for_status(self):
+        self.python_repo(passes=False)
+        gate = self.rein("gate", self.root)
+        self.assertEqual(gate.returncode, 1, gate.stdout + gate.stderr)
+        status = self.rein("status", self.root)
+        self.assertEqual(status.returncode, 1, status.stdout)
+
+    def test_a_python_repo_with_no_resolvable_test_command_is_126_for_the_gate_and_for_status(self):
+        self.write("pkg/__init__.py", "x = 1\n")
         self.commit("base")
-        res = self.rein("gate", self.root, "--only=test")
-        self.assertEqual(res.returncode, 0, res.stdout)
+        gate = self.rein("gate", self.root)
+        self.assertEqual(gate.returncode, 126, gate.stdout + gate.stderr)
+        status = self.rein("status", self.root)
+        self.assertEqual(status.returncode, 126, status.stdout)
+
+    def rust_crate(self, passes=True):
+        """A crate with one real test. `Cargo.lock` is committed so that running cargo cannot change the tree."""
+        self.config(commands={"test": "cargo test"})
+        self.write("Cargo.toml", '[package]\nname = "tiny"\nversion = "0.1.0"\nedition = "2021"\n')
+        self.write("src/lib.rs", "pub fn double(x: i32) -> i32 { x * 2 }\n\n#[cfg(test)]\nmod tests {\n"
+                   "    use super::*;\n\n    #[test]\n    fn doubles() { assert_eq!(double(2), %d); }\n}\n"
+                   % (4 if passes else 5))
+        self.write("Cargo.lock", '# This file is automatically @generated by Cargo.\n# It is not intended for manual '
+                   'editing.\nversion = 4\n\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n')
+        self.commit("base")
+        # cargo's build output goes to a folder outside the repo, so it is not part of the tree being judged
+        self.env["CARGO_TARGET_DIR"] = os.path.join(self.tmp, "target")
+
+    @unittest.skipUnless(shutil.which("cargo"), "cargo is not installed")
+    def test_a_clean_rust_crate_with_one_real_test_gates_then_stands(self):
+        self.rust_crate()
+        gate = self.rein("gate", self.root)
+        self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
+        status = self.rein("status", self.root)
+        self.assertEqual(status.returncode, 0, status.stdout)
+
+    @unittest.skipUnless(shutil.which("cargo"), "cargo is not installed")
+    def test_a_red_rust_test_is_1_for_the_gate_and_for_status(self):
+        self.rust_crate(passes=False)
+        gate = self.rein("gate", self.root)
+        self.assertEqual(gate.returncode, 1, gate.stdout + gate.stderr)
+        status = self.rein("status", self.root)
+        self.assertEqual(status.returncode, 1, status.stdout)
 
 
-class TestStatusRejectsUnknownOptions(Project):
+class TestStatusRejectsUnknownOptions(Repo):
     """Audit A5: `rein status --chnage demo` answered for the default change."""
 
+    def setUp(self):
+        super().setUp()
+        self.config(commands={"test": "echo ok"})
+        self.commit("base")
+        self.rein("gate", self.root)
+
     def run_status(self, *args):
-        return subprocess.run([sys.executable, REIN, "status", self.root, *args], capture_output=True, text=True,
-                              env=dict(GIT_ENV, REIN_GATE_LOG_DIR=self.logs))
+        return self.rein("status", self.root, *args)
 
     def test_a_misspelt_option_is_a_usage_error_and_nothing_else(self):
-        self.log()
         before = self.snapshot()
         res = self.run_status("--chnage", "demo")
         self.assertEqual(res.returncode, 2, res.stdout)
@@ -841,7 +739,6 @@ class TestStatusRejectsUnknownOptions(Project):
                 self.assertEqual(self.run_status(flag).returncode, 2)
 
     def test_the_documented_forms_still_work(self):
-        self.log()
         for args in ((), ("--json",), ("--change", "demo"), ("--change=demo", "--base=main", "--json"),
                      ("--base", "main")):
             with self.subTest(args=args):
@@ -857,7 +754,7 @@ class TestGateAndStatusSeeZeroTests(Repo):
         self.commit("base")
 
     def gate(self, *extra):
-        res = self.rein("gate", self.root, "--only=test", "--no-cache", "--json", *extra)
+        res = self.rein("gate", self.root, "--only=test", "--json", *extra)
         return res.returncode, json.loads(res.stdout)
 
     def test_a_cargo_run_with_no_test_is_not_a_pass(self):
@@ -867,7 +764,7 @@ class TestGateAndStatusSeeZeroTests(Repo):
         self.assertEqual((code, slot["outcome"], slot["zeroTests"], slot["zeroRunner"]),
                          (1, "proves_nothing", True, "cargo"), payload)
         self.assertIn("the test command ran no tests", payload["decision"]["reason"])
-        text = self.rein("gate", self.root, "--only=test", "--no-cache").stdout
+        text = self.rein("gate", self.root, "--only=test").stdout
         self.assertIn("the test command ran no tests", text)
 
     def test_a_go_run_with_no_test_is_not_a_pass(self):
@@ -928,65 +825,15 @@ class TestGateAndStatusSeeZeroTests(Repo):
         self.assertEqual(self.gate()[0], 0)
         res = self.rein("status", self.root, "--json")
         result = json.loads(res.stdout)
-        self.assertEqual((result["verification"]["state"], res.returncode), ("no_tests", 1), result)
-        self.assertIn("no tests ran", self.rein("status", self.root).stdout)
+        self.assertEqual((result["verification"]["state"], res.returncode), ("failed", 1), result)
+        self.assertEqual([c["state"] for c in result["verification"]["checks"]], ["no_tests"], result)
+        self.assertIn("ran no test", self.rein("status", self.root).stdout)
 
     def test_status_still_stands_on_a_gate_that_ran_tests(self):
         self.project("all fine\n")
         self.gate()
         result = json.loads(self.rein("status", self.root, "--json").stdout)
         self.assertEqual(result["verification"]["state"], "passed")
-
-
-class TestStatusLevelFromZeroTestsFact(Project):
-    def test_a_full_tier_entry_whose_test_slot_ran_no_tests_is_no_tests_ran_for_every_runner(self):
-        for runner in ("cargo", "go", "other"):
-            with self.subTest(runner=runner):
-                self.log(tier="full", slots=[slot(zeroTests=True, zeroRunner=runner)], at=time.time())
-                self.assertEqual(self.collect()["verification"]["state"], "no_tests")
-                shutil.rmtree(self.logs, ignore_errors=True)
-
-    def test_an_entry_written_before_zero_test_recording_is_not_attributable_and_never_exit_0(self):
-        old = {"slot": "test", "outcome": "ok", "exitCode": 0}  # no `zeroTests` key at all
-        self.log(tier="full", slots=[old], at=time.time())
-        result = self.collect()
-        self.assertNotEqual(result["verification"]["state"], "passed")
-        self.assertIn("not attributable", result["verification"]["reason"])
-        self.assertEqual(result["exit"], 1)
-
-    def test_an_entry_that_says_a_test_ran_stands(self):
-        self.log(tier="full", slots=[slot(zeroTests=False)], at=time.time())
-        self.assertEqual(self.collect()["verification"]["state"], "passed")
-
-
-class TestAZeroTestPassIsNeverServedFromTheCache(Repo):
-    """C1: a cargo/go zero-test "pass" cached by the code before the rule must miss."""
-
-    def test_an_entry_stored_under_the_old_key_is_not_reused(self):
-        import gate_cache
-        self.write("out.txt", CARGO_ZERO)
-        self.config(commands={"test": "cat out.txt"})
-        self.commit("base")
-        old_cache = os.environ.get("REIN_CACHE_DIR")
-        os.environ["REIN_CACHE_DIR"] = os.path.join(self.tmp, "cache")
-        self.addCleanup(lambda: os.environ.pop("REIN_CACHE_DIR", None) if old_cache is None
-                        else os.environ.__setitem__("REIN_CACHE_DIR", old_cache))
-        old_key = gate_cache.key(self.root, gate_cache.tree_state(self.root), "test", "cat out.txt", {})
-        gate_cache.put(self.root, old_key, {"slot": "test", "command": "cat out.txt", "invocable": True,
-                                            "outcome": "ok", "exitCode": 0, "outputHead": ["running 0 tests"],
-                                            "elapsedMs": 5, "error": ""})
-        res = self.rein("gate", self.root, "--only=test", "--json")
-        payload = json.loads(res.stdout)
-        self.assertNotIn("cached", payload["report"]["results"]["test"], payload)
-        self.assertEqual(res.returncode, 1, res.stdout)
-
-    def test_a_pass_stored_now_is_reused(self):
-        self.write("out.txt", CARGO_REAL)
-        self.config(commands={"test": "cat out.txt"})
-        self.commit("base")
-        self.rein("gate", self.root, "--only=test", "--json")
-        second = json.loads(self.rein("gate", self.root, "--only=test", "--json").stdout)
-        self.assertTrue(second["report"]["results"]["test"].get("cached"), second)
 
 
 if __name__ == "__main__":

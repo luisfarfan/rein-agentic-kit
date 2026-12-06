@@ -11,6 +11,7 @@ a gate that cannot say no is not a gate.
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,14 +20,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins", "rein", "lib"))
 
 import gate  # noqa: E402
-from review_fixture import record_legacy  # noqa: E402
 
 class Tree:
     def __init__(self, files: dict[str, str]):
         self.files = files
 
     def __enter__(self) -> str:
+        """A git repository whose only commit is the base; `files` are the change (uncommitted)."""
         self.tmp = tempfile.TemporaryDirectory()
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", self.tmp.name, "init", "-q"], check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", self.tmp.name, "commit", "-q",
+                        "--allow-empty", "-m", "base"], check=True)
         for rel, body in self.files.items():
             path = os.path.join(self.tmp.name, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -107,13 +111,13 @@ class TestCheckReview(unittest.TestCase):
 
     def test_approved_and_untouched_passes(self):
         with Tree(self.FILES) as root:
-            record_legacy(gate.record_review, root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
+            gate.record_review(root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
             self.assertTrue(gate.check_review(root, "demo")["ok"])
 
     def test_editing_a_reviewed_file_makes_the_approval_stale(self):
         """The point of the whole mechanism: approval is bound to a state."""
         with Tree(self.FILES) as root:
-            record_legacy(gate.record_review, root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
+            gate.record_review(root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
             with open(os.path.join(root, "a.py"), "a", encoding="utf-8") as fh:
                 fh.write("print(999)\n")
             r = gate.check_review(root, "demo")
@@ -123,7 +127,7 @@ class TestCheckReview(unittest.TestCase):
 
     def test_deleting_a_reviewed_file_is_also_stale(self):
         with Tree(self.FILES) as root:
-            record_legacy(gate.record_review, root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
+            gate.record_review(root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
             os.remove(os.path.join(root, "b.py"))
             r = gate.check_review(root, "demo")
         self.assertFalse(r["ok"])
@@ -144,12 +148,12 @@ class TestCheckReview(unittest.TestCase):
             # Timestamped directory names are second-resolution; force ordering.
             base = os.path.join(root, gate.EPISODE_DIR)
             os.rename(os.path.join(base, os.listdir(base)[0]), os.path.join(base, "20200101T000000Z-demo"))
-            record_legacy(gate.record_review, root, "demo", "APPROVED", ["a.py"], [], "rev")
+            gate.record_review(root, "demo", "APPROVED", ["a.py", "b.py"], [], "rev")
             self.assertTrue(gate.check_review(root, "demo")["ok"])
 
     def test_episodes_of_another_change_are_not_consulted(self):
         with Tree(self.FILES) as root:
-            record_legacy(gate.record_review, root, "other", "APPROVED", ["a.py"], [], "rev")
+            gate.record_review(root, "other", "APPROVED", ["a.py", "b.py"], [], "rev")
             self.assertFalse(gate.check_review(root, "demo")["ok"])
 
 

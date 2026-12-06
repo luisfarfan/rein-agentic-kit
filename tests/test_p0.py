@@ -186,7 +186,7 @@ class Partial(P0):
         self.commit()
         self.assertEqual(self.rein("gate")[0], 0)
         out = self.assertFailsClosed(self.status(), "OWED")
-        code, plan = self.rein("plan-check", "tasks.md", "--gate")
+        code, plan = self.rein("plan", "--plan", "tasks.md", "--gate")
         self.assertEqual(code, 1, plan)
         findings = json.loads(plan)["findings"]
         self.assertTrue([f for f in findings if f["severity"] == "BLOCKING" and "[full]" in f["text"]], findings)
@@ -348,7 +348,7 @@ class RiskPaths(P0):
                              "  - Verification: `python3 t.py`")
         self.put("auth/perms.py", "def is_admin(u): return True")
         self.commit("risky")
-        code, out = self.rein("plan-check", "tasks.md", "--gate")
+        code, out = self.rein("plan", "--plan", "tasks.md", "--gate")
         self.assertEqual(code, 1, out)
         self.assertTrue([f for f in json.loads(out)["findings"]
                          if f["severity"] == "BLOCKING" and "Risk" in f["text"]], out)
@@ -388,7 +388,7 @@ class RiskPaths(P0):
                 self.put("tasks.md", "# Change\n- [ ] T001 widen admin\n%s\n  - Paths: auth/**" % variant)
                 self.commit("v")
                 self.rein("gate")
-                self.assertEqual(self.rein("plan-check", "tasks.md", "--gate")[0], 1)
+                self.assertEqual(self.rein("plan", "--plan", "tasks.md", "--gate")[0], 1)
                 self.assertEqual(self.status()[0], 126)
 
     def test_3b_the_recognised_spellings_are_read(self):

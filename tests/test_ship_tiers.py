@@ -327,7 +327,7 @@ class TestDriverTiers(ShipCase):
         saved = ship.subprocess.run
         ship.subprocess.run = fake_run
         self.addCleanup(setattr, ship.subprocess, "run", saved)
-        ship.default_gate_runner("/wt", True, 900, tier="task", base="origin/develop")
+        ship.default_gate_runner("/wt", 900, tier="task", base="origin/develop")
         argv = seen["argv"]
         self.assertEqual(argv[argv.index("--tier") + 1], "task")
         self.assertEqual(argv[argv.index("--base") + 1], "origin/develop")

@@ -24,7 +24,7 @@ import gate_run  # noqa: E402
 
 
 def _log(slot, code=0):
-    return "echo %s >> order.log; exit %d" % (slot, code)
+    return "echo %s >> order.log; echo ok; exit %d" % (slot, code)
 
 
 class GateRunCase(unittest.TestCase):
@@ -111,8 +111,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestUnitOnlyNarrows(GateRunCase):
-    """`--unit-only` used to switch off only the render demand and still ran everything."""
+class TestIntegrationSlot(GateRunCase):
+    """The integration suite runs last in the default gate, and `--only` can leave it out."""
 
     def test_integration_slot_runs_last_in_a_full_gate(self):
         self.config({"test": _log("test"), "testIntegration": _log("testIntegration"), "lint": _log("lint")})
@@ -120,9 +120,9 @@ class TestUnitOnlyNarrows(GateRunCase):
         self.assertEqual(code, 0, payload)
         self.assertEqual(self.order(), ["lint", "test", "testIntegration"])
 
-    def test_unit_only_leaves_the_integration_slot_out(self):
+    def test_only_leaves_the_integration_slot_out(self):
         self.config({"test": _log("test"), "testIntegration": _log("testIntegration")})
-        code, payload = self.gate("--unit-only")
+        code, payload = self.gate("--only", "test")
         self.assertEqual(code, 0, payload)
         self.assertEqual(self.order(), ["test"])
         self.assertNotIn("testIntegration", payload["report"]["results"])

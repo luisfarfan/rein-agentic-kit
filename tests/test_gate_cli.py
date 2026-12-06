@@ -110,19 +110,19 @@ class GateCliTestCase(unittest.TestCase):
         payload = json.loads(as_json.stdout)
         self.assertEqual(payload["decision"]["exit"], as_json.returncode)
 
-    def test_unit_only_skips_the_render_demand_of_a_rendered_repo(self):
+    def test_no_render_skips_the_render_demand_of_a_rendered_repo(self):
         """Per-task gates must not demand a browser render; render evidence
         belongs to `Type: verification` tasks. Without the flag the same repo
         stays at 126 -- nobody has looked at the UI."""
         with _Project(PASSING, verify={"mode": "rendered"}) as root:
             rendered = _gate(root)
-            unit_only = _gate(root, "--unit-only")
+            no_render = _gate(root, "--no-render")
         self.assertEqual(rendered.returncode, EXIT_SETUP, rendered.stdout + rendered.stderr)
-        self.assertEqual(unit_only.returncode, EXIT_GREEN, unit_only.stdout + unit_only.stderr)
+        self.assertEqual(no_render.returncode, EXIT_GREEN, no_render.stdout + no_render.stderr)
 
-    def test_unit_only_does_not_hide_a_red_suite(self):
+    def test_no_render_does_not_hide_a_red_suite(self):
         with _Project(PASSING, body="self.assertEqual(1, 2)", verify={"mode": "rendered"}) as root:
-            res = _gate(root, "--unit-only")
+            res = _gate(root, "--no-render")
         self.assertEqual(res.returncode, EXIT_RED, res.stdout + res.stderr)
 
     def test_gate_appears_in_its_own_help(self):

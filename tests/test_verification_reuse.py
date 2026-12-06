@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
-import gate_cache  # noqa: E402
+import gate_run  # noqa: E402
 import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
 import ship_state as ss  # noqa: E402
@@ -33,13 +33,13 @@ def report(outcome="ok", command="pnpm test", env=ENV, **extra):
     step.update(extra)
     rep = {"results": {"test": step}}
     if env is not None:
-        rep["envDigest"] = gate_cache.env_digest(env)
+        rep["envDigest"] = gate_run.digest(env)
     return json.dumps({"decision": {"decision": "green" if outcome == "ok" else "red"}, "report": rep})
 
 
 class Binding(unittest.TestCase):
     def reuse(self, out, command="pnpm test", env=ENV, before="t1", after="t1"):
-        return ship.gate_step_reuse(out, command, gate_cache.env_digest(env), before, after)
+        return ship.gate_step_reuse(out, command, gate_run.digest(env), before, after)
 
     def test_a_passing_identical_step_is_reused(self):
         result, why = self.reuse(report())
@@ -60,8 +60,7 @@ class Binding(unittest.TestCase):
             "different gate environment": dict(out=report(), env={"APP_DB": "other"}),
             "changed while the gate ran": dict(out=report(), after="t2"),
             "tree state is unknown": dict(out=report(), before=""),
-            "cache hit": dict(out=report(cached=True)),
-            "evidence reused by the execution engine": dict(out=report(reusedEvidence=True, evidenceKey="a" * 64)),
+            "reused by the execution engine": dict(out=report(reusedEvidence=True, evidenceKey="a" * 64)),
             "does not bind its environment": dict(out=report(env=None)),
             "did not complete": dict(out=report("not_invocable")),
         }

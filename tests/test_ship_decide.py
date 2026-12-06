@@ -694,7 +694,7 @@ class Audit(unittest.TestCase):
 
     def test_changes_computed_uses_the_callers_config(self):
         cfg = sd.ShipConfig(risky_paths=["**/secrets/**"])
-        _, actions = self.changes(["src/auth/x.py"], ["codex"], cfg)
+        _, actions = self.changes(["src/x.py"], ["codex"], cfg)
         self.assertEqual(actions, [sd.StartAudit(*quota.SONNET)])
         _, actions = self.changes(["a/secrets/k"], ["codex"], cfg)
         self.assertEqual(actions, [sd.StartAudit(*quota.OPUS)])
@@ -724,14 +724,17 @@ class Audit(unittest.TestCase):
         self.assertEqual(am(["a/secrets/k"], ["codex"], custom), quota.OPUS)
         self.assertEqual(am(["a", "b"], ["codex"], custom), quota.OPUS)
 
-    def test_touches_risky(self):
-        patterns = ["**/auth/**", "*.sql"]
-        self.assertTrue(sd.touches_risky(["src/auth/login.py"], patterns))
-        self.assertTrue(sd.touches_risky(["auth/x.py"], patterns))
-        self.assertTrue(sd.touches_risky(["a.py", "db/m.sql"], patterns))
-        self.assertFalse(sd.touches_risky(["src/app.py"], patterns))
-        self.assertFalse(sd.touches_risky([], patterns))
-        self.assertFalse(sd.touches_risky(["src/auth/x.py"], []))
+    def test_risk_is_the_built_in_path_classes_plus_the_projects_riskyPaths(self):
+        import risk
+        extra = ["**/vendored/**"]
+        self.assertTrue(risk.is_risky(["src/auth/login.py"]))
+        self.assertTrue(risk.is_risky(["auth/x.py"]))
+        self.assertTrue(risk.is_risky(["a.py", "db/m.sql"]))
+        self.assertTrue(risk.is_risky(["a/vendored/x.py"], extra))
+        self.assertFalse(risk.is_risky(["a/vendored/x.py"]))  # `review.riskyPaths` adds; it is not a default
+        self.assertFalse(risk.is_risky(["src/app.py"], extra))
+        self.assertFalse(risk.is_risky([], extra))
+        self.assertTrue(risk.is_risky(["src/auth/x.py"], []))  # an empty list removes no class
 
     def test_configured_brake_applies_to_reviewers_and_audit_launch(self):
         cfg = sd.ShipConfig.from_flow_config({"ship": {"brakePercent": 100}})
@@ -1045,14 +1048,18 @@ class Config(unittest.TestCase):
         self.assertEqual((c.claude_weekly_threshold, c.max_concurrent_workers, c.max_retries,
                           c.max_audit_rounds, c.task_timeout_minutes, c.large_change_files, c.override),
                          (60, 3, 2, 2, 45, 25, None))
-        self.assertEqual(c.risky_paths, ["**/auth/**", "**/payments/**", "**/migrations/**"])
+        self.assertEqual(c.risky_paths, [])  # the built-in classes live in risk.py; this list only adds
         self.assertIsNot(c.risky_paths, sd.ShipConfig().risky_paths)
 
     def test_from_flow_config_reads_ship_block_and_keeps_defaults(self):
-        c = sd.ShipConfig.from_flow_config({"ship": {"maxRetries": 5, "riskyPaths": ["x/**"],
-                                                      "taskTimeoutMinutes": 10}})
+        c = sd.ShipConfig.from_flow_config({"ship": {"maxRetries": 5, "taskTimeoutMinutes": 10},
+                                            "review": {"riskyPaths": ["x/**"]}})
         self.assertEqual((c.max_retries, c.risky_paths, c.task_timeout_minutes), (5, ["x/**"], 10))
         self.assertEqual((c.max_concurrent_workers, c.claude_weekly_threshold), (3, 60))
+
+    def test_ship_riskyPaths_is_no_longer_read(self):
+        c = sd.ShipConfig.from_flow_config({"ship": {"riskyPaths": ["x/**"]}})
+        self.assertEqual(c.risky_paths, [])
 
     def test_from_flow_config_tolerates_missing_or_malformed_block(self):
         for cfg in ({}, {"ship": None}, {"ship": []}, {"ship": {"maxRetries": None}}):

@@ -75,7 +75,8 @@ class Repo(unittest.TestCase):
         (self.root / "scripts").mkdir(parents=True)
         (self.root / "scripts" / "queue.sh").write_text(HOOK)
         (self.root / "flow.config.json").write_text(json.dumps(
-            {"gate": {"integrationReady": ["sh", "scripts/queue.sh"], "integrationBranch": "develop"}}))
+            {"gate": {"certifier": {"command": ["sh", "scripts/queue.sh"], "covers": ["test"]},
+                      "integrationBranch": "develop"}}))
         (self.root / ".gitignore").write_text(".status\n")
         self.git("init", "-q")
         self.commit("base")
@@ -171,7 +172,8 @@ class Repo(unittest.TestCase):
     def test_a_failed_status_keeps_the_configured_branch(self):
         from unittest import mock
         (self.root / "flow.config.json").write_text(json.dumps(
-            {"gate": {"integrationReady": ["sh", "scripts/queue.sh"], "integrationBranch": "main"}}))
+            {"gate": {"certifier": {"command": ["sh", "scripts/queue.sh"], "covers": ["test"]},
+                      "integrationBranch": "main"}}))
         seen = []
         with mock.patch.object(delivery._ready, "status", lambda *a: (None, "", "the status check failed")), \
                 mock.patch.object(delivery._ready, "contains", lambda root, head, branch: (seen.append(branch)

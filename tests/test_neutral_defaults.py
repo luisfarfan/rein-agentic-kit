@@ -69,9 +69,10 @@ class TestTheResolverItself(AmbiguousRepo):
         self.assertEqual((decided["name"], decided["source"], decided["reason"], decided["ref"]),
                          ("", "ambiguous", REASON, ""))
 
-    def test_the_legacy_name_helper_gives_nothing_rather_than_develop(self):
-        self.assertEqual(ready.integration_branch({}, self.repo), "")
-        self.assertEqual(ready.integration_branch({"gate": {"integrationBranch": "release"}}, self.repo), "release")
+    def test_a_declared_branch_is_taken_and_nothing_else_falls_back_to_develop(self):
+        declared = ready.resolve_branch(self.repo, {"gate": {"integrationBranch": "release"}})
+        self.assertEqual((declared["name"], declared["source"]), ("release", "config"))
+        self.assertEqual(ready.resolve_branch(self.repo, {})["name"], "")
 
     def test_no_constant_default_is_left(self):
         self.assertFalse(hasattr(ready, "DEFAULT_BRANCH"))
@@ -86,7 +87,7 @@ class TestIntegrationHandoff(AmbiguousRepo):
         os.makedirs(os.path.join(self.repo, "scripts"))
         with open(os.path.join(self.repo, "scripts", "q.sh"), "w", encoding="utf-8") as fh:
             fh.write("exit 0\n")
-        self.declare(integrationReady=["sh", "scripts/q.sh"])
+        self.declare(certifier={"command": ["sh", "scripts/q.sh"], "covers": ["test"]})
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "handoff")
         git(self.repo, "push", "-q", "origin", "HEAD:refs/heads/main")
@@ -103,7 +104,7 @@ class TestIntegrationHandoff(AmbiguousRepo):
         self.assertIn(REASON, why)
 
     def test_declaring_the_branch_makes_it_available(self):
-        self.declare(integrationReady=["sh", "scripts/q.sh"], integrationBranch="main")
+        self.declare(certifier={"command": ["sh", "scripts/q.sh"], "covers": ["test"]}, integrationBranch="main")
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "declare")
         git(self.repo, "push", "-q", "origin", "HEAD:refs/heads/main")

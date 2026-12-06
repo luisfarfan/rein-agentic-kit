@@ -215,8 +215,9 @@ class TestTheBoundary(ProjectFactsCase):
         self.assertEqual(repo.facts()["boundary"]["hooks"],
                          {"present": True, "files": ["core.hooksPath=tools/hooks"]})
 
-    def test_the_queue_is_whether_integration_ready_is_configured(self):
-        repo = self.repo({"flow.config.json": json.dumps({"gate": {"integrationReady": ["sh", "q.sh"]}})})
+    def test_the_queue_is_whether_a_certifier_is_configured(self):
+        repo = self.repo({"flow.config.json": json.dumps({"gate": {"certifier": {"command": ["sh", "q.sh"],
+                                                                                 "covers": ["test"]}}})})
         facts = repo.facts()
         self.assertEqual(facts["boundary"]["queue"], {"present": True})
         self.assertNotIn("CI and integration queue", self.whats(facts))  # a queue alone is a boundary

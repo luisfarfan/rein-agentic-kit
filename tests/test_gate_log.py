@@ -1,7 +1,7 @@
-"""Every task gate and repo gate leaves a readable record: tier, slots, time, cache, env.
+"""Every task gate and repo gate leaves a readable record: tier, slots, time, env.
 
-After a real run, nothing showed which tier a gate ran, how long each slot took or which
-was reused from the cache: the per-task reports lived only in the driver's tab. The ship
+After a real run, nothing showed which tier a gate ran or how long each slot took: the
+per-task reports lived only in the driver's tab. The ship
 driver now appends one line per gate next to the change's state, `rein gate` and
 `rein quick done` one per checkout under ~/.claude/rein/verify/log."""
 
@@ -26,11 +26,11 @@ from test_ship_done import Env as DoneEnv  # noqa: E402
 from test_ship import FakeOrca, ShipCase  # noqa: E402
 
 
-def report(tier, cached=False):
+def report(tier):
     return json.dumps({
         "decision": {"decision": "green", "reason": "", "exit": 0},
         "report": {"tier": tier, "env": ["APP_TEST_DB"], "results": {
-            "lint": {"slot": "lint", "outcome": "ok", "exitCode": 0, "elapsedMs": 812, "cached": cached,
+            "lint": {"slot": "lint", "outcome": "ok", "exitCode": 0, "elapsedMs": 812,
                      "budgetSeconds": 120.0, "command": "ruff check ."},
             "test": {"slot": "test", "outcome": "ok", "exitCode": 0, "elapsedMs": 3010,
                      "budgetSeconds": 900.0, "command": "pytest tests/test_a.py"}},
@@ -40,7 +40,7 @@ def report(tier, cached=False):
 class ShipLog(ShipCase):
     def test_each_task_and_repo_gate_is_kept_next_to_the_state(self):
         def gates(path, timeout=None, **kw):
-            return 0, report(kw.get("tier") or "default", cached=kw.get("tier") == "full")
+            return 0, report(kw.get("tier") or "default")
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit()
         self.assertEqual(self.run_ship(fake, gates), 0, self.out)
@@ -56,7 +56,7 @@ class ShipLog(ShipCase):
         self.assertTrue(first["dispatch"])
         self.assertEqual({s["slot"] for s in first["slots"]}, {"lint", "test"})
         self.assertEqual(next(s for s in first["slots"] if s["slot"] == "test")["elapsedMs"], 3010)
-        self.assertTrue(all(s["cached"] for e in repos for s in e["slots"] if s["slot"] == "lint"))
+        self.assertTrue(all(s["elapsedMs"] == 812 for e in repos for s in e["slots"] if s["slot"] == "lint"))
 
     def test_a_gate_that_is_not_json_is_still_recorded(self):
         fake = FakeOrca(self.root)
@@ -81,8 +81,8 @@ class Cli(unittest.TestCase):
         repo = os.path.join(self.tmp, "repo")
         os.makedirs(repo)
         with open(os.path.join(repo, "flow.config.json"), "w") as fh:
-            json.dump({"commands": {"lint": "true", "test": "true"}, "gate": {"env": {"X_DB": "x_{worktree}"}}}, fh)
-        res = self.rein("gate", repo, "--tier", "full")
+            json.dump({"commands": {"lint": "true", "test": "echo ok"}, "gate": {"env": {"X_DB": "x_{worktree}"}}}, fh)
+        res = self.rein("gate", repo)
         self.assertEqual(res.returncode, 0, res.stdout)
         entries = gate_log.read(os.path.join(self.tmp, "log", os.path.basename(gate_log.root_log_path(repo))))
         self.assertEqual(len(entries), 1)
@@ -109,6 +109,10 @@ class Archived(DoneEnv):
         path = self.worktree()
         root = self.plan_repo()
         state = self.state(root, {"api": path})
+        with open(state, encoding="utf-8") as fh:
+            data = json.load(fh)
+        with open(state, "w", encoding="utf-8") as fh:
+            json.dump(dict(data, audit_result="approved"), fh)  # rein done removes nothing without an approved audit
         gate_log.append(gate_log.ship_log_path(state), {"kind": "task", "task": "T001", "slots": []})
         code, _ = self.run_done(root)
         self.assertEqual(code, 0, self.text())
@@ -124,7 +128,7 @@ class QuickLogAfterGuard(DoneCase):
     def test_a_guard_rejection_is_what_the_log_keeps(self):
         self.make_repo()
         self.write("src/foo.ts", "v2\n")
-        self.write("flow.config.json", json.dumps({"commands": {"test": "true"}}))
+        self.write("flow.config.json", json.dumps({"commands": {"test": "echo ok"}}))
         code, _, _ = self.done()
         self.assertEqual(code, 1, self.text())
         [entry] = gate_log.read(gate_log.root_log_path(self.ws))
