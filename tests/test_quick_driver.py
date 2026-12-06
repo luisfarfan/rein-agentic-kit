@@ -985,8 +985,9 @@ class DoneGateTests(DoneCase):
         self.write("src/bar.ts", "v2\n")
         code, run, _ = self.done()
         self.assertEqual(code, 0)
-        self.assertEqual(run.slots(), ["lint", "typecheck"])
-        self.assertIn("sin tests relacionados", self.text())
+        # C8: a changed source file no test is mapped to is not "no test affected"
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
+        self.assertIn("suite completa", self.text())
 
     def test_without_testone_the_suite_runs_once_and_says_so(self):
         cfg = {"commands": {"test": SUITE}, "ship": CONFIG["ship"]}
@@ -1032,8 +1033,10 @@ class DoneAuditTests(DoneCase):
         self.write("src/auth/login.ts", "v2\n")
 
     def test_a_standing_approval_runs_no_full_suite(self):
-        self.risky()
-        self.reviewer("APPROVED")()
+        self.make_repo()
+        self.write("src/auth/login.ts", "v2\n")
+        self.write("src/auth/login.test.ts", "v2\n")  # its own test is mapped: no unmapped source (C8)
+        self.reviewer("APPROVED", files=("src/auth/login.ts", "src/auth/login.test.ts"))()
         code, run, orca = self.done(env=TERMINAL)
         self.assertEqual(code, 0, self.text())
         self.assertNotIn(SUITE, [c[1] for c in run.calls])

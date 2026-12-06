@@ -89,7 +89,8 @@ class TestSingleSubprojectResolvesDirectly(unittest.TestCase):
         r = detect.resolve(PROXIMA_SHAPE)
         self.assertEqual(r["stack"], "python")
         self.assertEqual(r["taskRunner"], "mise")
-        self.assertEqual(r["commands"]["test"], "cd harness && uv run pytest -q")
+        # C10: the fixture declares no pytest anywhere, so pytest is not guessed
+        self.assertEqual(r["commands"]["test"], "cd harness && uv run python -m unittest discover")
         self.assertEqual(r["commands"]["lint"], "cd harness && uv run ruff check .")
         self.assertEqual(r["commands"]["typecheck"], "cd harness && uv run mypy .")
         self.assertEqual(r["commandSources"]["test"], "subproject")
