@@ -16,6 +16,11 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
+try:
+    import fcntl
+except ImportError:  # no flock on this platform: one driver per change is then the owner's to keep
+    fcntl = None
+
 import verify as _verify
 from version import VERSION
 
@@ -255,6 +260,31 @@ def state_path(repo_root: str, change: str) -> str:
     if name in ("", ".", ".."):
         name = "_" + name
     return os.path.join(ship_dir(repo_root), name + ".json")
+
+
+# -- one driver per (plan root, change) ---------------------------------------------------------
+
+def driver_lock(repo_root: str, change: str, state_file: str = "") -> tuple:
+    """Take the exclusive lock of the run of `change` under the plan root: `(the open lock file, "")`, to
+    keep open for as long as the driver lives (the OS drops it when the process ends, however it ends),
+    or `(None, why)` naming the pid that holds it. Two drivers on one state file raced on every save."""
+    path = os.path.splitext(state_file or state_path(repo_root, change))[0] + ".lock"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fh = open(path, "a+", encoding="utf-8")
+    if fcntl is not None:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.seek(0)
+            holder = fh.read().strip() or "unknown"
+            fh.close()
+            return None, ("`rein ship %s` is already running for this plan root (pid %s): one driver per change. "
+                          "Watch it with `rein watch %s`, or stop that process first" % (change, holder, change))
+    fh.seek(0)
+    fh.truncate()
+    fh.write("%d\n" % os.getpid())
+    fh.flush()
+    return fh, ""
 
 
 # -- the owner's commands refuse a worker ----------------------------------------------------------

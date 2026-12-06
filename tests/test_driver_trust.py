@@ -282,5 +282,47 @@ class TheOutsideGuardCoversDotRein(DoneBase):
         self.assertEqual(guard.outside_changes(before), [])
 
 
+class OneDriverPerChange(ShipCase):
+    """D3 / A16: two `rein ship` on the same (repo, change) raced on one state file."""
+
+    def test_a_second_driver_on_the_same_change_is_refused_naming_the_holder(self):
+        self.state_file = ""
+        first = FakeOrca(self.root, autocomplete=False)
+        codes = {}
+
+        def second_driver(f):  # while the first driver is in its loop, the owner starts another one
+            other = FakeOrca(self.root)
+            held = ship_state.driver_lock(self.root, "demo")
+            codes["relock"] = held  # this very process holds it: flock is per open file, so it is refused too
+            out, self.out = getattr(self, "out", ""), ""
+            codes["second"] = self.run_ship(other, scripted_gate())
+            codes["said"], codes["calls"] = self.out, list(other.calls)
+            raise KeyboardInterrupt()
+        first.pending = [second_driver]
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_ship(first, scripted_gate())
+        self.assertEqual(codes["second"], 126, codes["said"])
+        self.assertIn("pid %d" % os.getpid(), codes["said"])
+        self.assertIn("already running", codes["said"])
+        self.assertIsNone(codes["relock"][0])
+        self.assertEqual([c for c in codes["calls"] if c[1:3] == ["orchestration", "run-create"]], [],
+                         "the second driver created nothing in Orca")
+
+    def test_the_lock_dies_with_its_driver_and_another_change_is_not_held(self):
+        self.state_file = ""
+        held, why = ship_state.driver_lock(self.root, "demo")
+        self.assertIsNotNone(held, why)
+        other, _ = ship_state.driver_lock(self.root, "another-change")
+        self.assertIsNotNone(other)
+        other.close()
+        held.close()  # what the OS does when the driver exits or is killed
+        again, why = ship_state.driver_lock(self.root, "demo")
+        self.assertIsNotNone(again, why)
+        again.close()
+        fake = FakeOrca(self.root)
+        fake.on_audit = self.approve_audit()
+        self.assertEqual(self.run_ship(fake, scripted_gate()), 0, self.out)
+
+
 if __name__ == "__main__":
     unittest.main()

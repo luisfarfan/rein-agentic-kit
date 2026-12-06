@@ -33,7 +33,8 @@ rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run 
                  # --agent alone uses that agent's default model; --model needs --agent.
                  # Exit: 0 shipped and approved by an audit this driver ran · 1 failed tasks, a rejected or
                  #       skipped audit, or one the owner accepted without an approving audit (`owner_accepted`)
-                 #       2 usage · 126 preflight or environment (e.g. not in an Orca terminal)
+                 #       2 usage · 126 preflight or environment (e.g. not in an Orca terminal), or another
+                 #       `rein ship` already drives this change (one driver per plan root and change)
                  # --detach opens a new Orca tab "rein ship <change>" that runs the loop and
                  # returns; refuses if that tab is already live. Not combinable with --dry-run.
                  # --allow-temp-root: run with a plan root that a reboot would wipe (see below).
@@ -272,7 +273,8 @@ Everything `rein ship` and `rein quick` decide from is kept outside every checko
 `$REIN_STATE_DIR` (default `~/.claude/rein/state`), in one folder per checkout named
 `<folder name>-<hash of its real path>`:
 
-- a plan root: `ship/<change>.json` (the run), `ship/<change>.answers/` (queued owner answers),
+- a plan root: `ship/<change>.json` (the run), `ship/<change>.lock` (held by the running driver: a second
+  `rein ship <change>` on the same plan root exits 126 naming that pid; the lock dies with its process), `ship/<change>.answers/` (queued owner answers),
   `ship/<change>.gates.jsonl` (the driver's gate log), `ship/archive/` (closed runs) and
   `outside-accept.json` (`rein accept-outside`);
 - a quick workspace: `quick.json` (the record: base commit, questions, the audit the driver ran) and

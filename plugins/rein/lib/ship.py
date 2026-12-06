@@ -3029,12 +3029,20 @@ def run_ship(root: str, change: str, client: OrcaClient, gate_runner: Callable, 
     ctx["cfg"].override = override
     spath = state_path or ss.state_path(ctx["root"], change)
     plan = ctx["plan"]
+    lock = None
+    if not dry_run:  # a dry run saves nothing: it may run beside the real one
+        lock, held = ss.driver_lock(ctx["root"], change, spath)
+        if lock is None:
+            print("ship: %s" % held)
+            return 126
     pool = None if dry_run else GatePool()  # gates run off the driver loop; it outlives a resume
     try:
         return _run_ship_loop(ctx, change, client, gate_runner, clock, dry_run, spath, plan, sleep, pool)
     finally:
         if pool is not None:
             pool.shutdown()
+        if lock is not None:
+            lock.close()
 
 
 def _run_ship_loop(ctx, change, client, gate_runner, clock, dry_run, spath, plan, sleep, pool) -> int:

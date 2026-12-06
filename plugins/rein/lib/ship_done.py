@@ -438,6 +438,8 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         if os.path.exists(gates):  # the run's gate reports travel with its state
             shutil.move(gates, _gate_log.ship_log_path(dest))
         shutil.rmtree(ss.answers_dir(root, change), ignore_errors=True)
+        if os.path.exists(os.path.splitext(state_file)[0] + ".lock"):  # no driver holds it: checked above
+            os.unlink(os.path.splitext(state_file)[0] + ".lock")
     except OSError as exc:
         say("could not archive the state file: %s" % exc)
         return 126
