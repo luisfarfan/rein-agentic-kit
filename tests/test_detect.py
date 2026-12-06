@@ -129,6 +129,8 @@ class TestPrecedence(unittest.TestCase):
             r = detect.resolve(root)
         self.assertFalse(r["configFound"])
         self.assertEqual(r["stack"], "python")
+        # ... but it is not "no config": every command refuses to act on a policy it could not read.
+        self.assertIn("cannot be read as JSON", r["configErrors"][0])
 
 
 class TestPlanConfig(unittest.TestCase):

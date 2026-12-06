@@ -1259,6 +1259,16 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
     # A key 3.0 does not read, or does not know: reported here and refused by every command that reads
     # the file (a key ignored in silence can switch a policy off). Present only when there is one.
     config_errors = _config_keys.errors(cfg)
+    config_path = os.path.join(root, "flow.config.json")
+    if os.path.lexists(config_path):
+        # A file that is there but cannot be parsed is not "no config": its policy is unknown.
+        try:
+            with open(config_path, encoding="utf-8") as fh:
+                parsed = json.load(fh)
+            if not isinstance(parsed, dict):
+                config_errors = ["flow.config.json is not a JSON object"]
+        except (OSError, ValueError) as exc:
+            config_errors = ["flow.config.json cannot be read as JSON (%s)" % exc]
     if config_errors:
         result["configErrors"] = config_errors
     # A malformed gate.alwaysRun / gate.areas: reported here and refused by the gate
