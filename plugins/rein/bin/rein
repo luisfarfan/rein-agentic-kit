@@ -30,6 +30,8 @@ Subcommands:
                       [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run | --detach]
                       [--allow-temp-root]
                       --agent alone uses that agent's default model.
+                      --cancel stops the run for good (driver, workers, auditor) and
+                      records it as cancelled; `rein done` then closes it.
                       A plan root in a temporary directory (/tmp, /var/folders, $TMPDIR) is
                       deleted on reboot: ship refuses it unless --allow-temp-root;
                       quick and plan --check warn.
@@ -93,8 +95,8 @@ Subcommands:
                       no argument) and their records, only when clean and integrated
                       into origin/<base>; blocked ones are listed and kept (also one
                       whose gitignored files would be lost, until --yes). A --here
-                      task only loses its record. The record is deleted before Orca
-                      removes the worktree (only that file, never .rein/). Run it from
+                      task only loses its record. A quick closed before a green
+                      `rein quick done` is recorded as cancelled. Run it from
                       outside the worktree. Exit 0 closed / 1 blockers / 126 Orca
 
 Every flag, exit code and file each command touches: docs/reference.md#cli.
@@ -748,11 +750,12 @@ def cmd_ship(argv: list[str]) -> int:
     """
     if _removed_arg("ship", argv):
         return 2
-    change = _positional([a for a in argv if a not in ("--dry-run", "--detach", "--allow-temp-root")])
+    change = _positional([a for a in argv if a not in ("--dry-run", "--detach", "--allow-temp-root", "--cancel")])
     agent, model = _opt(argv, "agent"), _opt(argv, "model")
     detach = "--detach" in argv
     usage = ("usage: rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] "
-             "[--dry-run | --detach] [--allow-temp-root]  (--detach and --dry-run cannot be combined)")
+             "[--dry-run | --detach] [--allow-temp-root]  (--detach and --dry-run cannot be combined)\n"
+             "       rein ship <change> [--root <plan repo>] --cancel   (stop the run for good: recorded as cancelled)")
     if _flag_missing_value(argv, ("--agent", "--model")):
         print(usage)
         return 2
@@ -766,6 +769,11 @@ def cmd_ship(argv: list[str]) -> int:
         print(usage)
         return 2
     root = _opt(argv, "root", ".")
+    if "--cancel" in argv:
+        if detach or "--dry-run" in argv or agent:
+            print(usage)
+            return 2
+        return _done.run_cancel(root, change, _ship.OrcaClient(), cwd=os.getcwd())
     temp = _tmproot.warning(root)
     if temp:
         if "--dry-run" not in argv and "--allow-temp-root" not in argv:

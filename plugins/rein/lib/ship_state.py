@@ -34,10 +34,11 @@ BIN = os.path.join(PLUGIN, "bin", "rein")
 REIN = shlex.join([sys.executable, BIN])
 
 
-# The two `audit_result` values a change may be closed with, as every summary words them. An owner's
+# The `audit_result` values a change may be closed with, as every summary words them. An owner's
 # `accept` on an audit gate is never stored as "approved": only an audit the driver ran gives that.
 AUDIT_RESULT_WORDS = {"approved": "approved",
-                      "owner_accepted": "accepted by the owner without an approving audit"}
+                      "owner_accepted": "accepted by the owner without an approving audit",
+                      "cancelled": "none: the run was cancelled (`rein ship <change> --cancel`)"}
 
 
 class ShipStateCorrupt(Exception):

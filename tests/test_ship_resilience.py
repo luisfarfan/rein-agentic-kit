@@ -15,6 +15,7 @@ from contextlib import redirect_stdout
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_ship import ENV, PLAN, Drained, FakeOrca, FailEnvelope, ShipCase, scripted_gate  # noqa: E402  (sets sys.path)
+import plan as _planmod  # noqa: E402
 import ship  # noqa: E402
 import ship_state  # noqa: E402
 from orca_client import OrcaClient, OrcaError  # noqa: E402
@@ -162,7 +163,7 @@ class TestWhereItFails(Resilient):
 
 class TestPauseSurvivesAutoResume(Resilient):
     def test_paused_run_stays_paused(self):
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id, state.phase = "run_1", "braked"
         t1 = state.tasks["T001"]

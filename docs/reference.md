@@ -38,6 +38,13 @@ rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run 
                  # --detach opens a new Orca tab "rein ship <change>" that runs the loop and
                  # returns; refuses if that tab is already live. Not combinable with --dry-run.
                  # --allow-temp-root: run with a plan root that a reboot would wipe (see below).
+                 # --cancel (alone, with --root): the one way to stop a run for good. It stops the
+                 # driver (SIGTERM to the pid that holds the run's lock), the live workers and the
+                 # auditor, and records `audit_result: cancelled` -- never an approval. Nothing is
+                 # removed; `rein done <change>` then archives the state, closes the tab and keeps
+                 # every worktree whose work is not integrated. A worker cannot run it (126).
+                 # The driver never writes the plan file: a finished task is `done` in the run's
+                 # state (`rein watch <change> --once`), its checkbox is the owner's to tick.
                  # Rings the terminal bell when a gate opens and when the run ends, so Orca
                  # notifies you from a background tab. If Orca restarts mid-run (an update),
                  # it waits up to 10 minutes for Orca and resumes by itself, up to 3 times.
@@ -127,6 +134,9 @@ rein quick close [<workspace path or quick-<slug> name>] [--dry-run] [--yes]
                  # remove the worktrees of finished quick tasks (all when no argument) and their
                  # records, only if clean and integrated into origin/<base>; blocked ones are kept
                  # and listed. A --here task only loses its record. Run it from outside the worktree.
+                 # Closing a quick that never had a green `rein quick done` cancels it: it says so, and
+                 # what the record was is kept as `quick.closed.json` (`state: cancelled | closed`) in
+                 # its state folder.
                  # Exit: 0 · 1 blockers · 126 Orca
 rein context [root] [--json] [--change <name>]
                  # 🩺 start here: what REIN knows about the project, and how it knows it. Text: the plugin wiring,

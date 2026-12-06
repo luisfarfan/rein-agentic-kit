@@ -18,7 +18,7 @@ import ship  # noqa: E402
 import ship_done  # noqa: E402
 import ship_state  # noqa: E402
 from orca_client import OrcaClient  # noqa: E402
-from test_ship_done import CHANGE, Env as DoneBase, FakeOrca as DoneOrca, commit_file  # noqa: E402
+from test_ship_done import CHANGE, Env as DoneBase, FakeOrca as DoneOrca, QuickCloseBase, commit_file  # noqa: E402
 from test_ship_ux import FakeOrca, _gate  # noqa: E402
 from test_ship_watch import WatchCase  # noqa: E402
 
@@ -109,6 +109,93 @@ class DoneRefusalSaysWhereThingsAre(DoneBase):
         self.assertIn("NOT ready to close", self.text())
         self.assertIn("api: delivery reviewed (not integrated yet)", self.text())
         self.assertIn("evidence: rein status %s --change %s" % (wt, CHANGE), self.text())
+
+
+class AQuickClosedBeforeItIsDoneIsCancelled(QuickCloseBase):
+    def closed_record(self, workspace):
+        with open(os.path.join(os.path.dirname(_state.record(workspace)), "quick.closed.json")) as fh:
+            return json.load(fh)
+
+    def test_without_a_green_done_the_record_says_cancelled(self):
+        wt = self.quick_wt()
+        self.record(wt)
+        code = self.close(wt)[0]
+        self.assertEqual(code, 0, self.text())
+        self.assertIn("cancelled", self.text())
+        self.assertEqual(self.closed_record(wt)["state"], "cancelled")
+        self.assertFalse(os.path.exists(_state.record(wt)))
+
+    def test_after_a_green_done_it_says_closed(self):
+        wt = self.quick_wt()
+        self.record(wt)
+        with open(_state.record(wt)) as fh:
+            data = json.load(fh)
+        with open(_state.record(wt), "w") as fh:
+            json.dump(dict(data, done_at=5.0), fh)
+        self.assertEqual(self.close(wt)[0], 0, self.text())
+        self.assertEqual(self.closed_record(wt)["state"], "closed")
+        self.assertNotIn("cancelled", self.text())
+
+
+class StoppingAShipRun(DoneBase):
+    def cancel(self, root, orca, env=None, cwd=None):
+        return ship_done.run_cancel(root, CHANGE, OrcaClient(executable="ORCA", runner=orca), say=self.say,
+                                    env=env or {}, cwd=cwd or root)
+
+    def running(self, root, wt):
+        self.state(root, {"api": wt}, phase="running", audit_result="")
+        path = ship_state.state_path(root, CHANGE)
+        with open(path) as fh:
+            data = json.load(fh)
+        data["tasks"] = {"T001": {"id": "T001", "repo": "api", "deps": [], "human_review": False,
+                                  "verification": "", "type": "", "status": "running", "dispatch_id": "d_1"}}
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        return path
+
+    def test_cancel_stops_the_workers_and_records_cancelled(self):
+        root, wt = self.plan_repo(), self.worktree()
+        path = self.running(root, wt)
+        orca = DoneOrca()
+        self.assertEqual(self.cancel(root, orca), 0, self.text())
+        self.assertIn(["orchestration", "worker-stop", "--dispatch", "d_1"], [c[1:5] for c in orca.calls])
+        with open(path) as fh:
+            data = json.load(fh)
+        self.assertEqual((data["phase"], data["audit_result"]), ("done", "cancelled"))
+        self.assertEqual(data["tasks"]["T001"]["status"], "cancelled")
+        self.assertIn("cancelled", self.text())
+
+    def test_a_worker_cannot_cancel_the_run(self):
+        root, wt = self.plan_repo(), self.worktree()
+        path = self.running(root, wt)
+        self.assertEqual(self.cancel(root, DoneOrca(), cwd=wt), 126, self.text())
+        with open(path) as fh:
+            self.assertEqual(json.load(fh)["phase"], "running")
+
+    def test_a_live_driver_that_does_not_stop_is_named_and_nothing_changes(self):
+        root, wt = self.plan_repo(), self.worktree()
+        path = self.running(root, wt)
+        lock, why = ship_state.driver_lock(root, CHANGE)
+        self.addCleanup(lock.close)
+        code = ship_done.run_cancel(root, CHANGE, OrcaClient(executable="ORCA", runner=DoneOrca()), say=self.say,
+                                    env={}, cwd=root, stop_driver=lambda pid: None, wait=0)
+        self.assertEqual(code, 1, self.text())
+        self.assertIn("pid %d" % os.getpid(), self.text())
+        with open(path) as fh:
+            self.assertEqual(json.load(fh)["phase"], "running")
+
+    def test_done_closes_a_cancelled_run_and_keeps_work_that_is_not_integrated(self):
+        root, wt = self.plan_repo(), self.worktree()
+        commit_file(wt, "x.txt", "x\n", "feat: half done")
+        self.state(root, {"api": wt}, audit_result="cancelled")
+        orca = DoneOrca(repos=[{"displayName": "api", "worktreeBaseRef": "origin/develop"}])
+        code = ship_done.run_done(root, CHANGE, OrcaClient(executable="ORCA", runner=orca),
+                                  driver_alive=lambda c: False, say=self.say, env={}, cwd=root)
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(orca.rm_paths(), [])
+        self.assertTrue(os.path.isdir(wt))
+        self.assertIn("kept worktree api", self.text())
+        self.assertFalse(os.path.exists(ship_state.state_path(root, CHANGE)))
 
 
 if __name__ == "__main__":

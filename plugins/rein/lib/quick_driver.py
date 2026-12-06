@@ -848,10 +848,22 @@ def done_workspace(target: str, cwd: str, client: OrcaClient) -> tuple:
     return top.strip(), ""
 
 
-def done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=verify.run_one,
-               clock: Callable[[], float] = time.time, env: dict = os.environ,
-               say: Callable[[str], None] = print, accept_outside: bool = False,
-               accept_paths=(), accept_commits=()) -> int:
+def done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, clock: Callable[[], float] = time.time,
+               **options) -> int:
+    """`rein quick done`. A green one (exit 0) is written down as `done_at`: a quick closed without it is
+    `cancelled` (`rein quick close`)."""
+    code = _done_quick(target=target, cwd=cwd, client=client, clock=clock, **options)
+    if code == 0:
+        workspace, _problem = done_workspace(target, cwd, client)
+        if workspace and has_record(workspace):
+            update_record(workspace, lambda live: live.update(done_at=clock()) or True)
+    return code
+
+
+def _done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=verify.run_one,
+                clock: Callable[[], float] = time.time, env: dict = os.environ,
+                say: Callable[[str], None] = print, accept_outside: bool = False,
+                accept_paths=(), accept_commits=()) -> int:
     # 1. The workspace and its record
     workspace, problem = done_workspace(target, cwd, client)
     if not workspace:

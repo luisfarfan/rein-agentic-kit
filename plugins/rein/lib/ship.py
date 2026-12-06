@@ -38,7 +38,6 @@ import gate_run as _gate_run
 import integration_ready as _ready
 import guard as _guard
 import orca_client as oc
-import plan as _plan
 import plan_check as _plan_check
 import project_brief as _brief
 import quota
@@ -1328,9 +1327,6 @@ class _Driver:
         elif isinstance(a, sd.RunRepoGate):
             self.tidy_setup_tabs(a.repo)
             return self.submit_gate(("repo", a.repo), self.repo_gate_job(a))
-        elif isinstance(a, sd.CloseTask):
-            if not _plan.close_task(self.state.plan_path, a.task_id):
-                self.say("could not tick %s in %s" % (a.task_id, self.state.plan_path))
         elif isinstance(a, sd.Release):
             self.release(a.dispatch_id)
         elif isinstance(a, sd.StopWorker):

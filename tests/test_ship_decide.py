@@ -297,7 +297,7 @@ class WorkerEvents(unittest.TestCase):
 
         # green
         new, actions = sd.decide(ship(gating(), other), sd.GateVerdict("1", 0, ""), CFG)
-        self.assertEqual(actions, [sd.CloseTask("1"), sd.Release("d1")])
+        self.assertEqual(actions, [sd.Release("d1")])
         self.assertEqual((new.tasks["1"].status, new.tasks["1"].dispatch_id), ("done", ""))
 
         # red with retries left: back to pending for the next Tick
@@ -334,7 +334,7 @@ class WorkerEvents(unittest.TestCase):
         state = ship(task("1", status="gating", dispatch_id="d1", agent="codex", model="gpt-6.1-sol"),
                      task("2", "b", status="done"), implementer_agents=["codex"])
         new, actions = sd.decide(state, sd.GateVerdict("1", 0, ""), CFG)
-        self.assertEqual(actions, [sd.CloseTask("1"), sd.Release("d1"), sd.ComputeChanges()])
+        self.assertEqual(actions, [sd.Release("d1"), sd.ComputeChanges()])
         self.assertEqual(new.phase, "auditing")
 
     def test_green_fix_task_is_not_closed_in_the_plan(self):
@@ -397,7 +397,7 @@ class QuestionsAndGates(unittest.TestCase):
     def test_human_review_approve_and_reject(self):
         base = lambda: ship(task("1", status="gated", human_review=True), task("2", "b", deps=["1"]))  # noqa: E731
         new, actions = self.resolve(base(), "human_review", "1", "approve")
-        self.assertEqual(actions, [sd.CloseTask("1")])
+        self.assertEqual(actions, [])
         self.assertEqual(new.tasks["1"].status, "done")
         new, actions = self.resolve(base(), "human_review", "1", "reject")
         self.assertEqual(new.tasks["1"].status, "failed")
@@ -405,7 +405,7 @@ class QuestionsAndGates(unittest.TestCase):
     def test_human_review_approve_of_the_last_task_starts_audit(self):
         state = ship(task("1", status="gated", human_review=True), implementer_agents=["claude"])
         new, actions = self.resolve(state, "human_review", "1", "approve")
-        self.assertEqual(actions, [sd.CloseTask("1"), sd.ComputeChanges()])
+        self.assertEqual(actions, [sd.ComputeChanges()])
         self.assertEqual(new.phase, "auditing")
 
     def test_retry_resets_attempts_and_releases_the_held_worker(self):
@@ -584,12 +584,11 @@ class QuestionsAndGates(unittest.TestCase):
         self.assertEqual([type(a) for a in actions], [sd.Release, sd.OpenGate])
         self.assertEqual((actions[1].task_id, actions[1].options, actions[1].kind),
                          ("1", ["approve", "reject"], "human_review"))
-        self.assertNotIn(sd.CloseTask("1"), actions)
         self.assertEqual((new.tasks["1"].status, new.tasks["1"].dispatch_id), ("gated", ""))
         # approve closes it; reject fails it
         new.gates["g"] = {"task_id": "1", "kind": "human_review", "message_id": ""}
         done, actions = sd.decide(new, sd.GateResolved("g", "approve"), CFG)
-        self.assertEqual((actions, done.tasks["1"].status), ([sd.CloseTask("1")], "done"))
+        self.assertEqual((actions, done.tasks["1"].status), ([], "done"))
 
     def test_a_red_gate_of_a_human_review_task_retries_without_asking_a_person(self):
         state = ship(task("1", status="gating", dispatch_id="d1", human_review=True, attempts=0))
@@ -629,7 +628,7 @@ class QuestionsAndGates(unittest.TestCase):
         gating = copy_state(new)
         gating.tasks["1"].status, gating.tasks["1"].agent = "gating", "claude"
         done, actions = sd.decide(gating, sd.GateVerdict("1", 0, ""), CFG)
-        self.assertEqual([type(a) for a in actions], [sd.CloseTask, sd.Release])
+        self.assertEqual([type(a) for a in actions], [sd.Release])
         done, actions = tick(done)
         self.assertEqual(actions, [sd.Finish()])
         self.assertEqual((done.paused, done.phase, done.tasks["2"].status), (False, "running", "pending"))

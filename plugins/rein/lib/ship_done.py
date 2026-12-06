@@ -15,7 +15,9 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
+import time
 from typing import Callable, Optional
 
 import config_keys as _config_keys
@@ -25,6 +27,7 @@ import integration_ready as _ready
 import orca_client as oc
 import quick
 import quick_driver as qd
+import ship as _ship
 import ship_answer as _answer
 import ship_state as ss
 import ship_watch as sw
@@ -383,6 +386,11 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
             blockers.append((repo, path, why))
         else:
             present.append((repo, path))
+    if blockers and audit == "cancelled":
+        # A cancelled run is closed without its unfinished work being touched: those worktrees stay.
+        for repo, path, why in blockers:
+            say("kept worktree %s (%s): %s" % (repo, path, why))
+        blockers = []
     if blockers:
         say("rein done: %s is NOT ready to close; nothing was removed:" % change)
         for repo, path, why in blockers:
@@ -447,6 +455,73 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         return 126
     say("done: %s closed" % change)
     return 126 if errors else 0
+
+
+# --- `rein ship <change> --cancel` ---------------------------------------------
+
+def _stop_driver(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def run_cancel(root: str, change: str, client: OrcaClient, *, say: Callable[[str], None] = print,
+               env: Optional[dict] = None, cwd: str = ".", stop_driver: Callable[[int], None] = _stop_driver,
+               wait: float = 15.0) -> int:
+    """Stop the run of `change` for good: its driver, its live workers and its auditor, and record
+    `audit_result: cancelled` (never an approval). The worktrees and their commits stay; `rein done` then
+    archives the state and removes only what is already integrated. 0 cancelled / 1 not / 126 refused."""
+    root = os.path.abspath(root)
+    env = os.environ if env is None else env
+    state_file = ss.state_path(root, change)
+    data = _load_state(state_file)
+    if data is None:
+        say("rein ship --cancel: no ship state for %s in %s" % (change, root))
+        return 1
+    refusal = _answer.worker_refusal("rein ship --cancel", root, env, cwd, client, [data])
+    if refusal:
+        say(refusal)
+        return 126
+    if str(data.get("phase") or "") == "done":
+        say("rein ship --cancel: %s already finished (audit %s); `rein done %s` closes it"
+            % (change, data.get("audit_result") or "none", change))
+        return 1
+    lock, held = ss.driver_lock(root, change)
+    if lock is None:
+        pid = sw._recorded_pid(root, change)
+        if pid and sw._pid_is_driver(pid, change):
+            stop_driver(pid)
+        deadline = time.monotonic() + wait
+        while lock is None and time.monotonic() < deadline:
+            time.sleep(0.5)
+            lock, held = ss.driver_lock(root, change)
+        if lock is None:
+            say("rein ship --cancel: the driver did not stop, nothing was cancelled. %s" % held)
+            return 1
+    try:
+        state = ss.load(state_file)
+        for task in state.tasks.values():
+            if task.status in ("done", "failed", "skipped"):
+                continue
+            if task.dispatch_id and task.status in ("running", "gated"):
+                _stop(client, task.dispatch_id, "%s's worker" % task.id, say)
+            task.status = "cancelled"
+        if state.audit_dispatch:
+            _stop(client, state.audit_dispatch, "the auditor", say)
+        state.phase, state.audit_result = "done", "cancelled"
+        ss.save(state, state_file)
+    finally:
+        lock.close()
+    say("cancelled %s: nothing was approved and no worktree was removed. `rein done %s` closes it (worktrees "
+        "with work that is not integrated stay)" % (change, change))
+    return 0
+
+
+def _stop(client: OrcaClient, dispatch_id: str, who: str, say: Callable[[str], None]) -> None:
+    confirmed, detail = _ship.stop_and_confirm(client, dispatch_id)
+    say("%s (%s): %s" % (who, dispatch_id, "stopped" if confirmed else
+                         "NOT confirmed stopped (%s): close its tab yourself" % detail))
 
 
 # --- `rein quick close` -------------------------------------------------------
@@ -562,11 +637,18 @@ def run_quick_close(arg: str, client: OrcaClient, *, cwd: str = ".", dry_run: bo
             say("removed worktree %s" % path)
         else:
             say("kept the checkout %s (main checkout or not a quick-* branch); closed its quick task" % path)
+        record, _why = qd._load_record(path)
+        state = "closed" if (record or {}).get("done_at") else "cancelled"
+        if record is not None:  # what the quick was, kept next to where its record lived
+            with open(os.path.join(os.path.dirname(own[0]), "quick.closed.json"), "w", encoding="utf-8") as fh:
+                json.dump(dict(record, state=state, closed_at=time.time()), fh)
         for name in own:  # only once the worktree is gone: a failed remove leaves the task open
             try:
                 os.unlink(name)
             except OSError:
                 pass
+        if state == "cancelled":
+            say("%s: cancelled (closed before a green `rein quick done`); nothing was approved" % path)
         closed += 1
     say("closed %d, kept %d" % (closed, blocked))
     return 126 if errors else (1 if blocked else 0)

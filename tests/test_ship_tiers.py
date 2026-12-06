@@ -81,7 +81,6 @@ class TestTheRepoGateRunsBeforeTheAudit(unittest.TestCase):
         st.tasks["GATE1-api"].dispatch_id = "d9"
         st, actions = sd.decide(st, sd.WorkerDone("d9", "succeeded"), CFG)
         st, actions = sd.decide(st, sd.GateVerdict("GATE1-api", 0, ""), CFG)
-        self.assertNotIn(sd.CloseTask("GATE1-api"), actions)  # no checkbox in the plan
         self.assertEqual(st.phase, "verifying")
         self.assertIn(sd.RunRepoGate("api"), actions)
 

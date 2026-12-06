@@ -282,11 +282,6 @@ class RunRepoGate:
 
 
 @dataclass
-class CloseTask:
-    task_id: str
-
-
-@dataclass
 class Release:
     dispatch_id: str
 
@@ -476,9 +471,8 @@ def _ready(state: ShipState, task: TaskState) -> bool:
 
 
 def _complete(state: ShipState, task: TaskState, actions: list) -> None:
-    """The task's work is accepted."""
-    if not _is_synthetic(task):  # synthetic fix tasks have no checkbox in the plan
-        actions.append(CloseTask(task.id))
+    """The task's work is accepted. The plan's checkbox is not ticked: the plan root is the owner's
+    checkout, and a tick the driver wrote there stayed uncommitted. The run's state says what is done."""
     task.status = "done"
 
 

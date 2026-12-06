@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 
 import gate  # noqa: E402
 import orca_client  # noqa: E402
+import plan as _planmod  # noqa: E402
 import ship  # noqa: E402
 import ship_state  # noqa: E402
 from orca_client import OrcaClient  # noqa: E402
@@ -524,11 +525,11 @@ class TestEndToEnd(ShipCase):
                            starts.index(t003_start))
         in_review = [c for c in calls if c[:2] == ["worktree", "set"] and "in-review" in c]
         self.assertEqual(len(in_review), 2)
-        # No push/merge/PR ever reaches Orca, and the plan is ticked.
+        # No push/merge/PR ever reaches Orca, and the owner's plan file is not written (e2e D06: no tick).
         self.assertFalse([c for c in calls if c[1:2] not in (["task-create"],)
                           and ("push" in " ".join(c) or "merge" in " ".join(c))])
         with open(os.path.join(self.root, "tasks.md"), encoding="utf-8") as fh:
-            self.assertEqual(fh.read().count("[x]"), 3)
+            self.assertEqual(fh.read().count("[x]"), 0)
         # Every delivery was acked.
         self.assertTrue(fake.acked)
         # The check never waits unbounded.
@@ -653,7 +654,7 @@ class TestGatesAndQuestions(ShipCase):
 
 class TestResume(ShipCase):
     def saved_state(self, **kw):
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         for k, v in kw.items():
             setattr(state, k, v)
@@ -724,7 +725,7 @@ class TestLostDone(ShipCase):
 
     def held_state(self, status, question=True):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -872,7 +873,7 @@ class TestLostDone(ShipCase):
 class TestNextAction(ShipCase):
     def running_state(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -939,7 +940,7 @@ class TestGateDurability(ShipCase):
 
     def one_task_state(self, **task_kw):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -1079,7 +1080,7 @@ class TestGateHolder(ShipCase):
 
     def test_a_run_level_gate_uses_a_holder_too(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id, state.phase = "run_1", "braked"
         ship_state.save(state, self.state_file)
@@ -1094,7 +1095,7 @@ class TestGateHolder(ShipCase):
 
     def test_a_task_create_without_an_id_is_logged_and_retried_not_a_crash(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id, state.phase = "run_1", "braked"
         ship_state.save(state, self.state_file)
@@ -1124,7 +1125,7 @@ class TestGateHolder(ShipCase):
         (gate,) = ship_state.load(self.state_file).gates.values()
         holder_id = next(t for t, v in fake.tasks.items() if v["title"] == "gate question T001")
         self.assertEqual(gate["holder_task"], holder_id)
-        state = ship_state.from_plan(ship._plan.read_plan(self.root, change="demo"), "plan-repo")
+        state = ship_state.from_plan(_planmod.read_plan(self.root, change="demo"), "plan-repo")
         state.pending_gates = [{"task_id": None, "kind": "brake", "options": [], "question": "q", "holder_task": "task_h"}]
         ship_state.save(state, self.state_file)
         self.assertEqual(ship_state.load(self.state_file).pending_gates[0]["holder_task"], "task_h")
@@ -1171,7 +1172,7 @@ class TestAuditSupervision(ShipCase):
 
     def audit_state(self, **kw):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo")
         state.run_id, state.phase, state.audit_dispatch = "run_1", "auditing", "d_audit"
         state.audit_root, state.audit_token = self.wtpath("proxima-api"), "audit-round-1"
@@ -1355,7 +1356,7 @@ class TestAuditVerdictLocation(ShipCase):
     def test_an_episode_in_the_plan_repo_is_not_a_verdict(self):
         fake = FakeOrca(self.root, autocomplete=False)
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id, state.phase, state.audit_dispatch = "run_1", "auditing", "d_audit"
         state.audit_root, state.audit_token = self.wtpath("proxima-api"), "audit-round-1"
@@ -1474,7 +1475,7 @@ class TestTimeouts(ShipCase):
 
     def timed_out_state(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -1682,15 +1683,16 @@ class TestHumanReview(ShipCase):
 
         def answer(a):
             if a[1:2] == ["gate-create"]:
-                seen["ticked_when_asked"] = self.ticked()
+                seen["status_when_asked"] = ship_state.load(self.state_file).tasks["T001"].status
             return real(a)
         fake._answer = answer
         fake.auto_resolve = "approve"
         code = self.run_ship(fake, gates)
         self.assertEqual(len(gates.calls), 1)
         self.assertTrue([s for s in fake.starts() if fake.tasks[_flag(s, "--task")]["title"].startswith("T001")])
-        self.assertEqual(seen["ticked_when_asked"], 0, "the approval is asked before the task is closed")
-        self.assertEqual(self.ticked(), 1)
+        self.assertNotEqual(seen["status_when_asked"], "done", "the approval is asked before the task is closed")
+        self.assertEqual(ship_state.load(self.state_file).tasks["T001"].status, "done")
+        self.assertEqual(self.ticked(), 0, "the owner's plan file is never written by the driver")
         self.assertEqual(code, 0, self.out)
 
     def test_a_rejection_fails_the_task(self):
@@ -1755,7 +1757,7 @@ class TestQuotaMeasurement(ShipCase):
 
     def test_the_snapshot_survives_a_resume(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         state.quota_before = {"claude": {"session": 3.0, "weekly": 4.0}, "codex": {"session": None, "weekly": None}}
@@ -1777,7 +1779,7 @@ class TestFinishAndResumeSafety(ShipCase):
 
     def test_resume_does_not_retry_a_dispatch_missing_from_worker_list_without_proof(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -1797,7 +1799,7 @@ class TestFinishAndResumeSafety(ShipCase):
 
     def test_resume_retries_a_missing_dispatch_once_orca_confirms_it_settled(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id = "run_1"
         t1 = state.tasks["T001"]
@@ -1817,7 +1819,7 @@ class TestFinishAndResumeSafety(ShipCase):
 
     def test_a_paused_run_keeps_supervising_a_running_worker_then_exits(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
-        plan = ship._plan.read_plan(self.root, change="demo")
+        plan = _planmod.read_plan(self.root, change="demo")
         state = ship_state.from_plan(plan, "plan-repo", "demo")
         state.run_id, state.phase = "run_1", "braked"
         t1 = state.tasks["T001"]

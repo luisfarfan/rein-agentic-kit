@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 import gate  # noqa: E402
 import guard  # noqa: E402
 import quick  # noqa: E402
+import plan as _planmod  # noqa: E402
 import ship  # noqa: E402
 from test_quick_driver import DoneCase  # noqa: E402
 from test_ship import FakeOrca, ShipCase  # noqa: E402
@@ -399,7 +400,7 @@ class Authorization(unittest.TestCase):
                          ["flow.config.json", "mise.toml"])
 
     def test_the_plan_parser_reads_the_field(self):
-        tasks = ship._plan.parse_tasks_md("- [ ] T001 Add env\n  - Gate config: flow.config.json\n")
+        tasks = _planmod.parse_tasks_md("- [ ] T001 Add env\n  - Gate config: flow.config.json\n")
         self.assertEqual(tasks[0]["gateConfig"], "flow.config.json")
 
 
