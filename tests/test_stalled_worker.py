@@ -4,15 +4,13 @@ Codex opened on its "Hooks need review" dialog, never read its brief and sat the
 minutes; nothing told the owner. A worker shows a sign of work when its worktree changes
 (a new commit or an edited file) or it asks a question; Orca also says when a worker is
 parked on a prompt only a person can answer (`observation.agentWait`). With no sign for
-`ship.stallMinutes` (10) after its launch, or parked on such a prompt, ship opens a
-"stalled" gate: wait (ask again later), resend (type the brief again) or retry (a fresh
-worker). `rein quick watch` prints the same alert for a quick task."""
+`ship_decide.STALL_MINUTES` (10) after its launch, or parked on such a prompt, ship opens a
+"stalled" gate: wait (ask again later) or retry (a fresh worker). `rein quick watch` prints the same alert for a quick task."""
 
 from __future__ import annotations
 
 import contextlib
 import io
-import json
 import os
 import subprocess
 import sys
@@ -69,10 +67,10 @@ class Decide(unittest.TestCase):
     def test_no_sign_past_the_stall_window_asks_the_owner(self):
         new, actions = tick(state(), now=NOW + 11 * 60)
         [gate] = stalled_gates(new)
-        self.assertEqual(gate["options"], ["wait", "resend", "retry"])
+        self.assertEqual(gate["options"], ["wait", "retry"])
         self.assertEqual(gate["task_id"], "T001")
         self.assertEqual(gate["dispatch"], "d1")
-        self.assertIn("startup dialog", gate["question"])
+        self.assertIn("swallowed its brief", gate["question"])
         self.assertEqual(new.tasks["T001"].status, "running", "the worker keeps running while the owner looks")
         _, again = tick(new, now=NOW + 12 * 60)
         self.assertFalse(any(isinstance(a, sd.OpenGate) for a in again), "asked once")
@@ -96,18 +94,6 @@ class Decide(unittest.TestCase):
         new, _ = sd.decide(state(), sd.Question("d1", "m1", "REST?"), CFG)
         self.assertTrue(new.tasks["T001"].active)
 
-    def test_zero_minutes_turns_it_off(self):
-        new, _ = tick(state(), now=NOW + 99 * 60, cfg=sd.ShipConfig(stall_minutes=0))
-        self.assertEqual(stalled_gates(new), [])
-
-    def test_zero_minutes_also_turns_off_the_immediate_agent_wait_alert(self):
-        new, _ = sd.decide(state(), sd.WorkerActivity("d1", False, "Hooks need review"),
-                           sd.ShipConfig(stall_minutes=0))
-        self.assertEqual(stalled_gates(new), [])
-
-    def test_the_setting_is_read_from_the_ship_block(self):
-        self.assertEqual(sd.ShipConfig.from_flow_config({"ship": {"stallMinutes": 4}}).stall_minutes, 4)
-        self.assertEqual(sd.ShipConfig.from_flow_config({"ship": {"stallMinutes": "x"}}).stall_minutes, 10)
 
 
 def resolved(answer, **task_kw):
@@ -123,11 +109,6 @@ class Answers(unittest.TestCase):
         self.assertEqual(new.tasks["T001"].launched_at, 0.0)
         new, _ = tick(new, now=NOW + 12 * 60)
         self.assertEqual(new.tasks["T001"].launched_at, NOW + 12 * 60)
-
-    def test_resend_types_the_brief_again(self):
-        new, actions = resolved("resend")
-        self.assertEqual(actions, [sd.ResendBrief("T001", "d1")])
-        self.assertEqual(new.tasks["T001"].status, "running")
 
     def test_retry_stops_the_worker_for_a_fresh_one(self):
         new, actions = resolved("retry")
@@ -217,25 +198,6 @@ class Driver(ShipCase):
         self.assertEqual(len(gates), 1)
         self.assertIn("Hooks need review", gates[0]["question"])
 
-    def test_resend_types_the_task_spec_into_the_workers_terminal(self):
-        fake = FakeOrca(self.root, repos=("proxima-api",))
-        fake.dispatches["d_1"] = {"task": "task_x", "worktree": self.wtid("proxima-api"), "reported": False,
-                                  "live": True}
-        sent = []
-        original = fake._answer
-
-        def answer(a):
-            if a[:2] == ["terminal", "send"]:
-                sent.append((a[a.index("--terminal") + 1], a[a.index("--text") + 1]))
-                return {"accepted": True}
-            return original(a)
-        fake._answer = answer
-        drv, _ = self.driver(fake)
-        with contextlib.redirect_stdout(io.StringIO()):
-            drv.execute(sd.ResendBrief("T001", "d_1"))
-        [(handle, text)] = sent
-        self.assertEqual(handle, "term_d_1")
-        self.assertIn("Task T001: Add the api endpoint", text)
 
 
 class QuickWatch(Case):
@@ -252,7 +214,6 @@ class QuickWatch(Case):
         code, out = self.watch_once(1.0 + 11 * 60)
         self.assertEqual(code, 0)
         self.assertIn("STALLED", out)
-        self.assertIn("rein quick resend", out)
         self.assertIn("term_worker", out)
         code, out = self.watch_once(1.0 + 12 * 60)
         self.assertEqual(code, 1, "reported once per window")
@@ -270,12 +231,6 @@ class QuickWatch(Case):
         with open(os.path.join(self.ws, quick.RECORD), "rb") as fh:
             self.assertEqual(fh.read(), before, "a watch does not rewrite a record that is fine")
 
-    def test_a_resend_restarts_the_window(self):
-        record = self.record()
-        record["resent_at"] = 1.0 + 10 * 60
-        with open(os.path.join(self.ws, quick.RECORD), "w") as fh:
-            json.dump(record, fh)
-        self.assertEqual(self.watch_once(1.0 + 15 * 60)[0], 1)
 
 
 if __name__ == "__main__":

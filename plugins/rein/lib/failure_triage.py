@@ -103,7 +103,7 @@ def kind(text: str) -> str:
     t = clean(text)
     if "wrote outside its worktree" in t:
         return "outside"
-    if "pre-commit hook only after the hook rewrites" in t or "commit-msg hook" in t:
+    if "commit-msg hook" in t:
         return "hook"
     if _INFRA.search(t):
         return "infra"

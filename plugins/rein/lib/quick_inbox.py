@@ -7,9 +7,8 @@ terminal: `rein quick ask` records the question in `.rein/quick.json` (the one f
 `rein quick answer` records the owner's answer and types it into the agent's terminal.
 
 The watch also notices an agent that never started: no commit, no edit and no question
-`ship.stallMinutes` (10) after its launch -- typically a startup dialog (a trust or
-hooks-review prompt) that swallowed its brief. It says so once per window; `rein quick
-resend` types the brief again once the dialog is gone.
+`ship_decide.STALL_MINUTES` after its launch -- typically a prompt that swallowed its brief.
+It says so once per window; the owner looks at the agent's tab.
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ import os
 import time
 from typing import Callable
 
-import detect as _detect
 import gate_env as _gate_env
 import orca_client as oc
 import project_brief as _brief
@@ -227,48 +225,6 @@ def report(cwd: str, text: str, *, now: Callable[[], float] = time.time,
 
 # --- the orchestrator's side ---------------------------------------------------
 
-def allow_config(arg: str, paths: str, client: OrcaClient, *, cwd: str = ".",
-                 say: Callable[[str], None] = print) -> int:
-    """`rein quick allow-config <workspace> <path,...>`: let a quick task already running change those
-    gate-config files, like `--allow-config` at its start. Updates the record (the guard reads it when
-    `rein quick done` runs) and tells the agent in its terminal. 0 done, 1 no quick task, 2 usage or
-    ambiguous, 126 recorded but the agent's terminal could not be reached."""
-    granted = qd._guard.declared_paths(paths)
-    if not granted:
-        say("rein quick allow-config needs the config paths to allow, e.g. flow.config.json,mise.toml")
-        return 2
-    found = targets(arg, client, cwd)
-    if not found:
-        say("no quick task%s" % (" for %r" % arg if arg else " here"))
-        return 1
-    if len(found) > 1:
-        say("several quick tasks; name one: %s" % ", ".join(found))
-        return 2
-    workspace = found[0]
-
-    def merge(record):
-        have = qd._guard.declared_paths(record.get("allow_config") or [])
-        record["allow_config"] = have + [p for p in granted if p not in have]
-    record, why = qd.update_record(workspace, merge)
-    if record is None:
-        say(why)
-        return 1
-    message = ("El dueño autoriza ahora cambiar estos archivos de config en esta tarea: %s "
-               "(--allow-config). Ya no hace falta preguntar por ellos; cualquier otro archivo de "
-               "config sigue prohibido." % ", ".join(granted))
-    handle = str(record.get("terminal") or "")
-    if not handle:
-        say("allowed %s in %s, but the start recorded no terminal: tell the agent yourself:\n%s"
-            % (", ".join(granted), workspace, message))
-        return 126
-    try:
-        client.terminal_send(handle, message, enter=True)
-    except OrcaError as exc:
-        say("allowed %s in %s, but orca could not type it into %s (%s): tell the agent yourself:\n%s"
-            % (", ".join(granted), workspace, handle, exc.message, message))
-        return 126
-    say("allowed %s in %s (the agent was told in %s)" % (", ".join(granted), workspace, handle))
-    return 0
 
 def answer(arg: str, text: str, client: OrcaClient, *, cwd: str = ".", qid: str = "",
            now: Callable[[], float] = time.time, say: Callable[[str], None] = print) -> int:
@@ -316,60 +272,6 @@ def answer(arg: str, text: str, client: OrcaClient, *, cwd: str = ".", qid: str 
     return 0
 
 
-def _agent_terminal(workspace: str, record: dict, client: OrcaClient) -> tuple:
-    """`(handle, "")`, or `("", why)`: the recorded handle, else the workspace's only agent tab."""
-    if record.get("terminal"):
-        return str(record["terminal"]), ""
-    try:
-        rows = oc.terminals_of(client.terminal_list("path:" + workspace))
-    except OrcaError as exc:
-        return "", "orca cannot list the terminals of %s: %s" % (workspace, exc.message)
-    here = os.path.realpath(workspace)
-    found = [str(t["handle"]) for t in rows if t.get("handle")
-             and os.path.realpath(str(t.get("worktreePath") or workspace)) == here
-             and t.get("title") != oc.SETUP_TAB_TITLE and not str(t.get("title") or "").startswith("rein ")]
-    if len(found) == 1:
-        return found[0], ""
-    return "", ("%s has %s; name the agent's with --terminal <handle>"
-                % (workspace, "tabs %s" % ", ".join(found) if found else "no agent tab"))
-
-
-def resend(arg: str, client: OrcaClient, *, cwd: str = ".", terminal: str = "",
-           now: Callable[[], float] = time.time, say: Callable[[str], None] = print) -> int:
-    """`rein quick resend [<workspace>] [--terminal <handle>]`: type the task's brief into the agent's
-    terminal again (one lost behind a startup dialog). 0 sent, 1 no quick task, 2 ambiguous, 126 Orca."""
-    found = targets(arg, client, cwd)
-    if not found:
-        say("no quick task%s" % (" for %r" % arg if arg else " here"))
-        return 1
-    if len(found) > 1:
-        say("several quick tasks; name one: %s" % ", ".join(found))
-        return 2
-    workspace = found[0]
-    record, why = qd._load_record(workspace)
-    if record is None:
-        say(why)
-        return 1
-    handle, why = (terminal, "") if terminal else _agent_terminal(workspace, record, client)
-    if not handle:
-        say(why)
-        return 2
-    brief = record.get("brief")
-    if not isinstance(brief, str) or not brief.strip():
-        say("the quick record in %s keeps no brief to type again" % workspace)
-        return 1
-    try:
-        client.terminal_send(handle, brief, enter=True)
-    except OrcaError as exc:
-        say("orca could not type the brief into %s: %s" % (handle, exc.message))
-        return 126
-    def stamp(fresh):
-        fresh["resent_at"] = now()
-        if terminal:
-            fresh["terminal"] = terminal
-    qd.update_record(workspace, stamp)
-    say("brief re-sent to %s (%s)" % (handle, workspace))
-    return 0
 
 
 def _announce_report(workspace: str, r: dict) -> None:
@@ -388,8 +290,7 @@ def stall(workspace: str, record: dict, now: float) -> str:
 
     A sign of work (HEAD moved past the base, an edit, a question) means no alert; it is looked at
     again on each watch and never written down, so a watch leaves the records of tasks that are
-    fine untouched. An alert is given once per window, counted from the launch, the last alert or
-    the last `rein quick resend`. Decided on the record as it is under the lock: `record` (what
+    fine untouched. An alert is given once per window, counted from the launch or the last alert. Decided on the record as it is under the lock: `record` (what
     the caller read) only spares the lock when it already says `active`."""
     if record.get("active"):
         return ""
@@ -412,16 +313,15 @@ def _stall_of(workspace: str, record: dict, now: float):
     if (code == 0 and base and head.strip() != base) or (code2 == 0 and qd._is_dirty(porcelain)) \
             or questions(record):
         return None  # at work: no alert. Not written down here -- a watch never rewrites another quick's record
-    minutes = _sd.ShipConfig.from_flow_config(_detect.resolve(workspace, facts=False)).stall_minutes
-    since = max(float(record.get(k) or 0) for k in ("started_at", "stall_alerted_at", "resent_at"))
-    if not minutes or minutes <= 0 or now - since < minutes * 60:
+    minutes = _sd.STALL_MINUTES
+    since = max(float(record.get(k) or 0) for k in ("started_at", "stall_alerted_at"))
+    if now - since < minutes * 60:
         return None
     record["stall_alerted_at"] = now
     return ("STALLED %s: the agent (%s/%s) has shown no sign of work for %g minutes (no commit, no edit, "
-            "no question). It may be stuck on a startup dialog (a trust or hooks-review prompt) that "
-            "swallowed its brief: look at its tab %s, clear the dialog, then: rein quick resend %s"
+            "no question). It may be stuck on a prompt that swallowed its brief: look at its tab %s"
             % (workspace, record.get("agent") or "?", record.get("model") or "?", minutes,
-               record.get("terminal") or "(unknown)", workspace))
+               record.get("terminal") or "(unknown)"))
 
 
 def activity_since(workspace: str, record: dict, q: dict) -> str:

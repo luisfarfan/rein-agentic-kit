@@ -225,7 +225,6 @@ class StartTests(DriverCase):
             "--linear-issue", "PPR-9",
             "--json"])
         rec = self.record(self.worktree)
-        self.assertEqual(rec.pop("brief"), brief)  # kept for `rein quick resend`
         self.assertIsInstance(rec.pop("outside_before"), dict)  # the other checkouts, for the guard
         self.assertEqual(rec.pop("policy_root"), self.repo_path)  # whose ship.models its audit obeys
         self.assertEqual(rec.pop("reinVersion"), rein_version.VERSION)  # which REIN wrote the file
@@ -948,15 +947,15 @@ class DoneGateTests(DoneCase):
         self.assertNotIn("late noise 15", text)
         self.assertIn("early noise 29", text)  # two lines of context around the error
 
-    def test_admission_timeout_leaves_quick_pending_without_starting_audit(self):
+    def test_a_queue_timeout_is_setup_without_starting_audit(self):
         self.make_repo()
         self.write("src/auth/login.ts", "v2\n")
         result = _result("lint", "not_invocable", 75)
         result.execution = {"executionState": "queue_timeout", "queueMs": 100, "runMs": 0}
         run = _Gate({"lint": result})
         code, _, orca = self.done(run=run, env=TERMINAL)
-        self.assertEqual(code, 75)
-        self.assertIn("Waiting for execution capacity", self.text())
+        self.assertEqual(code, 126)
+        self.assertIn("verdict: setup", self.text())
         self.assertEqual(self.audit_rounds(), 0)
         self.assertEqual(_beyond_tidying(orca.calls), [])
 

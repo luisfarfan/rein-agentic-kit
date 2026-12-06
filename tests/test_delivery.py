@@ -132,43 +132,6 @@ class Repo(unittest.TestCase):
         self.status({"change": "c", "state": "integrated"})  # never asked: no handoff base
         self.assertEqual(delivery.repo_delivery(str(self.root), self.head, "", "c", "reviewed")[0], "reviewed")
 
-    def state_file(self, **kw):
-        plan_root = self.root.parent / "plan"
-        plan_root.mkdir(exist_ok=True)
-        st = ss.ShipState(change="c", plan_path="", phase="done", audit_result="approved", delivery="queued",
-                          worktree_paths={"api": str(self.root)}, integration_bases={"api": self.base},
-                          delivery_repos={"api": {"state": "queued", "detail": "queued"}}, **kw)
-        ss.save(st, ss.state_path(str(plan_root), "c"))
-        return plan_root
-
-    def test_status_refreshes_the_saved_state(self):
-        plan_root = self.state_file()
-        self.status({"change": "c", "state": "integrated", "candidate": "abc"})
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            code = ship.delivery_status(str(plan_root), "c", driver_alive=lambda c: False)
-        self.assertEqual(code, 0)
-        self.assertIn("delivery c: integrated", buf.getvalue())
-        saved = ss.load(ss.state_path(str(plan_root), "c"))
-        self.assertEqual((saved.delivery, saved.delivery_repos["api"]["state"]), ("integrated", "integrated"))
-
-    def test_status_judges_the_recorded_head_not_the_worktree_now(self):
-        plan_root = self.state_file(delivery_heads={"api": self.head})
-        # After the run, the worktree is reset to something already on develop: never "integrated".
-        self.git("reset", "-q", "--hard", self.base)
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            ship.delivery_status(str(plan_root), "c", driver_alive=lambda c: False)
-        self.assertIn("delivery c: queued (not integrated yet)", buf.getvalue())
-
-    def test_a_recorded_head_equal_to_the_base_proves_nothing(self):
-        plan_root = self.state_file(delivery_heads={"api": self.base})
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            ship.delivery_status(str(plan_root), "c", driver_alive=lambda c: False)
-        self.assertIn("is the change's base", buf.getvalue())
-        self.assertIn("delivery c: queued (not integrated yet)", buf.getvalue())
-
     def test_a_failed_status_keeps_the_configured_branch(self):
         from unittest import mock
         (self.root / "flow.config.json").write_text(json.dumps(
@@ -180,111 +143,6 @@ class Repo(unittest.TestCase):
                                                                                           or (False, "no"))):
             delivery.repo_delivery(str(self.root), self.head, self.base, "c", "queued")
         self.assertEqual(seen, ["main"])
-
-    def test_status_does_not_write_under_a_live_driver(self):
-        plan_root = self.state_file()
-        self.status({"change": "c", "state": "verifying"})
-        with redirect_stdout(io.StringIO()):
-            ship.delivery_status(str(plan_root), "c", driver_alive=lambda c: True)
-        self.assertEqual(ss.load(ss.state_path(str(plan_root), "c")).delivery, "queued")
-
-    # -- the change's base is the one the run recorded, not the live base ref -------------------
-
-    def unhanded_state(self, **kw):
-        """A finished, approved run with no integration handoff (no integration_bases)."""
-        plan_root = self.root.parent / "plan"
-        plan_root.mkdir(exist_ok=True)
-        st = ss.ShipState(change="c", plan_path="", phase="done", audit_result="approved", delivery="reviewed",
-                          worktree_paths={"api": str(self.root)}, delivery_heads={"api": self.head},
-                          delivery_repos={"api": {"state": "reviewed", "detail": "approved; no integration handoff"}},
-                          **kw)
-        ss.save(st, ss.state_path(str(plan_root), "c"))
-        return plan_root
-
-    def run_status(self, plan_root):
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            ship.delivery_status(str(plan_root), "c", driver_alive=lambda c: False)
-        return buf.getvalue()
-
-    def test_an_integrated_change_is_integrated_once_the_branch_contains_its_head(self):
-        plan_root = self.unhanded_state(change_bases={"api": self.base})
-        # The integration branch advanced to the change's head: origin/develop now IS the head.
-        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
-        out = self.run_status(plan_root)
-        self.assertNotIn("is the change's base", out)
-        self.assertIn("delivery c: integrated", out)
-        self.assertEqual(ss.load(ss.state_path(str(plan_root), "c")).delivery, "integrated")
-
-    def test_a_head_not_pushed_is_not_integrated(self):
-        plan_root = self.unhanded_state(change_bases={"api": self.base})
-        out = self.run_status(plan_root)
-        self.assertIn("delivery c: reviewed (not integrated yet)", out)
-        self.assertIn("is not in origin/develop", out)
-
-    def test_a_head_equal_to_the_recorded_change_base_proves_nothing(self):
-        plan_root = self.unhanded_state(change_bases={"api": self.head})
-        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
-        out = self.run_status(plan_root)
-        self.assertIn("is the change's base", out)
-        self.assertNotIn("delivery c: integrated", out)
-
-    def test_an_old_state_falls_back_to_the_earliest_task_gate_base(self):
-        (self.root / "second.py").write_text("y = 2\n")
-        self.commit("the second task")
-        second_head = self.git("rev-parse", "HEAD")
-        tasks = {"T2": ss.TaskState("T2", "api", [], False, "", "", gate_base=self.head),  # plan order is not the order
-                 "T1": ss.TaskState("T1", "api", [], False, "", "", gate_base=self.base)}
-        plan_root = self.unhanded_state(tasks=tasks)
-        saved = json.loads(Path(ss.state_path(str(plan_root), "c")).read_text())
-        saved.pop("change_bases")  # written before the field existed
-        saved["delivery_heads"] = {"api": second_head}
-        Path(ss.state_path(str(plan_root), "c")).write_text(json.dumps(saved))
-        self.assertEqual(ss.load(ss.state_path(str(plan_root), "c")).change_bases, {})
-        self.assertEqual(ship.recorded_change_base(ss.load(ss.state_path(str(plan_root), "c")), "api",
-                                                   str(self.root)), self.base)
-        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
-        self.assertIn("delivery c: integrated", self.run_status(plan_root))
-
-    def test_an_old_state_with_no_recorded_base_keeps_the_live_base_ref(self):
-        plan_root = self.unhanded_state()
-        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
-        self.git("fetch", "-q", "origin")
-        self.assertIn("is the change's base", self.run_status(plan_root))
-
-    def test_a_mid_run_upgrade_takes_the_oldest_recorded_base(self):
-        (self.root / "second.py").write_text("y = 2\n")
-        self.commit("the second task")
-        second_head = self.git("rev-parse", "HEAD")
-        # Upgraded between T1 and T2: change_bases holds T2's launch, T1's gate base is older.
-        tasks = {"T1": ss.TaskState("T1", "api", [], False, "", "", gate_base=self.base),
-                 "T2": ss.TaskState("T2", "api", [], False, "", "", gate_base=self.head)}
-        plan_root = self.unhanded_state(tasks=tasks, change_bases={"api": self.head})
-        state = ss.load(ss.state_path(str(plan_root), "c"))
-        self.assertEqual(ship.recorded_change_base(state, "api", str(self.root)), self.base)
-        state.delivery_heads = {"api": second_head}
-        ss.save(state, ss.state_path(str(plan_root), "c"))
-        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
-        self.assertIn("delivery c: integrated", self.run_status(plan_root))
-
-    def test_a_head_with_only_merged_commits_is_not_integrated(self):
-        # The worker only pulled the integration branch: a merge on the first-parent line, nothing of its own.
-        self.git("checkout", "-q", "-b", "side", self.base)
-        (self.root / "other.py").write_text("z = 3\n")
-        self.commit("someone else's work")
-        self.git("checkout", "-q", "--detach", self.base)
-        self.git("-c", "user.name=T", "-c", "user.email=t@e.x", "merge", "-q", "--no-ff", "side", "-m", "pull develop")
-        merged = self.git("rev-parse", "HEAD")
-        self.assertEqual(ship.change_commits(str(self.root), self.base, merged), [])
-        self.assertEqual(len(ship.change_commits(str(self.root), self.base, self.head)), 1)
-        plan_root = self.unhanded_state(change_bases={"api": self.base})
-        state = ss.load(ss.state_path(str(plan_root), "c"))
-        state.delivery_heads = {"api": merged}
-        ss.save(state, ss.state_path(str(plan_root), "c"))
-        self.git("push", "-q", "origin", "HEAD:refs/heads/develop")
-        out = self.run_status(plan_root)
-        self.assertIn("nothing to prove integrated", out)
-        self.assertNotIn("delivery c: integrated", out)
 
     def test_the_first_launch_in_a_repo_records_the_change_base_once(self):
         class Stub:
@@ -306,7 +164,6 @@ class FinishAndWatch(unittest.TestCase):
                                  integration_bases={"api": "a" * 40})
         drv.change, drv.dry_run, drv.said = "c", True, []
         drv.say = drv.ring = drv.said.append
-        drv.restore_launch_profiles = drv.release_leases = lambda: None
         drv.limits = lambda: {}
         drv.client = mock.Mock()
         drv.save = lambda: None

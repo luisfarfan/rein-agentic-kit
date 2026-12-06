@@ -322,15 +322,6 @@ class TestBaseMoved(Repo):
         self.assertIn("ctx.py", result["changed"])
 
 
-class TestPathsRuleIsTheDriversRule(unittest.TestCase):
-    def test_the_core_reads_a_paths_field_like_ship_state(self):
-        import plan
-        import ship_state
-        for value in ("`src/a/**`, tests/a/**", "src/{a,b}/**  lib/x.py", "none", "", None, "-, n/a",
-                      ["x/**", "x/**", "`y`"]):
-            self.assertEqual(plan.split_paths(value), ship_state.parse_paths(value), value)
-
-
 class TestRebasedOntoAMovedBase(Repo):
     """A branch rebased onto a moved base is judged against the base REIN computes: callers pass nothing."""
 

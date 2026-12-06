@@ -24,7 +24,7 @@ CORE = ("detect plan plan_check gate gate_run gate_cache gate_env gate_execution
         "failure_triage integration_ready delivery verification_scope tmproot "
         "version status gate_declared project_brief gitcmd risk").split()
 DRIVER = ("ship ship_decide ship_done ship_state ship_answer ship_watch quick quick_driver quick_inbox "
-          "orca_client quota lanes worker_leases startup_dialog launch_profile guard").split()
+          "orca_client quota guard").split()
 
 
 def imported_modules(path: str) -> set:

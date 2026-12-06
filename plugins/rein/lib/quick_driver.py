@@ -36,7 +36,6 @@ import gate as _gate
 import gate_cache as _gate_cache
 import gate_declared as _gate_declared
 import gate_env as _gate_env
-import gate_execution as _execution
 import gate_log as _gate_log
 import gate_run as _gate_run
 import integration_ready as _ready
@@ -217,7 +216,7 @@ def _lock_path(workspace: str) -> str:
 @contextlib.contextmanager
 def record_lock(workspace: str):
     """Hold the record's lock across processes (the agent's `ask`, the orchestrator's `watch`,
-    `answer`, `resend`, and `done`'s audit) for a whole read-modify-write."""
+    `answer`, and `done`'s audit) for a whole read-modify-write."""
     fh = None
     if fcntl is not None:
         try:
@@ -440,7 +439,6 @@ def start_quick(
     if handle:
         record["terminal"] = handle  # where `rein quick answer` types the owner's answers
     record["outside_before"] = {p: v for p, v in outside_before.items() if p != os.path.realpath(workspace)}
-    record["brief"] = brief  # what `rein quick resend` types again when a startup dialog swallowed it
     try:
         with record_lock(workspace):
             _write_record(workspace, record)
@@ -862,7 +860,7 @@ def _hand_off(workspace: str, base: str, change: str, say: Callable[[str], None]
 def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
                clock: Callable[[], float] = time.time, env: dict = os.environ,
                say: Callable[[str], None] = print, accept_outside: bool = False,
-               accept_paths=(), accept_commits=(), accept_hooks=()) -> int:
+               accept_paths=(), accept_commits=()) -> int:
     # 1. The workspace and its record
     code, top = run_git(cwd, "rev-parse", "--show-toplevel")
     workspace = top.strip()
@@ -875,7 +873,6 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         return 2
     accept = {"paths": [os.path.abspath(p) for p in accept_paths],
               "commits": [c.lower() for c in accept_commits]} if (accept_paths or accept_commits) else None
-    hooks = [h.lower() for h in accept_hooks]
     # The agent is done, so the worktree's setup is too: its idle "Setup" tab can go.
     oc.close_idle_setup_tabs(client, workspace, say=say)
 
@@ -967,12 +964,6 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
                                      resolved=resolved)
     finally:
         untrack_new_files(workspace, marked)
-    if _execution.admission_waiting(report["results"].values()):
-        _gate_log.append(_gate_log.root_log_path(workspace), dict(
-            _gate_log.summarize(report), kind="quick", repo=repo, base=record["base_sha"],
-            exit=_execution.QUEUE_EXIT))
-        say("Waiting for execution capacity. Run `rein quick done` again when capacity is available.")
-        return _execution.QUEUE_EXIT
     results = [_Slot(e) for e in report["results"].values()]
     outputs = {e["slot"]: "\n".join(e.get("errorLines") or []) for e in report["results"].values()}
     outcome = quick.verdict(results)
@@ -980,12 +971,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     say(quick.summary(results, outputs, notes, audit_pending=pending))
     # The guard: the gate config untouched (unless the task asked for it) and every commit through
     # the repo's commit-msg hook. A breach is red, with its reason.
-    unchecked, hook_accepted = [], []
     problems, broken = _guard.run_guard(_guard.check, workspace, record["base_sha"], resolved,
-                                        _guard.declared_paths(record.get("allow_config") or []),
-                                        accept_hooks=hooks, unchecked=unchecked, hook_accepted=hook_accepted)
-    if hooks and not broken:
-        problems += _guard.unmatched_hook_accepts(hooks, hook_accepted)
+                                        _guard.declared_paths(record.get("allow_config") or []))
     outside, pending, accepted, broken2 = _outside_verdict(record, accept_outside, say, accept)
     problems += outside
     broken = broken or broken2
@@ -994,16 +981,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     problems += again
     pending = pending + again_pending
     broken = broken or broken3
-    accepted = accepted + ["hook %s in %s (%s)" % (h["id"][:12], h["checkout"], h.get("note", "")) for h in hook_accepted]
-    for h in hook_accepted:
-        say("guard: accepted by the owner, by name: pre-commit hook of commit %s" % h["id"][:12])
-    for item in unchecked:  # not provably wrong, not provably right: the owner ran it by hand or it stays open
-        say("guard: UNCHECKED: %s" % item["text"])
     for problem in problems:
         say("guard: %s" % problem)
-    if unchecked:
-        say("not green: run the repo's pre-commit hook on that commit by hand (in the worktree, with its "
-            "dependencies), then `rein quick done --accept-hook <sha>` for each commit you checked")
     if problems and any("wrote outside its worktree" in p for p in problems):
         say("if that is another session's work, not the agent's, accept exactly it: "
             "`rein quick done --accept-path <checkout>/<path>` / `--accept-commit <sha>` (repeatable; "
@@ -1014,7 +993,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     if broken:
         say("%s (not a verdict on the code: fix the environment and run `rein quick done` again)" % broken)
     # Logged once the guard has spoken: the line keeps the verdict `done` actually gives.
-    if outcome in ("red", "unproven") or ((problems or pending or unchecked) and outcome != "setup"):
+    if outcome in ("red", "unproven") or ((problems or pending) and outcome != "setup"):
         verdict_code = 1
     elif outcome == "setup" or broken:
         verdict_code = 126
@@ -1024,9 +1003,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
                  env=sorted(gate_vars), affected=planned.get("affected"), base=record["base_sha"], exit=verdict_code)
     if "declared" in planned:
         entry["declared"] = planned["declared"]
-    if problems or pending or broken or unchecked:
-        entry["guard"] = "; ".join(problems + pending + [u["text"] for u in unchecked]
-                                   + ([broken] if broken else []))[:600]
+    if problems or pending or broken:
+        entry["guard"] = "; ".join(problems + pending + ([broken] if broken else []))[:600]
     if accepted:
         entry["guardAccepted"] = "; ".join(accepted)[:600]  # the owner's explicit answer, kept for audit
     _gate_log.append(_gate_log.root_log_path(workspace), entry)

@@ -26,7 +26,7 @@ import ship  # noqa: E402
 # ship: +20 for offering `rein done --push`.
 # rein-plan: +15 for showing the owner plan-check's warnings (a plan root in a temp dir).
 # ship: +25 for the temp-root refusal and --allow-temp-root.
-# quick: +30 for relaying the agent's REPORT and `rein quick allow-config`.
+# quick: +30 for relaying the agent's REPORT.
 # rein-plan: +15 for the optional `Gate: full` field (a task gate's scope comes from its criterion).
 # rein-plan: +30 for `Paths:`, which lets ship run independent tasks of one repo in lanes.
 # rein-plan: +15 for deferring a Verification's candidate-level commands to one run per repo.

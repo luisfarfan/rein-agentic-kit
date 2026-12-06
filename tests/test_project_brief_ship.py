@@ -1,7 +1,7 @@
 """Ship: the standing project brief in every dispatch, and the class of a worker's question.
 
 The brief itself is project_brief.py's (tests/test_project_brief.py). Here: the driver carries it
-into the task spec, the resend and the audit spec; an operational question the brief answers
+into the task spec and the audit spec; an operational question the brief answers
 exactly is answered from it, and every other question is the owner's, as it always was."""
 
 from __future__ import annotations

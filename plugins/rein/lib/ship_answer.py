@@ -19,7 +19,6 @@ import time
 from typing import Mapping, Optional
 
 import orca_client as oc
-import ship_decide as sd
 import ship_state as ss
 from orca_client import OrcaClient, OrcaError
 
@@ -57,26 +56,6 @@ def _open_gates(state: dict, client: OrcaClient) -> list:
             meta = mine[g["id"]] if isinstance(mine[g["id"]], dict) else {}
             out.append({**g, "kind": str(meta.get("kind") or "?"), "task": meta.get("task_id") or "-"})
     return out
-
-
-def wait_lines(state: dict, now: float) -> list:
-    """One status line per gate of the run that waits for execution capacity by itself: not a
-    question, nothing to answer (`rein ship <change> --stop-wait` stops it and asks instead)."""
-    state = state if isinstance(state, dict) else {}
-    lines = []
-    tasks = state.get("tasks") if isinstance(state.get("tasks"), dict) else {}
-    for tid, t in sorted(tasks.items()):
-        if isinstance(t, dict) and t.get("status") == sd.WAITING:
-            lines.append("status: task %s %s" % (tid, sd.wait_status(t.get("admission_wait") or {}, now)))
-    gates = state.get("repo_gates") if isinstance(state.get("repo_gates"), dict) else {}
-    waits = state.get("repo_waits") if isinstance(state.get("repo_waits"), dict) else {}
-    for repo, status in sorted(gates.items()):
-        if status == sd.WAITING:
-            lines.append("status: full gate of %s %s" % (repo, sd.wait_status(waits.get(repo) or {}, now)))
-    for key in ("host_wait", "audit_host_wait"):
-        if state.get(key):
-            lines.append("status: %s" % state[key])
-    return lines
 
 
 def _show(gates: list) -> None:
@@ -127,8 +106,6 @@ def run_answer(root: str, change: str, text: Optional[str], gate_id: str, client
                 _show(gates)
             else:
                 print("no questions pending")
-            for line in wait_lines(state, time.time()):
-                print(line)
             return 0
         if not gates:
             print("no questions pending for %s; nothing to answer" % change)

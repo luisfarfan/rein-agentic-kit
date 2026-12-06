@@ -40,21 +40,7 @@ rein ship <change> [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run 
                  # notifies you from a background tab. If Orca restarts mid-run (an update),
                  # it waits up to 10 minutes for Orca and resumes by itself, up to 3 times.
                  # A gate the project's execution engine did not admit (gate.execution queue
-                 # timeout) waits and re-runs by itself: same worker attempt, no retry spent,
-                 # 30 s doubling to 5 min, within ship.admissionWaitMinutes; then an `admission`
-                 # gate asks you with the diagnostic. The wait survives a driver restart.
-rein ship <change> --status [--root <plan repo>]
-                 # where the change is: implemented → reviewed → queued → verifying → integrated
-                 # (→ published, only when the project's queue reports it), per repo and overall
-                 # (the least advanced repo). Asks `<gate.certifier.command> status <change>`; when the
-                 # queue cannot say (exit 78) or there was no handoff, only the change's commits being
-                 # in origin/<gate.integrationBranch> prove `integrated`: the head the run ended with
-                 # (never the worktree's HEAD now, never one equal to the change's base). Updates the ship state when
-                 # no driver runs it. The driver's end and `rein watch`'s FINISHED say the same.
-rein ship <change> --stop-wait [--task <id> | --repo <name>] [--root <plan repo>]
-                 # stop the automatic capacity waits of a running driver (all, one task's, or one
-                 # repo's full gate): each becomes an `admission` gate at once (a task's: retry |
-                 # skip; a repo full gate's: retry only).
+                 # timeout) is not judged: it opens a question with the diagnostic (retry | skip).
 rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
                  # No text: list the owner gates a running ship is waiting on (question,
                  # options). With text: resolve one (option gates take one of their options,
@@ -79,7 +65,7 @@ rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip 
                  # Questions/completion take precedence over WAITING, including at the deadline.
                  # --skip hides deferred gate ids (FINISHED/STOPPED/new gates still wake it).
                  # --once polls once: exit 1 if nothing pending · 126 Orca cannot be asked · 2 usage
-rein accept-outside [--root <plan repo>] (--path <abs path> | --commit <sha> | --hook <sha>)...
+rein accept-outside [--root <plan repo>] (--path <abs path> | --commit <sha>)...
                  # ship: record, in <plan repo>/.rein/outside-accept.json, that a change in a watched
                  # checkout is another session's work, so no task of that plan is held for it.
                  # Verified when each task is judged, and logged (see "Writes outside the worktree")
@@ -112,26 +98,18 @@ rein quick resolve [<path or quick-<slug>>] --id q1
                  # close a question WITHOUT telling the agent (answered in its own terminal)
 rein quick watch [<path or quick-<slug>>] [--once]
                  # block until a quick task needs the owner: a QUESTION, a REPORT, or STALLED
-                 # (no sign of work ship.stallMinutes after launch); prints it, exit 0. --once exits 1
+                 # (no sign of work 10 minutes after launch); prints it, exit 0. --once exits 1
                  # when nothing is pending and lists what was told and is still open as STILL OPEN
 rein quick report "<text or file>"
                  # run by that agent when it finishes: its report, kept in .rein/quick.json
                  # (and .rein/quick-report.md); `rein quick watch` prints it (REPORT)
-rein quick allow-config <path or quick-<slug>> <path,...>
-                 # grant --allow-config to a quick already running and tell the agent. Exit: 0 · 1 no
-                 # task · 2 usage · 126 recorded, agent not reached
-rein quick resend [<path or quick-<slug>>] [--terminal <handle>]
-                 # type the task's brief into the agent's terminal again (e.g. after a startup dialog
-                 # swallowed it). Exit: 0 sent · 1 no quick task · 2 ambiguous · 126 Orca
-rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]... [--accept-hook <sha>]...
+rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
                  # run by that agent on "listo": lint/typecheck plus the tests the change reaches
                  # (gate.affected), stopping at the first failure, with gate.env;
                  # a risky path runs the full suite instead, then an audit. Never commits or pushes.
                  # --accept-outside: the owner has checked uncertain activity in another checkout.
                  # --accept-path / --accept-commit (repeatable): the owner's registered exit for a REAL
                  # change in a watched checkout that is another session's.
-                 # --accept-hook <sha> (repeatable, 7+ chars): the commit's pre-commit hook could not be
-                 # re-run by Rein (see "Guardrails") and you ran it by hand. Logged by commit.
                  # Exit: 0 green · 1 red or unresolved outside activity · 2 no quick task here ·
                  #       126 setup (not a verdict)
 rein quick close [<workspace path or quick-<slug> name>] [--dry-run] [--yes]
@@ -229,15 +207,10 @@ autodetection. A project that already declares how it is built is never second-g
 | `verify.url` | detected | Dev-server URL for rendered checks (e.g. an app under a subpath) |
 | `ship.claudeWeeklyThreshold` | `60` | Claude weekly usage % above which implementation goes to Codex |
 | `ship.brakePercent` | `90` | Session or weekly usage % at which a provider is braked in ship and quick; number >0 and <=100. At `100`, usage below 100% is allowed. Invalid values keep the default |
-| `ship.maxConcurrentWorkers` | `3` | Live workers at once, in this run |
-| `ship.hostMaxWorkers` | `4` | Live agent workers (implementers and auditors) at once on this host, across every `rein ship` run: each holds a lease in `$REIN_STATE_DIR/workers` (else `${XDG_STATE_HOME:-~/.local/state}/rein/workers`). A driver is alive while it holds the `flock` of its own owner file there (released by the kernel however the process ends, so a reused pid never keeps a dead lease); a dead driver's leases are reclaimed at once, even while the Orca agents it started still run, until that run is resumed and records them again. A registry Rein cannot use opens a `host_registry` gate (`continue` without the cap for this run, or `stop`). A task with no free slot stays pending, with `status: ... waiting for a host worker slot (n/N in use by: ...)` in the driver output, `rein answer` and `rein watch`: no question, no attempt spent. The env `REIN_HOST_MAX_WORKERS` overrides it; `0` = unlimited. Gates and suites are not counted (the execution engine admits those). `rein quick` launches its agent through Orca directly and holds no lease |
-| `ship.lanesPerRepo` | `1` | Worktrees per repo a run may use at once (1–8). `1`: one task of a repo at a time, as always. Above 1, a task whose plan declares `Paths:` may start in an extra worktree (a *lane*) while other tasks of its repo run, when every task in flight there also declares `Paths:` and none overlaps (globs compared by their literal prefix: any doubt is an overlap). Verification, Human review, `Gate config:`, audit/gate fix tasks and tasks without `Paths:` always run alone on the repo's own worktree (the *trunk*), where the change is integrated, repo-gated and audited. A lane starts at the trunk's exact HEAD; once its gate is green and the trunk is quiet (no worker, no gate there), Rein merges it deterministically (`--ff-only`, else `--no-ff`), after keeping the lane head under `refs/rein/lanes/<change>/<task>/…`. A dependent starts only after the merge. Work that changed the same files as something merged since is never merged automatically: the task runs again alone on the trunk, starting from those kept commits (no retry spent). Uncommitted lane changes are a red of the task. A merge git refuses opens a `landing` gate (`retry` · `skip`). With lanes, the brief's gate env is evaluated where the worker runs, so a `{worktree}` placeholder (a per-worktree test database) differs per lane. At the end, idle lanes are removed through Orca (never forced); one with uncommitted files is left as it is and reported. `maxConcurrentWorkers`, `hostMaxWorkers` and the quota brakes still bound every start |
+| `ship.maxConcurrentWorkers` | `3` | Live workers at once, in this run (one task per repo worktree at a time); the quota brakes bound every start too |
 | `ship.maxRetries` | `2` | Fresh workers a red task gets before the owner is asked (`retry_exhausted`). A worker that fails exactly as the one before it (same failure once ids, shas, timings and temp paths are set aside) asks at once: another worker would meet it again, e.g. the guard's "wrote outside its worktree" about a commit in another checkout. The question says what a worker cannot do (`rein accept-outside` …); the text a retry is given has no colour codes |
 | `ship.maxAuditRounds` | `2` | Audit + fix rounds. When it runs out with blocking findings the gate offers `fix` (one more round), `accept` or `reject` |
 | `ship.taskTimeoutMinutes` | `45` | Wall time per task (its gating included) before a `timeout` gate opens |
-| `ship.admissionWaitMinutes` | `120` | How long a task or repo gate the execution engine did not admit (queue timeout, exit 75) keeps re-running by itself (30 s doubling to 5 min, same worker attempt, no retry spent, no worker slot held) before an `admission` gate asks you with the diagnostic; `0` = ask at once |
-| `ship.stallMinutes` | `10` | A worker or quick agent with no sign of work (no commit, edit or question) that long after launch asks the owner; `0` = never |
-| `ship.launchProfile` | `default` | `lean`: before a Claude **implementer** starts in an existing worktree, Rein puts a `.claude/settings.local.json` there that turns your user plugins off and denies the tools a worker never uses (Agent, Artifact, Workflow, Skill …; never ToolSearch). Measured: 59.0k → 21.2k tokens of startup context, re-read on every turn. Only where git ignores the file; the owner's own file is put back before the audit (auditors always run on the default) and when the run stops. The first worker of a repo starts on the default (Orca creates its worktree at launch). |
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
 | `review.riskyPaths` | `[]` | Globs ADDED to REIN's built-in risk path classes (see "Risk"): a changed file matching one is risky. They route the audit to Opus and make `rein quick done` run the full suite and an audit; an empty list removes nothing |
 | `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list keeps the default |
@@ -394,8 +367,8 @@ one that could not be.
 `<prefix> status <change>` (optional) prints one JSON object: `{"change", "state": waiting | held |
 verifying | integrated | failed | stalled | unknown, "base", "candidate", "run", "diagnostic",
 "queued_at", "published_at"}`; exit 78 means the verb is unsupported. It feeds the **delivery** state
-(`implemented → reviewed → queued → verifying → integrated → published`) that `rein ship <change>
---status`, the driver's end, `rein watch` and `rein quick done` report: approved is `reviewed`, a queue
+(`implemented → reviewed → queued → verifying → integrated → published`) that `rein status`, the
+driver's end, `rein watch` and `rein quick done` report: approved is `reviewed`, a queue
 entry is `queued`, and nothing is `integrated` without the queue's word or the ancestry proof. `rein
 done` already removes a worktree only once its commits are in `origin/<base>`. Rein has no dependency
 between changes (plans' `Depends on:` are within one plan), so a change that needs another's code in
@@ -453,50 +426,10 @@ fails the task, it does not stop the write:
   and any `gate.protected` glob change only when the task declares them (`Gate config:`). A repo whose
   test setup lives elsewhere (a `tests/db_setup.py`) lists it in `gate.protected`.
 
-- **Hooks.** Each commit of the change must pass the repo's own `commit-msg` hook and its `pre-commit`
-  hook, both re-run by Rein with the bypass variables removed. `commit-msg` runs on the commit's message.
-  `pre-commit` runs in a temporary detached checkout of the commit's parent with the commit's tree staged
-  on top. The worker's gitignored folders (`node_modules`, `.venv` …) are given to that checkout as
-  **copy-on-write clones** (APFS `cp -c`, or `--reflink` on Linux), so a hook such as lefthook's
-  `pnpm exec eslint {staged_files}` finds the tools the worktree has. Nothing the hook writes can reach
-  the worker: a write into a clone stays in the clone, and one anywhere else lands in the temporary
-  checkout, where it counts as a change (below). After cloning, Rein walks the symlinks of the cloned
-  folders (without following them): one whose target, absolute or relative, resolves inside the worker's
-  worktree is moved to the same path of the temporary checkout (a clone preserves an absolute link, and a
-  hook writing through it would write to the worker); if one cannot be moved safely the hook is
-  unchecked. As a last defence Rein fingerprints the worker's worktree (`git status` plus a digest of
-  every path it lists) before and after the re-run. If it changed meanwhile, Rein cannot know who changed
-  it — the hook through a path it missed, the worker, you, another session — so that commit's hook result
-  is **void** (red): "el worktree del worker cambió durante la comprobación del hook (paths…); Rein no
-  puede saber quién lo cambió y no tocó nada; revisa esas rutas y vuelve a ejecutar done". It is blamed
-  on nobody, and **Rein never restores, overwrites or deletes anything in the worker** — your edits,
-  staged changes and new files, large ones included, stay byte for byte as they are. Costs, on APFS: cloning a medium `node_modules`
-  (25 000 files, 195 MB) took about 2.6 s; a real pnpm one (17 257 files, 387 MB, 1 298 symlinks) cloned in
-  3.0 s and its symlinks were walked in 0.14 s — once per re-run commit. If the filesystem cannot clone
-  (another volume, no reflink) Rein does not copy the folders for real: the hook is **unchecked**, and the
-  message says why. Three results, never mixed:
-  - **red**: the hook ran on the commit's tree and rejected it (the message carries its error lines and
-    the path of its full output) — a linter's rejection signal (`1:1 error …`, `file:line:col …`,
-    `N problems`) always wins, whatever else the output says — **or** it left the tree changed (an
-    autofix such as lint-staged, or any write into the checkout): the commit as made does not pass its
-    hook, and the message shows the diff of what the hook would have fixed (amend the commit; Rein
-    changes nothing). That includes `Cannot find module`, `ModuleNotFoundError` and `No such file or
-    directory`: they are as often the code's own bad import as a missing dependency, and the worker's
-    dependencies are already in the clone, so a module that is still missing there is, in almost every
-    case, the code's error. The accepted cost: if a Python or Node module is genuinely absent even from
-    the cloned dependencies, it shows as red, with its output and log;
-  - **green**: it ran and left the tree as it found it;
-  - **unchecked**: it could not be run reliably, and only because its tool is unambiguously missing —
-    exit 126/127, or a line that is exactly `sh: x: command not found` / `sh: 1: x: not found`, or pnpm's
-    `Command "x" not found` (pnpm's `ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL` alone is not a signal: it also
-    prefixes `Command failed with exit code N`, a tool that ran and rejected, which is red) — or because the re-run itself could not
-    be made: a timeout (120 s), a root commit, a commit past the newest 25, a git too old for `git hook`
-    (< 2.36), no copy-on-write clone, or a symlink that cannot be relocated. Unchecked is never a pass and
-    never a red: `rein quick done` exits 1 naming each commit, and the owner, having run the hook by hand,
-    answers `--accept-hook <sha>` (logged by commit); ship holds the task in the `outside` gate
-    (`accept` · `retry` · `skip`, no retry is spent on it) or `rein accept-outside --hook <sha>`
-    remembers the answer for the run. Nothing retries it by itself, and an accept never turns a red green.
-
+- **Hooks.** Each commit of the change must pass the repo's own `commit-msg` hook, re-run by Rein on the
+  commit's message (`git hook run`) with the bypass variables (`LEFTHOOK*`, `HUSKY*`, `SKIP`, …) removed.
+  `pre-commit` is not re-run: what it checks (lint, format, tests) is the gate's and the certification's
+  to judge, so a `--no-verify` commit is caught there.
   Other hooks (`pre-push`, `post-commit` …) are not re-run.
 - **After an auditor.** Before the auditor starts, Rein notes the protected config of the worktrees and
   the state of the watched checkouts; when the verdict is read it compares. If the auditor edited
@@ -643,10 +576,10 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 |---|---|---|
 | question | a worker asks, unless it is an operational question the project brief states exactly (below) | free text |
 | `retry_exhausted` | a task is red after `maxRetries` | `retry` · `skip` |
-| `outside` | the guard left something unresolved: activity outside the worktree, or a `pre-commit` hook it could not re-run | `accept` · `retry` · `skip` |
+| `outside` | the guard left something unresolved: activity outside the worktree | `accept` · `retry` · `skip` |
 | `timeout` | a worker passed `taskTimeoutMinutes`, or Orca launched one `ship.models` does not authorize (stopped; its result is never taken) | `retry` · `skip` |
-| `stalled` | no sign of work `stallMinutes` after launch | `wait` · `resend` · `retry` |
-| `setup` | a worker failed or was aborted on a startup dialog | `retry` · `skip` |
+| `stalled` | no sign of work 10 minutes after launch, or Orca reports it parked on a prompt | `wait` · `retry` |
+| `setup` | a launch Orca aborted (e.g. on the agent's startup dialog) | `retry` · `skip` |
 | `task_gate` | a check gave no verdict on the code: the gate exits 126 or passes `taskTimeoutMinutes`, or no check proved the code red and at least one was blocked, failed on infrastructure, is unclear or left an unreadable or incomplete report (see "What a red check proves"). When infrastructure is all there is, the check first runs again once by itself, with no worker and no retry spent | `retry` (the check again on the same work, no new worker) · `fix` (a worker takes it as a real failure) · `skip` |
 | `human_review` | a `Human review` task (below) | `approve` · `reject` |
 | `repo_gate` · `repo_gate_red` | a repo's full gate could not run / is red | `retry` · `skip` |
@@ -654,8 +587,6 @@ A ship run opens an Orca **decision gate** whenever it needs you; answer with `r
 | `audit_exhausted` | blocking findings after `maxAuditRounds` | `fix` · `accept` · `reject` |
 | `audit_timeout` · `audit_failed` | the audit timed out / could not run | `retry` · `skip` / `retry-audit` · `accept` · `reject` |
 | `audit_guard` | the auditor edited protected config or wrote outside its worktree; its verdict is held | `retry-audit` · `accept` · `reject` |
-| `admission` | a gate the execution engine did not admit kept waiting past `admissionWaitMinutes`, or you ran `rein ship <change> --stop-wait` (until then it is a status, not a question) | task: `retry` (wait again, a run now) · `skip` (the task fails); a repo's full gate: `retry` only (never skipped for capacity: the audit needs it) |
-| `host_registry` | the host worker registry (`ship.hostMaxWorkers`) cannot be read or written | `continue` (no host cap for this run) · `stop` (nothing new starts) |
 | `brake` | no eligible provider has verified capacity: a configured percentage limit, unknown usage or an unusable observation (also applies to `--agent` overrides) | `retry` · `pause` |
 
 **After a held audit verdict.** In `rein ship`, `audit_guard` keeps the verdict Rein did not take:
@@ -681,17 +612,13 @@ worker runs. With a Verification, its gate runs first and, when green, you `appr
 gate writes a review sheet (`review-<task>.md`: acceptance criteria, Verification, files and commits)
 in `.rein/review/<change>/` and the question gives its path.
 
-**Startup dialogs.** A worker with no sign of work `stallMinutes` after launch — at once when Orca
-reports it parked on a prompt only a person can answer, or its terminal shows its agent's startup
-dialog (Codex's "Hooks need review", a folder-trust prompt) — opens a `stalled` gate that names it.
-A worker that fails, or a launch Orca aborts, on such a dialog opens one `setup` question instead of
-spending retries against it. When Orca aborts the start (e.g. `agent-hooks-review-prompt`) the question
-names the dialog, the repo and the worktree path, and Rein opens a terminal of yours with the task's
-agent in that worktree (`orca terminal create --worktree path:<wt> --command <agent>`; Orca does not
-close it) where you answer it. Meanwhile Rein probes with a fresh start after 30 seconds (doubling
-up to 16x); the first start that is no longer aborted carries on by itself, with no retry
-spent and no second bell. Rein never answers the dialog nor edits the agent's trust settings: the
-owner does. A quick agent gets the same `STALLED` notice from `rein quick watch`.
+**Startup dialogs.** A worker with no sign of work (no worktree change, no question) 10 minutes after
+launch — at once when Orca reports it parked on a prompt only a person can answer (`agentWait`) — opens a
+`stalled` gate: `wait` asks again after another window, `retry` stops it and starts a fresh worker. A
+launch Orca aborts (e.g. `agent-hooks-review-prompt`) opens one `setup` question naming the dialog, the
+repo and the worktree; you answer the dialog there, then `retry` (no retry spent) or `skip`. Rein never
+answers a dialog nor edits the agent's trust settings. A quick agent gets the same `STALLED` notice from
+`rein quick watch`.
 
 ### The project brief and worker questions
 
@@ -701,8 +628,7 @@ already declares: the integration branch (Orca's `worktreeBaseRef`, else `worktr
 `gate.env` is declared, and the agent rule files in the repo (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
 `.claude/rules/`, ... by name, never inlined). A fact the project does not declare is left out and a project that
 declares nothing gets no section, so its brief text is unchanged. At most 40 lines, in a fixed order; a command
-too long to show whole is named, never cut. It is in the Ship task spec (also when the brief is typed again after a
-startup dialog), in each checkout's lines of the audit spec, and in the first message of a Quick task.
+too long to show whole is named, never cut. It is in the Ship task spec, in each checkout's lines of the audit spec, and in the first message of a Quick task.
 
 A worker's worktree is a checkout of the base ref, so a rule file that is untracked or ignored in your main
 checkout (`CLAUDE.local.md`, local `.claude/rules/`) does not reach it. The brief lists those apart ("Not in your
@@ -789,7 +715,7 @@ integration's certification. So Ship splits each backticked Verification (`verif
   tasks deferred. Without an integration handoff, after the local full gate passes each deferred command runs
   once, in order, on the repo's worktree (same execution slot and environment as a task Verification); one the
   full gate just ran on the unchanged tree is not run again. The first red one makes the repo gate red
-  (exit 1, with the command's output), a queue timeout waits like the gate, and a command that cannot run is
+  (exit 1, with the command's output), a queue timeout or a command that cannot run is
   exit 126. The log has `deferredRun` (`exit N $ command`) and `deferredReused`. With a handoff
   (`gate.certifier`) the repo gate runs the task tier scoped at the base, with `rein gate --tier task
   --defer-full-test`, which skips the test step when the affected selection is the whole suite; the deferred
@@ -848,9 +774,8 @@ none` is the recorded waiver), for a line that looks like `Risk` and is not read
    checkouts for the guard. Two repos in one sentence: use `/rein:rein-plan` instead.
 2. **Talk to it.** The agent asks through `rein quick ask`, never only in its terminal. `rein quick
    watch` (run it in the background) prints what needs you — a **QUESTION**, a **REPORT** (the agent's
-   final text from `rein quick report`), **STALLED** (a startup dialog swallowed the brief) — and you
-   reply with `rein quick answer`. `rein quick resend` types the brief again; `rein quick allow-config`
-   lets a running quick change a gate config file.
+   final text from `rein quick report`), **STALLED** (a prompt swallowed the brief: look at its tab) —
+   and you reply with `rein quick answer`.
 3. **Questions.** A question is announced **once**. Until it is answered, resolved or replaced it is
    open, and `watch --once` lists it under **STILL OPEN** (with what happened since — another question,
    a report, a commit — as a hint, never as proof). Later activity never closes a question. It closes
@@ -1007,11 +932,7 @@ outside the plan `Paths` is covered only by the certification of the composed ca
 - **Help is short.** `rein --help` says in a few lines what each command does and names its main flags; the
   CLI block above has every flag (`gate --only/--timeout/--render/--browser-tools/--url/--change/--no-render ...`).
   `rein <cmd> --help` prints that command's usage and runs nothing.
-- **The hook and auditor checks have edges.** Only `commit-msg` and `pre-commit` are re-run. The
-  `pre-commit` re-run has the worker's ignored folders (cloned) but not its whole environment, and each
-  re-run costs a clone and a hook run (up to 25 commits): a hook that needs something else it has only in
-  the worktree can fail in the clean checkout, and Rein calls that red unless it is exit 126/127 or an
-  exact missing-tool line (shell or pnpm). The auditor is checked for protected config and writes outside its worktree
+- **The hook and auditor checks have edges.** Only `commit-msg` is re-run. The auditor is checked for protected config and writes outside its worktree
   (and, in ship, in the run's other worktrees), not for other edits inside its own.
 
 See [project decisions](decisions.md) for why, and the

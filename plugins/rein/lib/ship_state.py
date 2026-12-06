@@ -35,9 +35,6 @@ class TaskState:
     status: str = "pending"
     # The plan's `Gate:` field ("full" runs every slot); "" = the gate its criterion needs.
     gate: str = ""
-    # The plan's `Paths:` field: repo-relative globs of where the task writes. With
-    # ship.lanesPerRepo > 1, tasks of one repo whose declarations are disjoint may run at once.
-    paths: list = field(default_factory=list)
     # The plan declares a `Gate config:` for the task (it may change how every task is judged).
     gate_config: bool = False
     attempts: int = 0
@@ -55,6 +52,9 @@ class TaskState:
     # Why this task's check could not judge the code (a `task_gate` question is open); "" otherwise.
     # Survives a restart, so a lost question is asked again instead of becoming a new worker.
     check_blocked: str = ""
+    # `retry` answers to this task's blocked check since its last judged verdict (bounded by
+    # ship_decide.CHECK_RETRY_MAX, so a check that keeps crashing cannot loop forever).
+    check_retries: int = 0
     # The [agent, model] choices ship.models allows this launch (saved before it); [] = no restriction.
     allowed: list = field(default_factory=list)
     # What the launch asked for ("agent/model", saved before it) and whether Orca reported that model:
@@ -79,7 +79,7 @@ class TaskState:
     starting: str = ""
     # When the current worker was launched (0.0 = the next Tick stamps it), whether it has shown a
     # sign of work since (a worktree change or a question), and its worktree's HEAD at launch.
-    # A worker with no sign for ship.stallMinutes opens a "stalled" gate.
+    # A worker with no sign for ship_decide.STALL_MINUTES opens a "stalled" gate.
     launched_at: float = 0.0
     active: bool = False
     launch_head: str = ""
@@ -99,38 +99,10 @@ class TaskState:
     # The repo-relative files this task's attempts changed (each gate adds its attempt's): an audit
     # or gate fix task reuses the Verification of the tasks that touched the files it must fix.
     touched: list = field(default_factory=list)
-    # What Orca aborted this task's start on (an agent's startup dialog, as Orca names it); "" when
-    # nothing. While set, Rein probes with a fresh start now and then instead of asking again.
     # The launch snapshot of the other checkouts kept while an external write of this task is
     # rejected or unresolved: every retry is judged against it, so a new snapshot never makes that
     # write the baseline. Cleared when the task closes clean or the owner accepts it.
     outside_held: dict = field(default_factory=dict)
-    blocked_dialog: str = ""
-    # The terminal Rein opened for the owner with the agent in the worktree, to answer that dialog.
-    unblock_terminal: str = ""
-    # Starts Orca aborted on that dialog (spaces the probes out).
-    probes: int = 0
-    # The automatic wait of this task's gate for execution capacity (status "waiting"): `since`,
-    # `attempts`, `next_at`, `reason` and the `inputs` (head, tree) it started on. Survives restarts.
-    admission_wait: dict = field(default_factory=dict)
-    # ship.lanesPerRepo > 1: the lane the task works (or last worked) in, "" = the repo's trunk
-    # worktree; and the trunk commit that lane was started from for this task, the first commit of
-    # what is merged back (`lane_base..lane head`).
-    lane: str = ""
-    lane_base: str = ""
-    # Its lane work could not be merged (another task changed the same files first): it runs again
-    # on the trunk, alone, starting from `lane_ref`, the ref that keeps the lane's commits.
-    serial: bool = False
-    # Its last start was in the trunk worktree: a red attempt there leaves its work in the trunk.
-    trunk_attempt: bool = False
-    # `{file: content id}` uncommitted in its worktree when that worktree was given to it (lanes only):
-    # not the worker's unless changed since. `untracked_where` is that worktree.
-    untracked_at_launch: dict = field(default_factory=dict)
-    untracked_where: str = ""
-    lane_ref: str = ""
-    # The merge into the trunk being done (`head`, `trunk`, `ref`), so a driver killed mid-merge can
-    # tell whether it happened; `blocked` while the owner decides about a merge that could not be done.
-    landing: dict = field(default_factory=dict)
     # The candidate-level commands of this task's Verification (verification_scope.split) its gate
     # did not run: the repo gate runs them once, or the integration's certification owns them.
     # Set by each green gate verdict; never a pass of this task.
@@ -149,11 +121,6 @@ class ShipState:
     tasks: dict = field(default_factory=dict)
     worktrees: dict = field(default_factory=dict)
     worktree_paths: dict = field(default_factory=dict)
-    # `{repo: {lane: {"id": Orca worktree id, "path": path}}}`: the extra worktrees of each repo
-    # (ship.lanesPerRepo > 1). `worktrees` keeps each repo's trunk, where the change is integrated.
-    lanes: dict = field(default_factory=dict)
-    # Lane worktrees taken out of use with something in them Rein will not touch: `{repo, lane, path, why}`.
-    retired_lanes: list = field(default_factory=list)
     gates: dict = field(default_factory=dict)
     phase: str = "running"
     audit_rounds: int = 0
@@ -161,9 +128,6 @@ class ShipState:
     implementer_agents: list = field(default_factory=list)
     # The agents Orca actually launched for implementation workers (it may swap the requested one).
     launched_agents: list = field(default_factory=list)
-    # `ship.launchProfile: lean`: `{worktree path: launch_profile record}` of every worktree Rein put
-    # the lean settings in, so it can put the owner's file back before the audit and at the end.
-    launch_profiles: dict = field(default_factory=dict)
     changed_files: list = field(default_factory=list)
     # Stamped by the first Tick after StartAudit; 0.0 = not started / reset.
     audit_started_at: float = 0.0
@@ -231,15 +195,6 @@ class ShipState:
     repo_gate_reds: dict = field(default_factory=dict)
     # Repos whose full gate already ran again by itself after an infrastructure failure.
     repo_rechecked: list = field(default_factory=list)
-    # `{repo: wait}` of each full gate waiting for execution capacity (repo_gates "waiting"), as
-    # TaskState.admission_wait, plus the `recheck` it re-runs.
-    repo_waits: dict = field(default_factory=dict)
-    # Why ready tasks are held back: "<ids> waiting for a host worker slot (n/N in use by: ...)"; "" none.
-    host_wait: str = ""
-    # The audit held for a host worker slot (status, not a question); "" none.
-    audit_host_wait: str = ""
-    # The owner answered "continue" to an unusable host worker registry: no host cap for this run.
-    host_cap_off: bool = False
     # Where the change is (delivery.py): implemented -> reviewed -> queued -> verifying -> integrated
     # -> published; "" before every task is done. `delivery_repos` = {repo: {"state", "detail"}};
     # `delivery_heads` = {repo: the worktree HEAD at the end}, the commits an ancestry proof checks.
@@ -274,11 +229,6 @@ def answers_dir(repo_root: str, change: str) -> str:
 
 def _answer_file(repo_root: str, change: str, gate_id: str) -> str:
     return os.path.join(answers_dir(repo_root, change), re.sub(r"[^A-Za-z0-9._-]", "_", gate_id) + ".json")
-
-
-# The queued control that stops automatic capacity waits (`rein ship <change> --stop-wait`): its
-# resolution is "task:<id>", "repo:<name>" or "all". Not an Orca gate: the driver applies it.
-STOP_WAIT = "stop-wait"
 
 
 def write_answer(repo_root: str, change: str, gate_id: str, resolution: str, now: float) -> str:
@@ -327,21 +277,6 @@ def drop_answer(repo_root: str, change: str, gate_id: str) -> None:
         pass
 
 
-def parse_paths(value) -> list:
-    """The globs of a `Paths:` field: separated by commas or spaces, backticks dropped."""
-    if isinstance(value, list):
-        items = value
-    else:
-        # Commas inside braces (`src/{a,b}/**`) belong to the glob.
-        items = re.split(r"(?:[,\s]+)(?![^{]*\})", str(value or ""))
-    out = []
-    for item in items:
-        glob = str(item).strip().strip("`").strip()
-        if glob and glob.lower() not in ("none", "n/a", "-") and glob not in out:
-            out.append(glob)
-    return out
-
-
 def _task_state(task: dict, default_repo: str) -> TaskState:
     return TaskState(
         id=task["id"],
@@ -352,7 +287,6 @@ def _task_state(task: dict, default_repo: str) -> TaskState:
         type=task.get("type") or "",
         status="done" if task.get("checked") else "pending",
         gate=str(task.get("gate") or ""),
-        paths=parse_paths(task.get("paths")),
         gate_config=bool(task.get("gateConfig")),
         verifications=_verification_lines(task),
     )
@@ -401,7 +335,6 @@ def reconcile(state: ShipState, plan: dict, default_repo: str) -> ShipState:
             existing.verifications = fresh.verifications
             existing.type = fresh.type
             existing.gate = fresh.gate
-            existing.paths = fresh.paths
             existing.gate_config = fresh.gate_config
     return state
 
