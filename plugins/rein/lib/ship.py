@@ -1027,6 +1027,22 @@ def settled_outcome(show: dict):
     return None
 
 
+def stop_and_confirm(client, dispatch_id: str) -> tuple:
+    """Ask Orca to stop a worker and look again: `(confirmed, detail)`. `confirmed` is true only when
+    `worker-show` proves it settled (a stop that was merely accepted is not proof), False when it did not,
+    None when the look itself failed (`detail` says how). Ship and quick both stop their workers through this."""
+    detail = ""
+    try:
+        client.worker_stop(dispatch_id)
+    except OrcaError as exc:  # it may already have exited; the look below decides
+        detail = "worker-stop failed: %s" % exc
+    try:
+        confirmed = settled_outcome(client.worker_show(dispatch_id)) is not None
+    except OrcaError as exc:
+        return None, "worker-show failed: %s" % exc
+    return confirmed, detail or "Orca still reports the worker as running"
+
+
 def _episode_stamp(episode) -> str:
     """Identity of a review episode: its path plus mtime, so a rewrite in the same second differs."""
     if not episode:
@@ -1035,6 +1051,17 @@ def _episode_stamp(episode) -> str:
         return "%s@%d" % (episode["path"], os.stat(episode["path"]).st_mtime_ns)
     except (OSError, KeyError):
         return str(episode.get("path", ""))
+
+
+def audit_episode(root: str, change: str, outcome: str, baseline: str) -> tuple:
+    """`(episode, "")` when the audit worker recorded a review episode after `baseline` (the stamp taken
+    before it started), else `(None, why)`: it did not succeed, or recorded nothing new. Ship and quick both
+    read an auditor's verdict through this."""
+    episode = _gate.latest_episode(root, change) if root else None
+    if outcome != "succeeded" or episode is None or _episode_stamp(episode) == baseline:
+        return None, "the audit worker ended (%s) without recording a review episode in %s" % (
+            outcome or "?", root or "(no audit worktree)")
+    return episode, ""
 
 
 # --- the driver ----------------------------------------------------------------
@@ -1800,18 +1827,11 @@ class _Driver:
 
     def stop_worker(self, a):
         """Stop a timed-out worker and report whether Orca proves it is gone."""
-        detail = ""
-        try:
-            self.client.worker_stop(a.dispatch_id)
-        except OrcaError as exc:  # it may already have exited; the look below decides
-            detail = "worker-stop failed: %s" % exc
-        try:
-            confirmed = settled_outcome(self.client.worker_show(a.dispatch_id)) is not None
-        except OrcaError as exc:
-            return sd.WorkerStopped(a.task_id, a.resolution, False, "worker-show failed: %s" % exc)
+        confirmed, detail = stop_and_confirm(self.client, a.dispatch_id)
+        if confirmed is None:
+            return sd.WorkerStopped(a.task_id, a.resolution, False, detail)
         self.say("%s: worker %s %s" % (a.task_id, a.dispatch_id, "stopped" if confirmed else "not confirmed stopped"))
-        return sd.WorkerStopped(a.task_id, a.resolution, confirmed,
-                                detail or "Orca still reports the worker as running")
+        return sd.WorkerStopped(a.task_id, a.resolution, confirmed, detail)
 
     def open_pending(self):
         """Create every owner gate decide asked for and Orca does not have yet.
@@ -2529,11 +2549,9 @@ class _Driver:
     def read_verdict(self, outcome):
         changed = list(self.state.changed_files)
         audit_root = self.state.audit_root
-        episode = _gate.latest_episode(audit_root, self.change) if audit_root else None
-        if outcome != "succeeded" or episode is None or _episode_stamp(episode) == self.state.audit_baseline:
-            return sd.AuditVerdict("NO_VERDICT", 1, changed,
-                                   ["the audit worker ended (%s) without recording a review episode in %s"
-                                    % (outcome or "?", audit_root or "(no audit worktree)")])
+        episode, why = audit_episode(audit_root, self.change, outcome, self.state.audit_baseline)
+        if episode is None:
+            return sd.AuditVerdict("NO_VERDICT", 1, changed, [why])
         findings = _gate.check_review(audit_root, self.change).get("findings") or []
         blocking = sum(1 for f in findings if f["severity"] == "BLOCKING")
         guard = self.audit_guard_verdict()

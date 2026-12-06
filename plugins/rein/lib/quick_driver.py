@@ -571,14 +571,7 @@ def _wait_for_worker(client: OrcaClient, dispatch_id: str, clock: Callable[[], f
 
 def _stop_worker(client: OrcaClient, dispatch_id: str, say: Callable[[str], None]) -> None:
     """Stop the audit worker like `ShipDriver.stop_worker`; release it only once Orca proves it ended."""
-    try:
-        client.worker_stop(dispatch_id)
-    except OrcaError:
-        pass  # it may already have exited; the look below decides
-    try:
-        confirmed = ship.settled_outcome(client.worker_show(dispatch_id)) is not None
-    except OrcaError:
-        confirmed = False
+    confirmed, _detail = ship.stop_and_confirm(client, dispatch_id)
     if not confirmed:
         say("audit worker %s not confirmed stopped: check it in Orca" % dispatch_id)
         return
@@ -738,10 +731,9 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     except OrcaError as error:
         say("could not release %s: %s" % (dispatch_id, error.message))
 
-    episode = _gate.latest_episode(workspace, change)
-    if outcome != "succeeded" or episode is None or ship._episode_stamp(episode) == baseline:
-        say("the audit worker ended (%s) without recording a review episode in %s"
-            % (outcome or "?", workspace))
+    episode, why = ship.audit_episode(workspace, change, outcome, baseline)
+    if episode is None:
+        say(why)
         return 126
     found = str(episode.get("verdict"))
     problems, pending, broken = _audit_guard(guard_before, workspace, record, accept_outside, say)
