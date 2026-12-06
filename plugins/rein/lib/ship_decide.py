@@ -842,7 +842,7 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
             task.status = "gated"
             if gating:  # its worker has finished: only the check hangs, so only the check is run again
                 task.check_blocked = "it ran for more than %g minutes" % cfg.task_timeout_minutes
-                _open(state, actions, task.id, check_blocked_question(task), CHECK_OPTIONS, "task_gate")
+                _open(state, actions, task.id, check_blocked_question(task), _check_options(task), "task_gate")
                 continue
             _open(state, actions, task.id,
                   "Task %s has run for more than %g minutes. Retry it, or skip it?"
@@ -982,6 +982,8 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
         task.outside_held = copy.deepcopy(task.outside_before)
     elif event.exit_code in (0, 1):  # judged, and nothing outside is left from this or an earlier attempt
         task.outside_held = {}
+    if event.exit_code in (0, 1):
+        task.check_retries = 0
     if event.exit_code == 0:  # judged green: what its Verification left to the candidate goes with it
         task.deferred = list(event.deferred or [])
     if event.exit_code == 0 and event.unresolved:
@@ -1017,18 +1019,25 @@ def _on_gate_verdict(state: ShipState, event: GateVerdict, cfg: ShipConfig, acti
     elif event.exit_code == 126 or triage.is_blocked(event.reason, event.checks):
         task.status = "gated"
         task.check_blocked = triage.clean(event.reason)[:GATE_FAILURE_CAP] or "no reason given"
-        _open(state, actions, task.id, check_blocked_question(task), CHECK_OPTIONS, "task_gate")
+        _open(state, actions, task.id, check_blocked_question(task), _check_options(task), "task_gate")
     else:
         _red(state, task, event.reason, cfg, actions)
 
 
 CHECK_OPTIONS = ["retry", "fix", "skip"]
+CHECK_RETRY_MAX = 3  # `retry` answers to one blocked check before only fix | skip are offered
+
+
+def _check_options(task: TaskState) -> list:
+    return CHECK_OPTIONS if task.check_retries < CHECK_RETRY_MAX else ["fix", "skip"]
 
 
 def check_blocked_question(task: TaskState) -> str:
     return ("The check for task %s gave no verdict on its code: %s. "
             "retry = run the check again on the same work (no new worker); fix = a worker takes it as a "
-            "real failure; skip = fail the task." % (task.id, task.check_blocked[:QUESTION_DETAIL]))
+            "real failure; skip = fail the task.%s" % (task.id, task.check_blocked[:QUESTION_DETAIL], (
+                "" if task.check_retries < CHECK_RETRY_MAX else
+                " It was retried %d times without a verdict: retry is no longer offered." % task.check_retries)))
 
 
 def _on_question(state: ShipState, event: Question, actions: list) -> None:
@@ -1148,15 +1157,18 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
     elif kind == "task_gate":
         if task is not None and task.status == "gated":
             blocked, task.check_blocked = task.check_blocked, ""
-            if resolution == "retry":
+            if resolution == "retry" and task.check_retries < CHECK_RETRY_MAX:
+                task.check_retries += 1
                 task.status, task.started_at = "gating", 0.0
                 actions.append(RunGate(task.id))
             else:
                 _release_held(task, actions)
+                task.check_retries = 0
                 if resolution == "fix":
                     task.status, task.attempts, task.last_failure = "pending", 0, blocked
-                else:
+                else:  # skip, or a stale retry past CHECK_RETRY_MAX
                     task.status = "failed"
+                    actions.append(Say("%s failed: its check gave no verdict: %s" % (task.id, blocked[:200])))
         _settle(state, actions)
     elif kind == "setup" and resolution == "retry" and task is not None \
             and task.status == "gated" and task.dispatch_id:

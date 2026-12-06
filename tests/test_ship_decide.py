@@ -1288,6 +1288,33 @@ class QueueTimeout(unittest.TestCase):
         self.assertEqual(state.tasks["1"].status, "gated")
 
 
+class BlockedCheckRetries(unittest.TestCase):
+    """A check that keeps crashing cannot loop on `retry` forever: after CHECK_RETRY_MAX retries the
+    owner sees the error and only fix | skip."""
+
+    def test_retry_stops_being_offered_after_the_limit(self):
+        state = ship(task("1", status="gating", dispatch_id="d1", attempts=1))
+        for n in range(sd.CHECK_RETRY_MAX + 1):
+            state, actions = sd.decide(state, sd.GateVerdict("1", 126, "the gate crashed: RuntimeError: boom", "d1"), CFG)
+            [gate] = [a for a in actions if isinstance(a, sd.OpenGate)]
+            self.assertIn("boom", gate.question)
+            state.gates["g%d" % n] = state.pending_gates.pop()
+            if n < sd.CHECK_RETRY_MAX:
+                self.assertIn("retry", gate.options)
+                state, _ = sd.decide(state, sd.GateResolved("g%d" % n, "retry"), CFG)
+                self.assertEqual(state.tasks["1"].status, "gating")
+        self.assertEqual(gate.options, ["fix", "skip"])
+        self.assertIn("no longer offered", gate.question)
+        state, actions = sd.decide(state, sd.GateResolved("g%d" % sd.CHECK_RETRY_MAX, "retry"), CFG)
+        self.assertEqual(state.tasks["1"].status, "failed", "a stale retry cannot start the loop again")
+        self.assertTrue(any(isinstance(a, sd.Say) and "boom" in a.text for a in actions))
+
+    def test_a_judged_verdict_resets_the_count(self):
+        state = ship(task("1", status="gating", dispatch_id="d1", attempts=1, check_retries=2))
+        state, _ = sd.decide(state, sd.GateVerdict("1", 1, "FAILED x", "d1"), CFG)
+        self.assertEqual(state.tasks["1"].check_retries, 0)
+
+
 class DeferredVerification(unittest.TestCase):
     """What a task's Verification left to the candidate: task -> RunRepoGate -> state, never "passed"."""
 

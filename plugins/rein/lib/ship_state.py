@@ -52,6 +52,9 @@ class TaskState:
     # Why this task's check could not judge the code (a `task_gate` question is open); "" otherwise.
     # Survives a restart, so a lost question is asked again instead of becoming a new worker.
     check_blocked: str = ""
+    # `retry` answers to this task's blocked check since its last judged verdict (bounded by
+    # ship_decide.CHECK_RETRY_MAX, so a check that keeps crashing cannot loop forever).
+    check_retries: int = 0
     # The [agent, model] choices ship.models allows this launch (saved before it); [] = no restriction.
     allowed: list = field(default_factory=list)
     # What the launch asked for ("agent/model", saved before it) and whether Orca reported that model:
