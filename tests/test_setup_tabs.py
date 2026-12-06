@@ -238,7 +238,7 @@ class QuickDoneTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, ws, True)
         order = []
         with mock.patch.object(quick_driver, "run_git", return_value=(0, ws + "\n")), \
-                mock.patch.object(quick_driver, "_load_record", return_value=({"base_sha": "a" * 40}, "")), \
+                mock.patch.object(quick_driver, "_load_record", return_value=({"base_sha": "a" * 40, "here": True}, "")), \
                 mock.patch.object(quick_driver.ship, "changed_files",
                                   side_effect=lambda *a: order.append("gate-input") or []), \
                 mock.patch.object(quick_driver.oc, "close_idle_setup_tabs",

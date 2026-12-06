@@ -54,6 +54,13 @@ BIN = os.path.join(PLUGIN, "bin", "rein")
 # brief names REIN this way and never as a bare `rein`: with another version first on PATH (a migration)
 # an agent would run that one, and its review episodes are not read here.
 REIN = shlex.join([sys.executable, BIN])
+
+
+def worker_rein(task: str) -> str:
+    """REIN as a worker's or an auditor's brief names it: marked with REIN_WORKER, so the owner's commands
+    (`answer`, `done`, `quick done`, `accept-outside`) refuse when run that way. Orca has no way to put a
+    variable in the terminal it opens, so the mark travels with each command the brief gives."""
+    return "%s=%s %s" % (ss.WORKER_ENV, shlex.quote(task), REIN)
 CONTRACT = "orchestration.contract.v1"
 WAIT_MS = 15000      # bounded: gate-resolve sends no inbox message, so a wait must wake to poll (and to apply queued answers)
 GATE_WAIT_MS = 5000  # the Orca wait while a gate runs in the background, so its verdict is fed soon after it lands
@@ -97,7 +104,8 @@ WORKER_PREAMBLE = (
     "If you are blocked, ask the owner with `orca orchestration ask --question \"<class>: <text>\"`, "
     "where <class> is `operational` (environment, tooling, how to run something), `scope` (what is in "
     "or out of this task) or `product` (a decision only the owner can make). The project brief below, "
-    "when this message has one, already says what the project declares: do not ask for that."
+    "when this message has one, already says what the project declares: do not ask for that. "
+    "REIN's `answer`, `done` and `accept-outside` are the owner's: they refuse in your terminal and worktree."
 )
 
 
@@ -366,7 +374,7 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
                         "exact state is reused (printed `cached`)." % gate_commands[path])
         # Files outside the audit worktree are listed absolute, so --files can name them.
         lines += ["  changed: %s" % (f if path == audit_root else os.path.join(path, f)) for f in files[:50]]
-    record = ("  " + REIN + " review record --root %s --change %s --verdict <APPROVED|CHANGES_REQUESTED> "
+    record = ("  " + worker_rein("audit") + " review record --root %s --change %s --verdict <APPROVED|CHANGES_REQUESTED> "
               "--reviewer %s --files <comma-separated changed files that still exist; "
               "absolute paths for files outside %s> --findings \"BLOCKING: <file:line> expected: ... observed: ... "
               "evidence: ... breaks: ...|IMPORTANT: ...\""
@@ -382,7 +390,8 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
     lines += ["Record the verdict with exactly this command, run in the audit worktree:", record,
               "Never record into any other checkout. The rein-audit skill file names `rein`: wherever it says "
               "`rein`, run `%s` (this REIN, by absolute path). A `rein` found on PATH may be another version, "
-              "and a review it records is not read here." % REIN,
+              "and a review it records is not read here. `answer`, `done`, `quick done` and `accept-outside` "
+              "are the owner's: REIN refuses them from your terminal and from this worktree." % REIN,
               "Never push, merge, open a pull request or deploy."]
     lines += GUARDRAILS
     lines.append("Never read or print .env* files or credentials.")
@@ -398,7 +407,7 @@ def env_eval_lines(repo: str, env_root: str = "") -> list:
 def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "") -> str:
     """The `rein gate` an auditor runs on a worktree: the same checks and env as Rein's own full gate
     before the audit."""
-    argv = [sys.executable, BIN, "gate", path]
+    argv = ["%s=audit" % ss.WORKER_ENV, sys.executable, BIN, "gate", path]
     if repo:
         argv += ["--repo", repo]
     if env_root:

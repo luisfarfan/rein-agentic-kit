@@ -257,6 +257,45 @@ def state_path(repo_root: str, change: str) -> str:
     return os.path.join(ship_dir(repo_root), name + ".json")
 
 
+# -- the owner's commands refuse a worker ----------------------------------------------------------
+
+WORKER_ENV = "REIN_WORKER"  # every REIN command a brief names carries it (ship.worker_rein)
+
+
+def worker_refusal(command: str, env, cwd: str, worktrees=(), terminals=()) -> str:
+    """Why `command` (the owner's or the orchestrator's: `rein answer`, `rein done`, `rein quick done`,
+    `rein accept-outside`) is refused here, or "" when it may run. A worker or an auditor must not decide
+    for the owner: the terminal is marked as a worker's (REIN_WORKER), it is one of `terminals` (those Orca
+    places in a worker worktree, or the quick agent's own), or `cwd` is inside one of `worktrees`.
+    The same OS user can get around all three (see docs/reference.md): this stops the agent that follows
+    the tools it was given, not one that sets out to forge."""
+    marked = str(env.get(WORKER_ENV) or "")
+    handle = str(env.get("ORCA_TERMINAL_HANDLE") or "")
+    here = os.path.realpath(cwd or ".")
+    why = ""
+    if marked:
+        why = "this terminal is marked as REIN worker %s (%s)" % (marked, WORKER_ENV)
+    elif handle and handle in {str(t) for t in terminals if t}:
+        why = "this terminal (%s) is a worker's" % handle
+    else:
+        for path in worktrees:
+            real = os.path.realpath(path) if path else ""
+            if real and (here == real or here.startswith(real.rstrip(os.sep) + os.sep)):
+                why = "%s is inside the worker worktree %s" % (here, real)
+                break
+    if not why:
+        return ""
+    return ("%s is the owner's: %s. Nothing was done; the owner (or the session that started the task) "
+            "runs it from outside the worker's worktree and terminal" % (command, why))
+
+
+def worker_worktrees(state) -> list:
+    """The worktrees the workers and the auditor of one ship run (a ShipState or its JSON) work in."""
+    data = state if isinstance(state, dict) else asdict(state)
+    paths = data.get("worktree_paths") if isinstance(data.get("worktree_paths"), dict) else {}
+    return sorted({str(p) for p in list(paths.values()) + [data.get("audit_root")] if p})
+
+
 # -- the owner's answers: `rein answer` from a terminal Orca fences queues them here ------------
 
 def answers_dir(repo_root: str, change: str) -> str:

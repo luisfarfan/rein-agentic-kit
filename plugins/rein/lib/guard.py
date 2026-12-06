@@ -341,7 +341,8 @@ OUTSIDE_PATH_CAP = 5000  # watched (not ignored) dirty or untracked paths per ch
 
 
 def _dirty_paths(path: str) -> list:
-    """Repo-relative paths git reports changed or untracked (renames as both ends), Rein's `.rein/` aside."""
+    """Repo-relative paths git reports changed or untracked (renames as both ends). `.rein/` is left to
+    `_rein_paths`, which lists it whether git ignores it or not."""
     code, out = _git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
     if code != 0:
         raise GuardError("cannot read the git status of %s" % path)
@@ -460,11 +461,29 @@ def _outside_ignored(rel: str, globs) -> bool:
     return False
 
 
+# Under a checkout's `.rein/`, what the ship driver itself writes there while workers run: the
+# `human_review` sheets of the plan root. Everything else in it (review episodes above all, which
+# `rein status` reads) is watched like any other file.
+_DRIVER_OWN = (".rein/review/",)
+
+
+def _rein_paths(path: str) -> list:
+    """Every file under the checkout's `.rein/`, repo-relative, the driver's own sheets aside. Listed from
+    the disk, not from git: `.rein/` is usually gitignored, and a worker's write there must still be seen."""
+    found = []
+    for folder, _dirs, files in os.walk(os.path.join(path, ".rein")):
+        for name in files:
+            rel = os.path.relpath(os.path.join(folder, name), path).replace(os.sep, "/")
+            if not rel.startswith(_DRIVER_OWN):
+                found.append(rel)
+    return sorted(found)
+
+
 def _watched_paths(path: str, globs) -> list:
-    """The dirty or untracked paths of `path` that `globs` do not ignore. GuardError past
-    OUTSIDE_PATH_CAP: a look that cannot cover them all is not a clean one, and ignored paths
-    never use the cap up."""
-    watched = [rel for rel in _dirty_paths(path) if not _outside_ignored(rel, globs)]
+    """The dirty or untracked paths of `path`, and every file under its `.rein/`, that `globs` do not
+    ignore. GuardError past OUTSIDE_PATH_CAP: a look that cannot cover them all is not a clean one, and
+    ignored paths never use the cap up."""
+    watched = [rel for rel in _dirty_paths(path) + _rein_paths(path) if not _outside_ignored(rel, globs)]
     if len(watched) > OUTSIDE_PATH_CAP:
         raise GuardError("%s has %d changed or untracked paths outside gate.outsideIgnore, more than the %d "
                          "Rein can check" % (path, len(watched), OUTSIDE_PATH_CAP))

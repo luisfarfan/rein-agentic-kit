@@ -115,7 +115,7 @@ def start_refusal(here: bool, base_given: bool, dirty: bool, dirty_ok: bool) -> 
 
 
 def new_record(repo: str, workspace: str, base: str, base_sha: str, agent: str,
-               model: str, sentence: str, linear: str, now: float, allow_config=()) -> dict:
+               model: str, sentence: str, linear: str, now: float, allow_config=(), here: bool = False) -> dict:
     record = {
         "version": VERSION,
         "repo": repo,
@@ -128,6 +128,9 @@ def new_record(repo: str, workspace: str, base: str, base_sha: str, agent: str,
         "linear": linear,
         "started_at": now,
         "audit_rounds": 0,
+        # --here: the agent works in the checkout the task was started from, not in a worktree of its own
+        # (so `rein quick done` is run there, and only the agent's terminal is refused).
+        "here": bool(here),
     }
     if allow_config:
         record["allow_config"] = list(allow_config)  # the gate config this task may change (guard.py)

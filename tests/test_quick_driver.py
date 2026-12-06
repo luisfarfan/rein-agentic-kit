@@ -216,7 +216,7 @@ class StartTests(DriverCase):
         self.assertEqual(code, 0)
         [argv] = orca.launches()
         # The standing project brief: the branch it starts from is the one fact this repo declares.
-        brief = quick.build_brief("arregla el boton", "PPR-9", False, ship.REIN,
+        brief = quick.build_brief("arregla el boton", "PPR-9", False, ship.worker_rein("quick"),
                                   project_brief=project_brief.render(project_brief.gather(self.repo_path, "develop")))
         self.assertIn("Integration branch: develop", brief)
         self.assertEqual(argv, [
@@ -640,7 +640,7 @@ class PlacementTests(DriverCase):
         code, orca, _ = self.run_quick(sentence)
         self.assertEqual(code, 0)
         [argv] = orca.launches()
-        brief = quick.build_brief(sentence, "", quick.looks_like_bug(sentence), ship.REIN,
+        brief = quick.build_brief(sentence, "", quick.looks_like_bug(sentence), ship.worker_rein("quick"),
                                   project_brief=project_brief.render(project_brief.gather(self.repo_path, "develop")))
         self.assertEqual(argv[argv.index("--prompt") + 1], brief)
         self.assertEqual(argv.count(brief), 1)
@@ -840,10 +840,12 @@ class DoneCase(unittest.TestCase):
         _state.write_record(self.ws, json.dumps(dict(record, audit_token="audit-earlier-round", audit=seen)))
 
     def done(self, *, run=None, orca=None, cwd=None, env=None, clock=None, **kw):
+        """`rein quick done <workspace>` as the orchestrator runs it: from outside the agent's worktree."""
         run = run or _Gate()
         orca = orca or _AuditOrca()
+        kw.setdefault("target", self.ws)
         code = quick_driver.done_quick(
-            cwd=cwd or self.ws, client=OrcaClient(executable="ORCA", runner=orca), run=run,
+            cwd=cwd or self.root, client=OrcaClient(executable="ORCA", runner=orca), run=run,
             clock=clock or _Clock(), env={} if env is None else env, say=self.out.append, **kw)
         return code, run, orca
 
@@ -878,7 +880,7 @@ class DoneGateTests(DoneCase):
         self.assertEqual(run.calls, [])
 
     def test_outside_a_git_repo_is_126(self):
-        code, run, _ = self.done(cwd=self.root)
+        code, run, _ = self.done(cwd=self.root, target="")
         self.assertEqual(code, 126)
         self.assertEqual(run.calls, [])
 
@@ -889,10 +891,10 @@ class DoneGateTests(DoneCase):
         self.assertEqual(code, 2)
         self.assertIn(_state.record(self.ws), self.text())
 
-    def test_finds_the_record_from_a_subdirectory(self):
+    def test_finds_the_record_from_a_path_inside_the_workspace(self):
         self.make_repo()
         self.write("src/foo.ts", "v2\n")
-        code, run, _ = self.done(cwd=os.path.join(self.ws, "src"))
+        code, run, _ = self.done(target=os.path.join(self.ws, "src"))
         self.assertEqual(code, 0)
         self.assertEqual({c[2] for c in run.calls}, {self.ws})
 

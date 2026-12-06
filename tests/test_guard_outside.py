@@ -139,11 +139,16 @@ class Snapshot(unittest.TestCase):
         write(self.qa, "app.py", "y = 2\n")
         self.assertEqual(len(guard.outside_changes(before)), 1)
 
-    def test_rein_state_and_ignored_paths_do_not_count(self):
+    def test_the_drivers_review_sheets_and_ignored_paths_do_not_count(self):
         before = guard.outside_snapshot([self.qa])
-        write(self.qa, ".rein/ship/demo.json", "{}")
+        write(self.qa, ".rein/review/demo/review-T001.md", "sheet")
         write(self.qa, "tasks.md", "- [x] T001\n")
         self.assertEqual(guard.outside_changes(before, ignore=[os.path.join(self.qa, "tasks.md")]), [])
+
+    def test_anything_else_under_dot_rein_counts(self):  # no driver keeps its state there since 3.0 (D1)
+        before = guard.outside_snapshot([self.qa])
+        write(self.qa, ".rein/ship/demo.json", "{}")
+        self.assertIn(".rein/ship/demo.json", " ".join(guard.outside_changes(before)))
 
     def test_a_vanished_checkout_is_reported_not_a_crash(self):
         before = guard.outside_snapshot([self.qa])

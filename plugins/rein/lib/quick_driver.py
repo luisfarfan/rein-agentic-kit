@@ -360,7 +360,7 @@ def start_quick(
         if here:  # the agent works in this very checkout: its uncommitted rule files are there
             for found in facts["rules"]:
                 found["reaches"] = True
-        return quick.build_brief(sentence, linear, quick.looks_like_bug(sentence), ship.REIN, env_lines,
+        return quick.build_brief(sentence, linear, quick.looks_like_bug(sentence), ship.worker_rein("quick"), env_lines,
                                  _guard.declared_paths(allow_config), _brief.render(facts))
 
     brief = ""
@@ -432,7 +432,7 @@ def start_quick(
 
     # 5. Record, only after Orca succeeded
     record = quick.new_record(repo_name, workspace, base, base_sha, agent, model,
-                              sentence, linear, now(), allow_config=_guard.declared_paths(allow_config))
+                              sentence, linear, now(), allow_config=_guard.declared_paths(allow_config), here=here)
     record["policy_root"] = os.path.abspath(repo_path)  # whose ship.models the audit obeys
     if handle:
         record["terminal"] = handle  # where `rein quick answer` types the owner's answers
@@ -863,20 +863,45 @@ def _hand_off(workspace: str, base: str, change: str, say: Callable[[str], None]
     return 0
 
 
-def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
+def done_workspace(target: str, cwd: str, client: OrcaClient) -> tuple:
+    """`(workspace, "")` for `rein quick done [<path or quick-<slug>>]`, or `("", why)`. With no target it
+    is the checkout `cwd` is in."""
+    if target and not os.path.isdir(target):
+        try:
+            listed = [str(w.get("path")) for w in client.worktree_list().get("worktrees") or []
+                      if isinstance(w, dict) and w.get("path")]
+        except OrcaError as error:
+            return "", "orca could not list the worktrees to find %s: %s" % (target, error.message)
+        named = [p for p in listed if os.path.basename(p.rstrip("/")) == target]
+        if len(named) != 1:
+            return "", "%s quick worktree named %s; pass its path" % ("no" if not named else "more than one", target)
+        target = named[0]
+    code, top = run_git(target or cwd, "rev-parse", "--show-toplevel")
+    if code != 0 or not top.strip():
+        return "", "%s is not inside a git checkout" % os.path.abspath(target or cwd)
+    return top.strip(), ""
+
+
+def done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=verify.run_one,
                clock: Callable[[], float] = time.time, env: dict = os.environ,
                say: Callable[[str], None] = print, accept_outside: bool = False,
                accept_paths=(), accept_commits=()) -> int:
     # 1. The workspace and its record
-    code, top = run_git(cwd, "rev-parse", "--show-toplevel")
-    workspace = top.strip()
-    if code != 0 or not workspace:
-        say("%s is not inside a git checkout" % os.path.abspath(cwd))
+    workspace, problem = done_workspace(target, cwd, client)
+    if not workspace:
+        say(problem)
         return 126
     record, problem = _load_record(workspace)
     if record is None:
         say(problem)
         return 2
+    # The verdict on the agent's work is not the agent's to ask for: not from its terminal, not from
+    # inside the worktree it was given (a --here task has none of its own: there its terminal decides).
+    refusal = _ship_state.worker_refusal(
+        "rein quick done", env, cwd, [] if record.get("here") is True else [workspace], [record.get("terminal")])
+    if refusal:
+        say(refusal + ": `rein quick done %s`" % workspace)
+        return 126
     problem = _config_keys.problem(_detect.resolve(workspace, facts=False))
     if problem:  # a removed or unknown key: no check can be chosen from it, and no verdict given
         say(problem)
@@ -1043,7 +1068,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         return 1
     if not env.get("ORCA_TERMINAL_HANDLE"):
         say("the audit needs an Orca terminal (ORCA_TERMINAL_HANDLE is not set): "
-            "run `rein quick done` from the agent's terminal, not an Orca chat")
+            "run `rein quick done %s` from the orchestrator's Orca terminal, not an Orca chat" % workspace)
         return 126
     try:
         limits = quota.checked_limits({"result": client.account_list()})

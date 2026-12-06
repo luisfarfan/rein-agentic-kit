@@ -150,7 +150,7 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(
             set(rec),
             {"version", "repo", "workspace", "base", "base_sha", "agent",
-             "model", "sentence", "linear", "started_at", "audit_rounds"},
+             "model", "sentence", "linear", "started_at", "audit_rounds", "here"},
         )
         self.assertEqual(rec["version"], 1)
         self.assertEqual(rec["audit_rounds"], 0)

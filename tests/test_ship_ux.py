@@ -269,7 +269,7 @@ class TestAnswerCli(unittest.TestCase):
         loader.exec_module(self.cli)
         self.seen = []
         self._real = self.cli._answer.run_answer
-        self.cli._answer.run_answer = lambda *a: self.seen.append(a) or 0
+        self.cli._answer.run_answer = lambda *a, **kw: self.seen.append(a) or 0
         self.addCleanup(lambda: setattr(self.cli._answer, "run_answer", self._real))
 
     def test_argument_shapes(self):

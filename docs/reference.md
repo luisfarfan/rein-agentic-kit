@@ -49,7 +49,9 @@ rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
                  # another Orca terminal (which Orca fences) the answer is queued next to the run's
                  # state and the driver applies it within ~15 s.
                  # Exit: 0 ok (listing with nothing pending prints `no questions pending` and is still 0) ·
-                 # 1 Orca error, or text given with no question pending · 2 usage (ambiguous or invalid)
+                 # 1 Orca error, or text given with no question pending · 2 usage (ambiguous or invalid) ·
+                 # 126 refused: answering is the owner's, never a worker's or an auditor's of that run
+                 # (see "What the drivers do not protect against")
                  # A listing also prints `status:` lines for automatic capacity waits: not questions.
 rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip <id,id>]
                  # block until the run needs you: prints PENDING <gate> for every open gate
@@ -78,7 +80,7 @@ rein done <change> [--root <plan repo>] [--dry-run] [--yes]
                  # except gate.regenerable ones.
                  # Ship phase=done is execution completion; explicit unapproved/rejected/skipped
                  # audits block closure.
-                 # Exit: 0 closed · 1 blockers · 2 usage · 126 Orca error
+                 # Exit: 0 closed · 1 blockers · 2 usage · 126 Orca error, or run by a worker of that change
 rein quick "<sentence>" [--repo <name>] [--base <branch>] [--here [--dirty-ok]] [--agent <id> [--model <m>]] [--linear <id>] [--allow-config <path,...>]
                  # hand a small change to a cheap agent chosen by quota, in a tab you talk to.
                  # Default: its own worktree off the integration branch (gate.integrationBranch, else the
@@ -104,8 +106,10 @@ rein quick watch [<path or quick-<slug>>] [--once]
 rein quick report "<text or file>"
                  # run by that agent when it finishes: its report, kept in the task's record
                  # (and quick-report.md next to it); `rein quick watch` prints it (REPORT)
-rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
-                 # run by that agent on "listo": lint/typecheck plus the tests the change reaches
+rein quick done [<path or quick-<slug>>] [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
+                 # run by the ORCHESTRATOR on "listo", from outside the agent's worktree (with no
+                 # argument: the checkout it is run in, for a --here task). The agent's terminal and
+                 # its worktree are refused (exit 126). lint/typecheck plus the tests the change reaches
                  # (gate.affected), stopping at the first failure, with gate.env;
                  # a risky path runs the full suite instead, then an audit. Never commits or pushes.
                  # --accept-outside: the owner has checked uncertain activity in another checkout.
@@ -284,6 +288,27 @@ dispatch, reviewer id, verdict, episode and `reviewed_state_hash`). The owner's 
 is stored as `owner_accepted` and every summary words it "accepted by the owner without an approving
 audit": the run ends with exit 1, its delivery stays `implemented`, nothing is handed to an integration
 queue, and `rein done` closes it saying so.
+
+**The owner's commands refuse a worker.** `rein answer <text>`, `rein done`, `rein accept-outside` and
+`rein quick done` exit 126 and do nothing when the caller is a worker or an auditor of that run: the
+command carries `REIN_WORKER` (every REIN command an auditor's or a quick agent's brief names is written
+`REIN_WORKER=<task> <python> <abs>/bin/rein ...`), its Orca terminal is one Orca places in a worker
+worktree of the run (or is the quick agent's recorded terminal), or it is run from inside such a
+worktree. `rein answer` from a terminal Orca fences without naming it, or when Orca cannot list the
+terminals, is refused too rather than queued. Listing gates (`rein answer` with no text) stays open.
+
+### What the drivers do not protect against
+
+Workers run as the same OS user as the driver, in the same home: none of this is a sandbox. A worker
+that sets out to forge can still write the driver's state folder directly (the run's JSON, a queued
+answer, a quick record), drop `REIN_WORKER`, leave its worktree and unset `ORCA_TERMINAL_HANDLE`, call
+`orca orchestration gate-resolve` itself, or read its auditor's reviewer id from Orca's task list and
+record a verdict under it. Orca cannot put a variable into the terminals it opens, so `REIN_WORKER`
+travels in the commands a brief gives, not in the worker's environment. What the drivers do give: no
+REIN channel a worker is handed (its worktree's `.rein/`, `rein review record`, `rein answer`, `rein
+quick done`, `rein done`, `rein accept-outside`) approves its own work, an approval names the audit round
+the driver launched and observed, and the outside-writes guard reports what changed elsewhere, the
+plan root's `.rein/` included. Isolation from a hostile agent needs another OS user or a container.
 
 Nothing under a worktree's or the plan root's `.rein/` is read as driver state. What still lives in a
 checkout: review episodes (`.rein/reviews/`, written by `rein review record` in the audit worktree) and the
@@ -504,7 +529,9 @@ uses may change.
 **Scope.** When a worker (or quick agent) is launched Rein notes the git state of the other
 checkouts **of its task** — for a quick, the checkout of its repo; for ship, those of the repos the
 plan's tasks name and the plan root's (found by its real git path). The checkouts of every other repo
-Orca knows belong to other sessions and are not watched.
+Orca knows belong to other sessions and are not watched. A watched checkout's `.rein/` is watched too,
+read from the disk (git usually ignores it): a review episode written there is a write outside the
+worktree. Only the `human_review` sheets the driver writes (`.rein/review/`) are left out.
 
 **Certain versus uncertain.** By the end of its task, file content that differs in a watched checkout
 fails it, with the files named (a file dirty at launch and committed unchanged by someone else is not a
@@ -832,7 +859,8 @@ none` is the recorded waiver), for a line that looks like `Risk` and is not read
    nothing is recorded). `resolve` first settles *which quick* — inside a quick, that one; a name
    matching several quicks is ambiguous and needs the path; with none given outside a quick, it needs
    exactly one — and only then the id. `watch` never rewrites a record that is fine.
-4. **Done.** On "listo" the agent runs `rein quick done`: lint, typecheck and the affected tests with
+4. **Done.** On "listo" the orchestrator runs `rein quick done <workspace>` from outside that worktree
+   (the agent commits its work and reports; it cannot ask for the verdict on it: exit 126): lint, typecheck and the affected tests with
    `gate.env` and `gate.prepare`. Only a change that touches a risky path (see "Risk") runs the full suite
    and then an audit (a size alone does not). The outside-writes guard runs too. It never commits or
    pushes. Exit 0 green · 1 red or unresolved outside activity · 126 setup.

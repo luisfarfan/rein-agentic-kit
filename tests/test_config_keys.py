@@ -284,7 +284,7 @@ class TestDriversRefuseABadConfig(unittest.TestCase):
         import quick_driver
         subprocess.run(["git", "init", "-q", self.root], check=True)
         with open(_state.record(self.root), "w") as fh:
-            json.dump({"base_sha": "0" * 40}, fh)
+            json.dump({"base_sha": "0" * 40, "here": True}, fh)
         said = []
         code = quick_driver.done_quick(cwd=self.root, client=None, say=said.append)
         self.assertEqual(code, 126)

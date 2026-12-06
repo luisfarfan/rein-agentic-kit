@@ -472,6 +472,19 @@ def terminals_of(terminal_list_result: dict) -> list:
     return [t for t in items if isinstance(t, dict)] if isinstance(items, list) else []
 
 
+def terminals_in(client: "OrcaClient", worktrees) -> set:
+    """The handles of the terminals Orca places in (or under) one of `worktrees`. Raises OrcaError."""
+    roots = [os.path.realpath(w).rstrip(os.sep) for w in worktrees if w]
+    if not roots:
+        return set()
+    found = set()
+    for row in terminals_of(client.terminal_list()):
+        path = os.path.realpath(_str(row.get("worktreePath"))) if row.get("worktreePath") else ""
+        if path and row.get("handle") and any(path == r or path.startswith(r + os.sep) for r in roots):
+            found.add(_str(row.get("handle")))
+    return found
+
+
 SETUP_TAB_TITLE = "Setup"
 
 

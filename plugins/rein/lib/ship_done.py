@@ -25,6 +25,7 @@ import integration_ready as _ready
 import orca_client as oc
 import quick
 import quick_driver as qd
+import ship_answer as _answer
 import ship_state as ss
 import ship_watch as sw
 from orca_client import OrcaClient, OrcaError
@@ -331,7 +332,7 @@ def _worktree_paths(state: dict) -> dict:
 def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = False, yes: bool = False,
              git: Callable[..., tuple] = qd.run_git, fetch: Callable[[str, str], tuple] = qd.run_fetch,
              driver_alive: Optional[Callable[[str], bool]] = None,
-             say: Callable[[str], None] = print, env: Optional[dict] = None) -> int:
+             say: Callable[[str], None] = print, env: Optional[dict] = None, cwd: str = ".") -> int:
     root = os.path.abspath(root)
     env = os.environ if env is None else env
     refusal = config_refusal(root)
@@ -343,6 +344,10 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
     if state is None:
         say("rein done: no ship state for %s in %s" % (change, root))
         return 1
+    refusal = _answer.worker_refusal("rein done", root, env, cwd, client, [state])
+    if refusal:  # closing a change is the owner's, never one of its workers'
+        say(refusal)
+        return 126
     phase = str(state.get("phase") or "none")
     if phase != "done":
         say("rein done: %s is in phase %s, not done; nothing removed" % (change, phase))

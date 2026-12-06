@@ -69,9 +69,10 @@ Subcommands:
                       run by that agent when it finishes: its report as text, kept in
                       the task's record (outside the worktree); `rein quick watch`
                       prints it (REPORT), so nobody reads the agent's screen
-  rein quick done [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
-                      run by that agent when you say "listo": light gate on the
-                      changed files, plus an audit only for risky paths. Never commits
+  rein quick done [<path or quick-<slug>>] [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
+                      run by the orchestrator, from outside the agent's worktree, when you
+                      say "listo" (the agent's terminal and worktree are refused, exit 126):
+                      the checks of the change, plus an audit only for risky paths. Never commits
                       or pushes. Exit 0 green / 1 red or unresolved outside activity (the owner
                       checks it, then --accept-outside; or names a real change of another
                       session's -- --accept-path / --accept-commit, verified and logged) /
@@ -817,7 +818,8 @@ def cmd_answer(argv: list[str]) -> int:
         change, text = flag_change, (words[0] if words else "")
     else:
         change, text = (words[0] if words else ""), (words[1] if len(words) == 2 else "")
-    return _answer.run_answer(_opt(argv, "root", "."), change, text, _opt(argv, "gate"), _ship.OrcaClient())
+    return _answer.run_answer(_opt(argv, "root", "."), change, text, _opt(argv, "gate"), _ship.OrcaClient(),
+                              cwd=os.getcwd())
 
 
 def cmd_watch(argv: list[str]) -> int:
@@ -887,7 +889,8 @@ def cmd_done(argv: list[str]) -> int:
     if skip or len(words) != 1 or not _opt(argv, "root", "."):
         print(usage)
         return 2
-    return _done.run_done(_opt(argv, "root", "."), words[0], _ship.OrcaClient(), dry_run=dry, yes=yes)
+    return _done.run_done(_opt(argv, "root", "."), words[0], _ship.OrcaClient(), dry_run=dry, yes=yes,
+                          cwd=os.getcwd())
 
 
 _INBOX_USAGE = ('usage: rein quick ask "<question>" [--replaces q1]  |  rein quick resolve [<path or quick-<slug>>] --id q1  |  rein quick answer [<path or quick-<slug>>] "<text>" '
@@ -980,6 +983,11 @@ def cmd_accept_outside(argv: list[str]) -> int:
     if bad or not (paths or commits) or short or [p for p in paths if not os.path.isabs(p)]:
         print("usage: rein accept-outside [--root <plan repo>] (--path <absolute path> | --commit <sha, 7+ chars>)...")
         return 2
+    refusal = _answer.worker_refusal("rein accept-outside", os.path.abspath(root), os.environ, os.getcwd(),
+                                     _ship.OrcaClient())
+    if refusal:  # naming what a worker may have written outside its worktree is the owner's
+        print(refusal)
+        return 126
     recorded = _guard.record_accepts(os.path.abspath(root), paths, commits)
     print("recorded in %s: %d path(s), %d commit(s); a task is only released for what really changed "
           "there when it is judged, and each use goes to the gate log"
@@ -997,7 +1005,7 @@ def cmd_quick(argv: list[str]) -> int:
     """
     usage = ('usage: rein quick "<sentence>" [--repo <name>] [--base <branch>] [--here [--dirty-ok]] '
              "[--agent <id> [--model <m>]] [--linear <id>] [--allow-config <path,...>]  |  "
-             "rein quick done [--accept-outside] [--accept-path <path>] [--accept-commit <sha>]  |  "
+             "rein quick done [<path or quick-<slug>>] [--accept-outside] [--accept-path <path>] [--accept-commit <sha>]  |  "
              "rein quick close [<path or quick-<slug>>] [--dry-run] [--yes]")
     # One pass over argv. A value flag takes the next token as its value (or `--flag=value`);
     # a missing, empty or `-`-led value is a usage error, and the token that was not consumed
@@ -1020,6 +1028,13 @@ def cmd_quick(argv: list[str]) -> int:
             print(usage)
             return 2
     accept_paths, accept_commits, argv, bad_accept = _take_accepts(argv, ("--accept-path", "--accept-commit"))
+    # `done <path or quick-<slug>>`: the orchestrator names the workspace from outside it.
+    done_target = ""
+    named = [a for a in argv[1:] if a != "--accept-outside"]
+    if argv[:1] == ["done"] and len(named) == 1 and not named[0].startswith("-") and (
+            named[0].startswith("quick-") or os.sep in named[0] or os.path.isdir(named[0])):
+        done_target = named[0]
+        argv = [a for a in argv if a != done_target]
     if bad_accept or ((accept_paths or accept_commits) and argv != ["done"] + [
             a for a in argv[1:] if a == "--accept-outside"]):
         print(usage)
@@ -1061,7 +1076,8 @@ def cmd_quick(argv: list[str]) -> int:
         return 2
     if sentence == "done":
         _install_command_stop_handlers()
-        return _quick.done_quick(cwd=".", client=_quick.OrcaClient(), accept_outside="--accept-outside" in argv,
+        return _quick.done_quick(target=done_target, cwd=os.getcwd(), client=_quick.OrcaClient(),
+                                 accept_outside="--accept-outside" in argv,
                                  accept_paths=accept_paths, accept_commits=accept_commits)
     return _quick.start_quick(
         sentence, repo=values.get("repo", ""), base=values.get("base", ""), here=here, dirty_ok=dirty_ok,
