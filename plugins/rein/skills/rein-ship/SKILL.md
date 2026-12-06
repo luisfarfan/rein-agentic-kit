@@ -50,4 +50,4 @@ Pass `--model` only if named.
      Listed gitignored losses need explicit acceptance before `--yes`. Do not restart the watcher.
    - **STOPPED**: tell the owner and offer to resume it in the Orca tab "rein ship <change>";
      then return to step 3.
-   To stop a run for good, only on the owner's word: `rein ship <change> --root <root> --cancel`.
+   Stop for good (owner's word only): `rein ship <change> --root <root> --cancel`.
