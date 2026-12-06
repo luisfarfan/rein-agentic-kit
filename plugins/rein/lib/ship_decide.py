@@ -39,28 +39,30 @@ AUDIT_HOLDS = ("audit_failed", "audit_timeout", "audit_exhausted", "audit_guard"
 
 # --- configuration ----------------------------------------------------------
 
-def _positive_number(value) -> bool:
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and value == value and 0 < value < float("inf"))
-
-
 # A running worker with no sign of work this long after its launch (no worktree change, no question)
 # is asked about: the one generic check that its brief arrived and it started.
 STALL_MINUTES = 10
 
 
+def _default(name: str):
+    """The default of `ship.<name>`: the one in config_keys, which also bounds what is accepted."""
+    return config_keys.KEYS["ship." + name].default
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"[A-Z]", lambda m: "_" + m.group(0).lower(), name)
+
+
 @dataclass
 class ShipConfig:
-    claude_weekly_threshold: float = 60
-    brake_percent: float = 90.0
-    max_concurrent_workers: int = 3
-    max_retries: int = 2
-    max_audit_rounds: int = 2
-    task_timeout_minutes: float = 45
+    claude_weekly_threshold: float = _default("claudeWeeklyThreshold")
+    brake_percent: float = _default("brakePercent")
+    max_concurrent_workers: int = _default("maxConcurrentWorkers")
+    max_retries: int = _default("maxRetries")
+    max_audit_rounds: int = _default("maxAuditRounds")
+    task_timeout_minutes: float = _default("taskTimeoutMinutes")
     gate_timeout_seconds: float = _gate_run.DEFAULT_GATE_TIMEOUT_SECONDS  # not configurable: one budget
-    large_change_files: int = 25
-    # How long a gate the execution engine did not admit is re-run automatically before the owner is
-    # asked (with the diagnostic); 0 = ask at once.
+    large_change_files: int = _default("largeChangeFiles")
     risky_paths: list = field(default_factory=list)  # `review.riskyPaths`: ADDED to risk.py's path classes
     # Provider ids ("claude", "codex", "antigravity") never picked to audit: a project that allows only
     # some providers. Permanent, unlike the run's `audit_excluded` (Orca refusals), which a retry clears.
@@ -76,43 +78,34 @@ class ShipConfig:
     config_errors: list = field(default_factory=list)
     # `ship.requireReportedModel`: refuse a launch whose model Orca does not report, or is not the one
     # asked for (or listed). Off by default: Orca often names no model.
-    require_reported_model: bool = False
+    require_reported_model: bool = _default("requireReportedModel")
     override: tuple | None = None
 
     @classmethod
     def from_flow_config(cls, cfg: dict) -> "ShipConfig":
-        """Read the `ship` block of flow.config.json; absent keys keep their defaults."""
+        """Read the `ship` block of flow.config.json; absent keys keep their defaults. Each setting is read
+        through its entry in config_keys (type, bounds, default): a number that does not fit keeps the
+        default; a boolean restriction that is not one is an error that stops every launch, never "off"."""
         block = cfg.get("ship") if isinstance(cfg, dict) else None
         if not isinstance(block, dict):
             block = {}
-        names = {
-            "claudeWeeklyThreshold": "claude_weekly_threshold",
-            "brakePercent": "brake_percent",
-            "maxConcurrentWorkers": "max_concurrent_workers",
-            "maxRetries": "max_retries",
-            "maxAuditRounds": "max_audit_rounds",
-            "taskTimeoutMinutes": "task_timeout_minutes",
-            "largeChangeFiles": "large_change_files",
-            "auditExclude": "audit_exclude",
-        }
         kwargs = {}
         refusal = config_keys.problem(cfg)
         kwargs["config_errors"] = [refusal] if refusal else []
         kwargs["models"], kwargs["models_errors"] = quota.parse_models(block.get("models"))
-        strict = block.get("requireReportedModel", False)
-        if isinstance(strict, bool):
-            kwargs["require_reported_model"] = strict
-        else:  # a restriction too: never read as off
-            kwargs["models_errors"].append("ship.requireReportedModel must be true or false")
-        for key, attr in names.items():
-            value = block.get(key)
-            if value is None:
-                continue
-            if attr == "brake_percent" and not (_positive_number(value) and value <= 100):
-                continue
-            if attr == "audit_exclude":
-                value, kwargs["audit_exclude_ignored"] = parse_audit_exclude(value)
-            kwargs[attr] = value
+        for name, param in config_keys.params("ship").items():
+            if param.kind == "bool":
+                value = block.get(name, param.default)
+                if not param.accepts(value):
+                    kwargs["models_errors"].append("ship.%s must be true or false" % name)
+                    continue
+            else:
+                value = block.get(name)
+                if not param.accepts(value):
+                    continue
+            kwargs[_snake(name)] = value
+        if block.get("auditExclude") is not None:
+            kwargs["audit_exclude"], kwargs["audit_exclude_ignored"] = parse_audit_exclude(block["auditExclude"])
         review = _risk.read(cfg)
         if not review["errors"]:
             kwargs["risky_paths"] = review["extra"]

@@ -239,6 +239,11 @@ the key and what to write instead. `rein context` shows each as `CONFIG ERROR`; 
 `status`, `env`, `done`, `quick` and `ship` print it and exit 126 without doing anything. `docs/migration-3.0.md`
 lists the removed keys.
 
+The numeric `ship.*` settings take the bounds above in one place (`lib/config_keys.py`): `maxConcurrentWorkers` an
+integer >= 1; `maxRetries`, `maxAuditRounds` and `largeChangeFiles` integers >= 0; `taskTimeoutMinutes` a number
+> 0; `claudeWeeklyThreshold` a number >= 0; `brakePercent` a number > 0 and <= 100. A value outside them keeps
+the default. `ship.requireReportedModel` that is not `true` or `false` launches nothing.
+
 **What the plan root passes on.** In a ship run the `ship` block is read from the plan root. Of the `gate`
 block, a repo being judged also takes from the plan root: `gate.env` (the repo's own value wins),
 `gate.regenerable`, `gate.outsideIgnore`

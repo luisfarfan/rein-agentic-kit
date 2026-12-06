@@ -14,7 +14,6 @@ import unicodedata
 
 import quota
 import risk as _risk
-import ship_decide
 
 RECORD = ".rein/quick.json"
 REPORT_FILE = ".rein/quick-report.md"  # the agent's report as a file (rein quick report)

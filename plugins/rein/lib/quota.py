@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 import time
 
+import config_keys
+
 CODEX = ("codex", "gpt-6.1-sol")
 SONNET = ("claude", "sonnet")
 OPUS = ("claude", "opus")
@@ -26,7 +28,7 @@ def default_model(agent: str) -> str:
 
 
 # What `ship.models` may name: an ordered list of authorized "agent/model" choices per responsibility.
-RESPONSIBILITIES = ("implement", "audit", "auditRisky")
+RESPONSIBILITIES = config_keys.children("ship.models")
 
 
 def parse_models(value) -> tuple:
