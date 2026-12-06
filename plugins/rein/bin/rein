@@ -25,7 +25,7 @@ Subcommands:
                       runs. A run during which the tree changed (a check that edits or
                       generates files, another process) is evidence for no tree: exit 1,
                       naming the files. Each slot's timeout is 2x its slowest recent pass
-                      (2-30 min); without history, --timeout or ship.gateTimeoutSeconds.
+                      (2-30 min); without history, --timeout or 900 s.
                       --tier task --base <ref>: the only other tier: lint, typecheck and only
                       the tests the change since <ref> reaches (gate.affected; --defer-full-test
                       skips the test step when that selection is the whole suite, left to the
