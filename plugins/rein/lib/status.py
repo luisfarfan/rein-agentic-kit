@@ -37,6 +37,8 @@ EXIT_STANDS = 0
 EXIT_MISSING = 1
 EXIT_UNDETERMINABLE = 126
 
+BASE_IS_HEAD = ("The base is HEAD: only the uncommitted work is judged. Commits already on this branch count as "
+                "history here -- REIN did not judge them (work on a branch, or pass --base <sha>).")
 LIMITS = (
     "Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline "
     "certified it. Git-ignored files, the process environment, installed toolchains and external services are "
@@ -327,13 +329,14 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         code = EXIT_STANDS
     else:
         code = EXIT_MISSING
+    base_is_head = bool(base_sha and snap and base_sha == snap["head"])
     return {
         "root": root, "change": change, "repo": repo,
         "tree": {"state": tree, "head": snap["head"] if snap and snap["head"] != "unborn" else ""},
-        "base": {"sha": base_sha, "given": base_given},
+        "base": {"sha": base_sha, "given": base_given, "isHead": base_is_head},
         "verification": verification, "review": review,
         "guarantee": "attested locally",
-        "limits": list(LIMITS),
+        "limits": ([BASE_IS_HEAD] if base_is_head else []) + list(LIMITS),
         "stands": code == EXIT_STANDS, "exit": code,
     }
 

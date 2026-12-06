@@ -995,6 +995,12 @@ outside the plan `Paths` is covered only by the certification of the composed ca
 
 Not attested either, and stated so nobody reads more into an exit 0:
 
+- **Commits already on the integration branch when nothing upstream says otherwise.** In a repository with no
+  remote (or whose base resolves to HEAD), a commit made directly on the integration branch is history: with a
+  clean tree `rein status` exits 126 (it cannot tell the change), and with uncommitted work on top it judges
+  only that work and prints "The base is HEAD: only the uncommitted work is judged" (`base.isHead` in
+  `--json`). Work on a branch, or pass `--base <sha>`.
+
 - **An unrecognised runner.** A test command whose non-empty output matches no runner REIN knows counts as
   ran, even if it ran no test (`echo done`). `rein status` says `tests observed: unrecognised runner`; only
   the runners listed under "Tests" are checked for zero tests.

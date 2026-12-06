@@ -268,7 +268,8 @@ def _own_base(root: str) -> tuple:
                           "tree says so" % name), True
     if sha == head and not upstream and not has_work(root):
         # HEAD is the tip of the local integration branch and nothing upstream says what was already there:
-        # the commits that are the change cannot be told from the history they sit on.
+        # the commits that are the change cannot be told from the history they sit on. With uncommitted work
+        # that work is the change, and `rein status` says that the commits under it were not judged.
         return "", name, "HEAD is the tip of %s and no upstream reference exists to compare with" % name, True
     return sha, name, "", False
 
@@ -500,11 +501,17 @@ def check_review(root: str, change: str = "", base: str = "", bound: bool = Fals
 
     `state` is one word: approved, stale, not_approved, undeterminable or missing."""
     episode = latest_episode(root, change)
-    if bound and episode is not None:
-        try:
-            episode = bound_episode(root, review_base(root, base))
-        except Undeterminable:
-            pass  # no base to bind by: the latest episode is judged, and comes out undeterminable below
+    try:
+        # An episode about THIS change recorded under another name never approves the named one, but its
+        # later CHANGES_REQUESTED cannot be hidden by asking under another change name.
+        mine = bound_episode(root, review_base(root, base))
+    except Undeterminable:
+        mine = episode  # no base to bind by: the latest episode is judged, and comes out undeterminable below
+    if bound:
+        episode = mine
+    elif mine is not None and mine.get("verdict") != "APPROVED" and (
+            episode is None or mine.get("path", "") > episode.get("path", "")):
+        episode = mine  # a later refusal of this very change, under any name, is not out-named
     if episode is None:
         return {"ok": False, "reason": "no review episode recorded", "verdict": "", "stale": False, "changed": [],
                 "coverage": "missing", "state": "missing", "uncovered": [], "undeterminable": False,

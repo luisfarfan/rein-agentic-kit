@@ -754,8 +754,9 @@ def _states(result: dict) -> dict:
         state = ("verified" if isinstance(passed.get(slot), dict)
                  else "declared" if sources.get(slot) == "flow.config.json" else "detected")
         slots[slot] = {"state": state, "command": commands[slot]}
-        missing = _missing_program(commands[slot]) if state == "detected" else ""
-        if missing:  # inferred from files, and the program it starts with is not on this machine's PATH
+        missing = _missing_program(commands[slot]) if state != "declared" else ""
+        if missing:  # not declared, and the program it starts with is not on this PATH (a past green run
+            # with another PATH does not make it startable now)
             slots[slot] = {"state": "unavailable", "command": commands[slot],
                            "consequence": "`%s` is not on PATH: this command cannot start (exit 126)" % missing}
     lacking = {"testOne": "a plan's test target cannot be run on its own",

@@ -463,6 +463,11 @@ class ReviewBase(P0):
         self.assertEqual(self.rein("gate", cwd=root)[0], 0)  # uncommitted: the working changes are the change
         self.assertFailsClosed(self.rein("status", cwd=root), "auth.py (permissions)")
         self.git("commit", "-qam", "risky", cwd=root)
+        # B01 (accepted limit, said out loud): with new uncommitted work on top, the commit under it is
+        # history and status says it did not judge it.
+        self.put("note.txt", "x", root)
+        self.assertIn("The base is HEAD: only the uncommitted work is judged", self.rein("status", cwd=root)[1])
+        os.remove(os.path.join(root, "note.txt"))
         for command in (("gate",), ("status",), ("review", "check")):
             code, out = self.rein(*command, cwd=root)
             self.assertEqual(code, 126, out)

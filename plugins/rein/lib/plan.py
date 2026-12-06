@@ -469,7 +469,7 @@ def plan_path(root: str, change: str = "", configured: str = "") -> str:
 
 # A templated plan.path with no change named: which plan judges the change is not known, and "no plan" would
 # read as "no declared risk". Every command that reads the plan exits 126 on it.
-NEEDS_CHANGE = "plan.path contains {change}: name the change (--change <name>)"
+NEEDS_CHANGE = "plan.path contains {change}: name the change of an existing plan (--change <name>)"
 
 
 def no_plan(change: str, path: str, error: str) -> dict:
@@ -498,7 +498,8 @@ def read_plan(root: str = ".", change: str = "", configured: str = "") -> dict:
     if not path:
         return no_plan(change, path, NEEDS_CHANGE)
     if not os.path.exists(path):
-        return no_plan(change, path, f"no plan at {path}")
+        # A templated path whose change names no file: a wrong name must not read as "no plan, so no risk".
+        return no_plan(change, path, NEEDS_CHANGE if "{change}" in configured else f"no plan at {path}")
 
     with open(path, encoding="utf-8", errors="replace") as fh:
         raw = fh.read()
