@@ -368,7 +368,7 @@ def _render_root(result: dict, head: str = "status") -> list:
             line += " (passed on a rerun after a red)"
         if c.get("testsObserved"):
             line += " (tests observed: %s)" % c["testsObserved"]
-        if c["state"] in ("owed", "not_observed", "certified") or c["kind"] in ("full", "other"):
+        if c["state"] in ("owed", "not_observed", "certified") or c["kind"] in ("full", "verify", "other"):
             line += "  %s" % (c.get("reason") or c["command"])[:90]
         lines.append(line)
     if v.get("reason") and v["state"] != "passed":

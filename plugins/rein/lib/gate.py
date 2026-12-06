@@ -598,9 +598,9 @@ EXIT_SETUP = 126
 
 # What a gate is made of: `testOne` and `serve` are never gate slots (a gate runs no custom slot).
 GATE_SLOTS = ("test", "lint", "typecheck", "build", "testIntegration")
-# Checks the project declared (`gate.alwaysRun`, `gate.areas`, a plan's `Verification [full]:`) count like a
-# slot: a red one is a red gate. gate_run names them `alwaysRun#<n>`, `areas:<glob>#<n>` and `full#<n>`.
-DECLARED_SLOT_PREFIXES = ("alwaysRun#", "areas:", "full#")
+# Checks the project declared (`gate.alwaysRun`, `gate.areas`, a plan's `Verification:` commands) count like a
+# slot: a red one is a red gate. gate_run names them `alwaysRun#<n>`, `areas:<glob>#<n>`, `full#<n>`, `verify#<n>`.
+DECLARED_SLOT_PREFIXES = ("alwaysRun#", "areas:", "full#", "verify#")
 
 
 def is_gate_slot(slot: str) -> bool:

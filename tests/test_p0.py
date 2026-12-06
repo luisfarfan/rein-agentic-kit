@@ -198,6 +198,34 @@ class Partial(P0):
                 self.assertIn("full#1", out)
                 self.assertFailsClosed(self.status(), "full#1")
 
+    def test_C11_a_task_verification_command_is_required_by_the_gate_and_by_status(self):
+        """G08: nothing in the native flow ran a task-tier `Verification:` command, so a red one stood."""
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("tasks.md", "# Change\n- [ ] T001 a\n  - Verification: `python3 -c \"raise SystemExit(1)\"`\n"
+                             "- [ ] T002 b\n  - Verification: `python3 t.py`\n"
+                             "- [ ] T003 c\n  - Verification: tests/test_x.py::test_a\n"
+                             "- [x] T004 d\n  - Verification: `python3 t.py --again`")
+        self.commit()
+        code, out = self.rein("gate")
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify#1", out)
+        self.assertFailsClosed(self.status(), "verify#1")
+        self.put("tasks.md", "# Change\n- [ ] T001 a\n  - Verification: `python3 t.py --one`\n"
+                             "- [ ] T002 b\n  - Verification: `python3 t.py`\n"
+                             "- [ ] T003 c\n  - Verification: tests/test_x.py::test_a\n"
+                             "- [x] T004 d\n  - Verification: `python3 t.py --again`")
+        self.commit()
+        code, out = self.rein("gate", "--json")
+        self.assertEqual(code, 0, out)
+        # T002's command is the test check itself (not run twice); T003 is a target of it, not a command.
+        self.assertEqual(json.loads(out)["report"]["order"], ["test", "verify#1", "verify#3"])
+        code, data = self.status_json()
+        self.assertEqual(code, 0, data)
+        self.assertEqual([c["id"] for c in data["verification"]["checks"]], ["test", "verify#1", "verify#3"])
+        self.assertEqual(self.rein("gate", "--only", "test")[0], 0)
+        self.assertEqual(self.status()[0], 0)  # the earlier results on this tree still count
+
     def test_1f_a_plan_that_names_another_repo_is_not_judged_on_one_repo(self):
         api = self.repo("api")
         self.cfg({"commands": {"test": "false"}}, api)

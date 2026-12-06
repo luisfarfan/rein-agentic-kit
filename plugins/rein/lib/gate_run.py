@@ -3,7 +3,7 @@
 A gate asks "did the checks pass", and only the gate checks answer it. So a gate:
 
 - runs only `lint`, `typecheck`, `build`, `test`, `testIntegration`, the project's declared checks and
-  the plan's `Verification [full]:` commands, never `testOne` against a fake target, `serve`, or a
+  the plan's `Verification:` commands (task-tier and `[full]`), never `testOne` against a fake target, `serve`, or a
   custom slot: their result was ignored anyway, after paying for the run;
 - runs the cheap checks first and stops at the first one that does not pass,
   reporting the rest as `skipped`, so a lint error is not followed by a
@@ -71,7 +71,7 @@ def normalized(command) -> str:
 
 
 def selected(only, check_id: str) -> bool:
-    """Whether `--only` (check ids, or a group name: `alwaysRun`, `areas`, `full`) names this check."""
+    """Whether `--only` (check ids, or a group name: `alwaysRun`, `areas`, `full`, `verify`) names this check."""
     return only is None or check_id in only or re.split(r"[#:]", check_id)[0] in only
 
 
@@ -189,8 +189,9 @@ def requirements(root: str, resolved: dict, base: str = "", changed=None, doc: d
 
     every configured slot (`lint`, `typecheck`, `build`, `test`, `testIntegration`); every `gate.alwaysRun#n`;
     every `gate.areas` entry a file changed since `base` matches (all of them when the change is not known);
-    every `Verification [full]:` line of the plan's tasks for `repo`. A command already required by an
-    earlier check is not required twice: its line says `sameAs` that check. A `[full]` line that is not a
+    every `Verification:` line of the plan's tasks for `repo` that is a command (`verify#n`, or `full#n` for
+    a `[full]` line). A command already required by an earlier check is not required twice: a `[full]` line
+    says `sameAs` that check. A `[full]` line that is not a
     runnable command is `kind: "owed"`: nothing can run it, so nothing can ever stand for it.
     A check the declared certifier `covers` is `covered`: not run here, not owed, and `rein status` asks the
     certifier about it. Raises gate_declared.ConfigError."""
@@ -216,15 +217,20 @@ def requirements(root: str, resolved: dict, base: str = "", changed=None, doc: d
         for glob, found in _declared.match_areas(declared["areas"], known).items():
             for i, command in enumerate(declared["areas"][glob], 1):
                 add("%s:%s#%d" % (AREAS, glob, i), command, AREAS, files=found[:20])
-    n = 0
+    n = m = 0
     for task in (doc or {}).get("tasks") or []:
         if repo and task.get("repo") and task["repo"] != repo:
             continue
         for line in task.get("verifications") or []:
+            command = normalized(line.get("command")) if line.get("kind") == "command" else ""
             if line.get("tier") != "full":
+                # A task's own Verification: a command is required like any other check; a test path or id
+                # is a target of the test command, which the `test` check already runs whole.
+                if command:
+                    m += 1
+                    add("%s#%d" % (VERIFY, m), command, VERIFY, task=task.get("id"))
                 continue
             n += 1
-            command = normalized(line.get("command")) if line.get("kind") == "command" else ""
             if command:
                 add("%s#%d" % (FULL, n), command, FULL, task=task.get("id"))
             else:
@@ -330,8 +336,9 @@ def is_test_run(slot: str) -> bool:
 
 
 def is_declared_slot(slot: str) -> bool:
-    """A step `gate.alwaysRun`, `gate.areas` or a plan's `[full]` line added, not one of the project's own slots."""
-    return slot.startswith((ALWAYS_RUN + "#", AREAS + ":", FULL + "#"))
+    """A step `gate.alwaysRun`, `gate.areas` or a plan's `Verification` line added, not one of the project's
+    own slots."""
+    return slot.startswith((ALWAYS_RUN + "#", AREAS + ":", FULL + "#", VERIFY + "#"))
 
 
 def execution_slot_of(execution: object, commands: dict, slot: str, configured: str) -> str:
