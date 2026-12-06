@@ -42,7 +42,7 @@ def looks_like_bug(sentence: str) -> bool:
     return any(word in low for word in _BUG_WORDS)
 
 
-# Lo que el agente no puede hacer; `rein quick done` comprueba las dos últimas (guard.py).
+# Lo que el agente no puede hacer; `quick done` comprueba las dos últimas (guard.py).
 GUARDRAILS = [
     "Solo dentro de este worktree: no ejecutes tú scripts de fuera (repo hermano, harness, update) "
     "ni escribas fuera.",
@@ -55,11 +55,11 @@ GUARDRAILS = [
 ]
 
 
-def build_brief(sentence: str, linear: str = "", bug: bool = False, bin_path: str = "",
+def build_brief(sentence: str, linear: str = "", bug: bool = False, rein: str = "rein",
                 env_lines: list = (), allowed_config: list = (), project_brief: list = ()) -> str:
     """The agent's first message, in Spanish (spec section 4).
 
-    `bin_path` is this checkout's `bin/rein`, named as the fallback when `rein` is not on PATH.
+    `rein` is the running REIN as a command (ship.REIN: absolute, so another version on PATH is never run).
     `env_lines` (the repo's `gate.env`) open it: Orca cannot pass an environment to the agent.
     `allowed_config` (--allow-config) is named: the agent must not ask about files its task may change.
     `project_brief` (project_brief.render) is what the project declares; empty, and the text is unchanged."""
@@ -76,19 +76,14 @@ def build_brief(sentence: str, linear: str = "", bug: bool = False, bin_path: st
         lines.append("Primero escribe un test que lo reproduzca.")
     lines.append("Corre solo los tests afectados, no la suite completa.")
     lines.append("Si tienes una duda para mí, no la dejes solo en esta terminal: ejecuta "
-                 "`rein quick ask \"<clase>: <pregunta>\"` (clase: operational = entorno/herramientas, "
+                 "`" + rein + " quick ask \"<clase>: <pregunta>\"` (clase: operational = entorno/herramientas, "
                  "scope = alcance, product = decisión mía) y espera; mi respuesta llegará aquí.")
-    lines.append("Cuando diga *listo*, ejecuta `rein quick done` y muéstrame el resultado.")
     lines.append("Tu informe final viaja como texto, no por la pantalla: cuando termines, ejecuta "
-                 "`rein quick report \"<texto o ruta de un archivo>\"` con lo que cambiaste y el resultado de "
+                 "`" + rein + " quick report \"<texto o ruta de un archivo>\"` con lo que cambiaste y el resultado de "
                  "los tests; el orquestador lo lee de ahí.")
-    if bin_path:
-        lines.append("Si `rein` no está en el PATH, usa `python3 %s quick done`." % bin_path)
-    lines.append(
-        "`rein quick done` puede tardar hasta 30 minutos si hay auditoría: ejecútalo con un "
-        "timeout de 35 minutos o en segundo plano y espera su resultado; no hagas commit "
-        "hasta que termine en verde."
-    )
+    lines.append("Cuando tus tests pasen, haz commit de tu trabajo y avísame con ese informe. La verificación "
+                 "final (`quick done`: gate completo y, si toca, auditoría) no es tuya: la corre el orquestador "
+                 "desde fuera cuando yo diga *listo*; en tu terminal se rehúsa.")
     lines.append(
         "No hagas push, merge ni PR salvo que yo lo pida; "
         "si la rama destino es main, pide confirmación antes."
@@ -103,7 +98,7 @@ def build_brief(sentence: str, linear: str = "", bug: bool = False, bin_path: st
         lines.append("Esta tarea AUTORIZA expresamente cambiar estos archivos de config: %s "
                      "(--allow-config); no preguntes por ellos. Cualquier otro archivo de config "
                      "sigue prohibido." % ", ".join(allowed_config))
-    lines.append("`rein quick close` no es tuyo: lo corre el orquestador desde fuera.")
+    lines.append("`quick close` tampoco es tuyo: lo corre el orquestador desde fuera.")
     lines.append("No leas `.env*` ni credenciales.")
     return "\n".join(lines)
 

@@ -17,16 +17,12 @@ import quota  # noqa: E402
 import ship_decide  # noqa: E402
 
 REPRODUCE = "Primero escribe un test que lo reproduzca."
-DONE = "Cuando diga *listo*, ejecuta `rein quick done` y muéstrame el resultado."
+DONE = ("Cuando tus tests pasen, haz commit de tu trabajo y avísame con ese informe. La verificación "
+        "final (`quick done`: gate completo y, si toca, auditoría) no es tuya: la corre el orquestador "
+        "desde fuera cuando yo diga *listo*; en tu terminal se rehúsa.")
 LINEAR = "Incluye PPR-123 en el mensaje de commit."
 NO_ID = "Commit convencional sin ID de issue: no inventes uno ni lo preguntes."
-BIN = "/opt/rein/plugins/rein/bin/rein"
-FALLBACK = "Si `rein` no está en el PATH, usa `python3 %s quick done`." % BIN
-LONG_DONE = (
-    "`rein quick done` puede tardar hasta 30 minutos si hay auditoría: ejecútalo con un "
-    "timeout de 35 minutos o en segundo plano y espera su resultado; no hagas commit hasta "
-    "que termine en verde."
-)
+REIN = "/usr/bin/python3 /opt/rein/plugins/rein/bin/rein"
 NO_REIN_COMMIT = "No incluyas `.rein/` en ningún commit."
 
 
@@ -80,14 +76,13 @@ class BriefTests(unittest.TestCase):
 
     def test_brief_lines_in_spec_order(self):
         sentence = "El botón no funciona"
-        brief = quick.build_brief(sentence, linear="PPR-123", bug=True, bin_path=BIN)
+        brief = quick.build_brief(sentence, linear="PPR-123", bug=True, rein=REIN)
         marks = [
             sentence,
             "Iteramos juntos: propón, aplica, y espera mi visto bueno antes de seguir.",
             REPRODUCE,
+            REIN + " quick report",
             DONE,
-            FALLBACK,
-            LONG_DONE,
             "No hagas push, merge ni PR salvo que yo lo pida; "
             "si la rama destino es main, pide confirmación antes.",
             LINEAR,
@@ -102,7 +97,7 @@ class BriefTests(unittest.TestCase):
         sentence = " ".join(["palabra"] * 40)
         for bug in (False, True):
             for linear in ("", "PPR-123"):
-                brief = quick.build_brief(sentence, linear=linear, bug=bug, bin_path=BIN)
+                brief = quick.build_brief(sentence, linear=linear, bug=bug, rein=REIN)
                 # 170, plus the line that leaves `rein quick close` to the orchestrator and the
                 # three guardrails Rein enforces (outside the worktree, hooks, gate config), and
                 # the line that sends a question through `rein quick ask`, and the line that lets
@@ -113,16 +108,22 @@ class BriefTests(unittest.TestCase):
 
 
     def test_brief_leaves_quick_close_to_the_orchestrator(self):
-        self.assertIn("`rein quick close` no es tuyo", quick.build_brief("x"))
+        self.assertIn("`quick close` tampoco es tuyo", quick.build_brief("x"))
 
-    def test_brief_names_the_fallback_only_when_given_a_path(self):
+    def test_brief_names_rein_as_the_command_it_is_given(self):
         self.assertNotIn("python3", quick.build_brief("x"))
-        self.assertIn(FALLBACK, quick.build_brief("x", bin_path=BIN))
+        brief = quick.build_brief("x", rein=REIN)
+        self.assertIn("`%s quick ask " % REIN, brief)
+        self.assertIn("`%s quick report " % REIN, brief)
 
-    def test_brief_warns_that_done_is_slow_and_keeps_rein_out_of_commits(self):
-        brief = quick.build_brief("x")
-        self.assertIn(LONG_DONE, brief)
-        self.assertIn(NO_REIN_COMMIT, brief)
+    def test_brief_leaves_quick_done_to_the_orchestrator(self):
+        brief = quick.build_brief("x", rein=REIN)
+        self.assertIn(DONE, brief)
+        self.assertNotIn("ejecuta `rein quick done`", brief)
+        self.assertNotIn(REIN + " quick done", brief)
+
+    def test_brief_keeps_rein_out_of_commits(self):
+        self.assertIn(NO_REIN_COMMIT, quick.build_brief("x"))
 
 
 class RefusalTests(unittest.TestCase):

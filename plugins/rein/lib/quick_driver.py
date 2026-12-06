@@ -353,14 +353,14 @@ def start_quick(
     if here:
         env_lines = _gate_env.export_lines(_gate_env.for_worktree(here_path, repo=repo_name))
     elif _gate_env.for_worktree(repo_path, repo=repo_name):
-        env_lines = ['eval "$(python3 %s env --repo %s)"' % (shlex.quote(ship.BIN), shlex.quote(repo_name))]
+        env_lines = ship.env_eval_lines(repo_name)
     def compose(integration: str, ref: str, source: str) -> str:
         """The agent's first message with the standing project brief of the checkout it will work in."""
         facts = _brief.gather(here_path if here else repo_path, integration, env_lines, ref, source)
         if here:  # the agent works in this very checkout: its uncommitted rule files are there
             for found in facts["rules"]:
                 found["reaches"] = True
-        return quick.build_brief(sentence, linear, quick.looks_like_bug(sentence), ship.BIN, env_lines,
+        return quick.build_brief(sentence, linear, quick.looks_like_bug(sentence), ship.REIN, env_lines,
                                  _guard.declared_paths(allow_config), _brief.render(facts))
 
     brief = ""

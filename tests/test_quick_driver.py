@@ -216,7 +216,7 @@ class StartTests(DriverCase):
         self.assertEqual(code, 0)
         [argv] = orca.launches()
         # The standing project brief: the branch it starts from is the one fact this repo declares.
-        brief = quick.build_brief("arregla el boton", "PPR-9", False, ship.BIN,
+        brief = quick.build_brief("arregla el boton", "PPR-9", False, ship.REIN,
                                   project_brief=project_brief.render(project_brief.gather(self.repo_path, "develop")))
         self.assertIn("Integration branch: develop", brief)
         self.assertEqual(argv, [
@@ -602,10 +602,10 @@ class PlacementTests(DriverCase):
         self.assertEqual(orca.launches(), [])
         self.assertTrue(os.path.exists(_state.record(self.repo_path)))
 
-    def test_the_brief_names_this_checkouts_rein_as_the_fallback(self):
+    def test_the_brief_names_this_checkouts_rein_by_absolute_path(self):
         _, orca, _ = self.run_quick()
         brief = orca.launches()[0][orca.launches()[0].index("--prompt") + 1]
-        self.assertIn("python3 %s quick done" % ship.BIN, brief)
+        self.assertIn("%s quick report" % ship.REIN, brief)
         self.assertTrue(os.path.isabs(ship.BIN))
 
     def test_orca_failure_is_126_and_writes_no_record(self):
@@ -640,7 +640,7 @@ class PlacementTests(DriverCase):
         code, orca, _ = self.run_quick(sentence)
         self.assertEqual(code, 0)
         [argv] = orca.launches()
-        brief = quick.build_brief(sentence, "", quick.looks_like_bug(sentence), ship.BIN,
+        brief = quick.build_brief(sentence, "", quick.looks_like_bug(sentence), ship.REIN,
                                   project_brief=project_brief.render(project_brief.gather(self.repo_path, "develop")))
         self.assertEqual(argv[argv.index("--prompt") + 1], brief)
         self.assertEqual(argv.count(brief), 1)

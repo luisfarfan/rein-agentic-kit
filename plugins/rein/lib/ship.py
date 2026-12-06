@@ -50,6 +50,10 @@ from orca_client import OrcaClient, OrcaError
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(PLUGIN, "bin", "rein")
+# The REIN that is running, as a command: this Python and this checkout's bin/rein, both absolute. Every
+# brief names REIN this way and never as a bare `rein`: with another version first on PATH (a migration)
+# an agent would run that one, and its review episodes are not read here.
+REIN = shlex.join([sys.executable, BIN])
 CONTRACT = "orchestration.contract.v1"
 WAIT_MS = 15000      # bounded: gate-resolve sends no inbox message, so a wait must wake to poll (and to apply queued answers)
 GATE_WAIT_MS = 5000  # the Orca wait while a gate runs in the background, so its verdict is fed soon after it lands
@@ -65,24 +69,24 @@ _FAILURE_CAP = sd.GATE_FAILURE_CAP
 # The auditor's role, the head of its brief (a quick audit uses it too).
 REVIEWER_PROFILE = (
     "You review completed changes; you do **not** implement.\n\n"
-    "- **Do**: run the mechanical gate first with `rein gate`, then the five-axis judgement, then emit a "
-    "verdict with findings and record it with `rein review record --base <ref>`. Every finding passed to "
+    "- **Do**: run the mechanical gate first with `" + REIN + " gate`, then the five-axis judgement, then emit a "
+    "verdict with findings and record it with `" + REIN + " review record --base <ref>`. Every finding passed to "
     "`--findings` must be prefixed `BLOCKING:`, `IMPORTANT:`, or `SUGGESTION:` -- `CHANGES_REQUESTED` "
     "requires at least one `BLOCKING` finding, `APPROVED` tolerates none; an untagged or "
     "vocabulary-violating verdict is refused, not recorded.\n"
     "- **Don't**: implement tasks, tick checkboxes, or fix your own findings.\n"
     "- **Key rules**: never review your own implementation -- you must be a different session than the "
-    "implementer, and `rein review record` refuses `implementer` as the actor. An `APPROVED` verdict "
+    "implementer, and the record command refuses `implementer` as the actor. An `APPROVED` verdict "
     "requires the mechanical part green and is valid **only for the exact state reviewed** and, recorded "
     "with `--base`, the files changed since it: if the code changes afterwards the review is stale and "
-    "must be re-run (`rein review check` enforces this). One recorded without `--base` never approves. "
+    "must be re-run (`" + REIN + " review check` enforces this). One recorded without `--base` never approves. "
     "Re-review loops are bounded at 2 rounds."
 )
 
 # What a ship worker needs to know about its role: the driver claims, gates, retries and closes.
 WORKER_PREAMBLE = (
     "You are a Rein ship worker with exactly one task. The driver runs the gate, retries and "
-    "closes the task: do not run `rein gate` or tick the plan. While you iterate, run "
+    "closes the task: do not run `" + REIN + " gate` or tick the plan. While you iterate, run "
     "the cheap targeted checks you need: the tests affected by what you touched (the tests of the "
     "modules you changed and of the code that imports them) and, when it is one of those targeted "
     "checks, the task's Verification command exactly as given. Fix what they report, then commit as "
@@ -362,7 +366,7 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
                         "exact state is reused (printed `cached`)." % gate_commands[path])
         # Files outside the audit worktree are listed absolute, so --files can name them.
         lines += ["  changed: %s" % (f if path == audit_root else os.path.join(path, f)) for f in files[:50]]
-    record = ("  rein review record --root %s --change %s --verdict <APPROVED|CHANGES_REQUESTED> "
+    record = ("  " + REIN + " review record --root %s --change %s --verdict <APPROVED|CHANGES_REQUESTED> "
               "--reviewer %s --files <comma-separated changed files that still exist; "
               "absolute paths for files outside %s> --findings \"BLOCKING: <file:line> expected: ... observed: ... "
               "evidence: ... breaks: ...|IMPORTANT: ...\""
@@ -376,17 +380,25 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
             "changed files that still exist;",
             "every changed file (a deleted one too, by name) plus any file you relied on for context;", 1)
     lines += ["Record the verdict with exactly this command, run in the audit worktree:", record,
-              "Never record into any other checkout. If `rein` is not on PATH, run: python3 %s" % BIN,
+              "Never record into any other checkout. The rein-audit skill file names `rein`: wherever it says "
+              "`rein`, run `%s` (this REIN, by absolute path). A `rein` found on PATH may be another version, "
+              "and a review it records is not read here." % REIN,
               "Never push, merge, open a pull request or deploy."]
     lines += GUARDRAILS
     lines.append("Never read or print .env* files or credentials.")
     return "\n".join(lines)
 
 
+def env_eval_lines(repo: str, env_root: str = "") -> list:
+    """The brief line a worker evaluates in a worktree that does not exist yet: this REIN's `env`."""
+    argv = [sys.executable, BIN, "env", "--repo", repo] + (["--env-root", env_root] if env_root else [])
+    return ['eval "$(%s)"' % shlex.join(argv)]
+
+
 def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "") -> str:
     """The `rein gate` an auditor runs on a worktree: the same checks and env as Rein's own full gate
     before the audit."""
-    argv = ["rein", "gate", path]
+    argv = [sys.executable, BIN, "gate", path]
     if repo:
         argv += ["--repo", repo]
     if env_root:
@@ -1066,6 +1078,13 @@ def audit_verdict(root: str, change: str, outcome: str, token: str, base: str = 
     episode = _gate.latest_episode(root, change) if root else None
     where = root or "(no audit worktree)"
     if outcome != "succeeded" or episode is None:
+        foreign = _foreign_episode(root, change) if root and outcome == "succeeded" else None
+        if foreign:
+            return None, {}, (
+                "the audit worker ended (%s) and recorded a review episode of another REIN version (schema %s, "
+                "%s): this REIN reads schema %s only, so it is not a verdict here. The auditor ran a different "
+                "`rein` than this one; it must record with `%s review record`"
+                % (outcome, foreign[0], foreign[1], _gate.EPISODE_SCHEMA, REIN))
         return None, {}, "the audit worker ended (%s) without recording a review episode in %s" % (
             outcome or "?", where)
     if not token or episode.get("reviewer_actor") != token:
@@ -1073,6 +1092,27 @@ def audit_verdict(root: str, change: str, outcome: str, token: str, base: str = 
                           "not under the reviewer id this audit round was given: it is not this audit's verdict"
                           % (outcome, where, episode.get("reviewer_actor") or "?"))
     return episode, _gate.check_review(root, change, base), ""
+
+
+def _foreign_episode(root: str, change: str):
+    """`(schema, path)` of the newest episode of `change` under `root` that another REIN version wrote
+    (gate.latest_episode skips those); None when there is none."""
+    base, found = os.path.join(os.path.abspath(root), _gate.EPISODE_DIR), None
+    try:
+        entries = sorted(os.listdir(base))
+    except OSError:
+        return None
+    for entry in entries:
+        path = os.path.join(base, entry, "episode.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                episode = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(episode, dict) and episode.get("change") == change \
+                and episode.get("schema") != _gate.EPISODE_SCHEMA:
+            found = (episode.get("schema"), path)
+    return found
 
 
 def observed(episode: dict, dispatch_id: str) -> dict:
@@ -1549,8 +1589,7 @@ class _Driver:
         declared = _gate_env.for_worktree(repo_path or self.root, repo=repo, env_root=self.root)
         if not declared:
             return []
-        return ['eval "$(python3 %s env --repo %s --env-root %s)"'
-                % (shlex.quote(BIN), shlex.quote(repo), shlex.quote(self.root))]
+        return env_eval_lines(repo, self.root)
 
     def project_facts(self, repo: str) -> dict:
         """What the project declares for `repo`, read once per run from its main checkout (the config
