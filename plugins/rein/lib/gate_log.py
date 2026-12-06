@@ -23,7 +23,6 @@ import re
 import threading
 import time
 
-import verify as _verify
 from version import VERSION
 
 _LOCK = threading.Lock()
@@ -47,7 +46,7 @@ def ship_log_path(state_file: str) -> str:
 
 
 def root_log_path(root: str) -> str:
-    folder = os.environ.get("REIN_GATE_LOG_DIR") or os.path.join(_verify.STATE_DIR, "log")
+    folder = os.environ.get("REIN_GATE_LOG_DIR") or os.path.join(os.path.expanduser("~/.claude/rein/verify"), "log")
     abs_root = os.path.abspath(root)
     digest = hashlib.sha256(abs_root.encode("utf-8")).hexdigest()[:16]
     base = "".join(c if c.isalnum() or c in "-_." else "-" for c in os.path.basename(abs_root.rstrip(os.sep)))

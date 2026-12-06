@@ -13,7 +13,8 @@ plugins/rein/
 ├── skills/                       /rein:rein-ship · /rein:rein-discover · /rein:rein-plan
 │                                 /rein:rein-audit · /rein:rein-quick
 ├── lib/detect.py                 stack + command resolution (flow.config > task runner > autodetect)
-├── lib/verify.py                 runs resolved commands: ok / failed / not invocable / timeout
+├── lib/verify.py                 runs one command: ok / failed / not invocable / timeout; failure excerpts
+├── lib/gate_run.py               which checks a certification requires, in what order, and when to stop
 ├── lib/gate.py                   0 / 1 / 126 gate decision; review episodes bound to file hashes and coverage
 ├── lib/gate_declared.py          the optional gate.alwaysRun / areas keys, validated
 ├── lib/status.py                 `rein status`: what evidence stands for this tree (read-only)

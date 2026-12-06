@@ -19,10 +19,15 @@ Nothing is aliased: an old name is an unknown command.
 | `rein route`, `discover-check`, `impact`, `evidence` | removed (the advisory layer) |
 | `rein token-report`, `baseline`, `benchmark`, `ledger` | removed: Claude Code and Orca already expose usage |
 | `rein serve-probe` | removed (`commands.serve` still feeds the render gate) |
+| `rein verify` | `rein gate`: the only runner. "Could these commands be invoked" is no longer a separate question: a command that cannot run is a `SETUP` result (exit 126) of the gate. `rein verify --plan` is gone; `rein plan --check` reads the plan's text and the driver runs each task's Verification |
 | `rein done --native` | removed: native work closes with `rein gate`, `rein review record`, `rein status` |
 
-Unchanged: `gate`, `verify`, `review`, `status`, `env`, `quick`, `ship`, `answer`,
-`watch`, `done`, `accept-outside`.
+Unchanged: `gate`, `review`, `status`, `env`, `quick`, `ship`, `answer`, `watch`, `done`,
+`accept-outside`.
+
+`rein context --json` no longer carries `verifyState`, `schema`, `configPath`, `capabilities`
+or `agentFiles`: `verified` comes from the gate's duration history, and the rule files are
+the `rule files` line of the text output.
 
 Skills `rein-role` and `rein-answer` are gone (answering is part of `rein-ship`).
 

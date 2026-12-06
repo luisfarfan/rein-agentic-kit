@@ -134,7 +134,7 @@ lists the choices you allow to implement and audit.
 
 **Verification.** The project owns its test policy, certification, integration and
 deployment. `flow.config.json` sets the commands. With an eligible
-[`gate.integrationReady`](docs/reference.md#configuration) handoff, Ship runs the
+[`gate.certifier`](docs/reference.md#configuration) handoff, Ship runs the
 task-tier check and leaves the full one to your pipeline. Without it, the full gate
 runs locally. Missing evidence never counts as a pass.
 
@@ -244,9 +244,8 @@ rein review check                        # Check whether the review is still cur
 ```
 
 `rein gate` returns `0` for a pass, `1` for a failure, and `126` when it cannot
-verify the result. `rein verify` diagnoses whether commands can run: its exit code
-does not certify that tests passed. See the [command reference](docs/reference.md#cli)
-for flags and complete workflows.
+verify the result (a command that cannot run is a setup problem, never a failed test).
+See the [command reference](docs/reference.md#cli) for flags and complete workflows.
 
 ## Evidence and current limits
 

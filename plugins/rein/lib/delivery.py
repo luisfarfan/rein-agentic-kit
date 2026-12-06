@@ -3,7 +3,7 @@
 implemented -> reviewed -> queued -> verifying -> integrated -> published
 
 `implemented`: every task is done. `reviewed`: the independent audit approved it. `queued`: the
-project's integration queue accepted it (`gate.integrationReady enqueue`). `verifying` / `integrated`
+project's integration queue accepted it (`gate.certifier` `enqueue`). `verifying` / `integrated`
 come only from the queue's own `status` verb, or -- when the queue cannot say (exit 78, no handoff)
 -- from the change's commits being in origin/<integration branch>. `published` only when the
 project's status reports it. An approval or a queue entry is never shown as integrated.

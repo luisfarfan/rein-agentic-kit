@@ -146,8 +146,9 @@ def selected_no_tests(output) -> bool:
 
 
 # The summary lines of jest, vitest and pytest for a run that selected nothing. Anchored to the start of a
-# line: a warning that merely says "not found" or "no tests found for module x" is not one. (`verify --plan`
-# keeps reading `_NO_REAL_TARGET_PATTERNS`, which is looser on purpose: it only looks at a synthetic target.)
+# line: a warning that merely says "not found" or "no tests found for module x" is not one. (The driver's
+# Verification keeps reading `_NO_REAL_TARGET_PATTERNS`, which is looser on purpose: it only looks at a
+# synthetic target.)
 _SUMMARY_ZERO = (
     re.compile(r"^\s*=*\s*collected 0 items\b", re.IGNORECASE | re.MULTILINE),     # pytest
     re.compile(r"^\s*=+\s*no tests ran\b", re.IGNORECASE | re.MULTILINE),          # pytest, the closing banner
@@ -164,10 +165,6 @@ def zero_test_runner(output, head=()) -> str:
         return runner
     text = "\n".join(head or ())
     return "other" if any(p.search(text) for p in _SUMMARY_ZERO) else ""
-
-
-# Where the gate log lives (gate_log): `rein` state kept outside the repo.
-STATE_DIR = os.path.expanduser("~/.claude/rein/verify")
 
 
 class CommandResult:

@@ -1,4 +1,4 @@
-"""plan-check for the Lean plan fields: Risk vocabulary, units, test targets, [full], gate.heavy."""
+"""plan-check for the Lean plan fields: Risk vocabulary, units, test targets, [full]."""
 
 from __future__ import annotations
 

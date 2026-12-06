@@ -137,7 +137,7 @@ permitidas para implementar, escalar y auditar.
 
 **Verificación.** El proyecto es dueño de sus pruebas, certificación, integración y
 despliegue. `flow.config.json` define los comandos. Con un handoff
-[`gate.integrationReady`](docs/reference.md#configuration) válido, Ship ejecuta la
+[`gate.certifier`](docs/reference.md#configuration) válido, Ship ejecuta la
 comprobación de nivel de tarea y tu pipeline hace la completa. Sin él, el gate completo
 corre localmente. Si falta evidencia, nunca se da por aprobado.
 
@@ -248,10 +248,10 @@ rein review check                        # Consultar si la revisión sigue vigen
 rein watch mi-cambio --root /repo/plan   # Espera sin gastar turnos hasta una pregunta o el final
 ```
 
-`rein gate` devuelve `0` si pasa, `1` si falla y `126` si no puede comprobarlo.
-`rein verify` sirve para diagnosticar si los comandos pueden ejecutarse: su código
-de salida no certifica que las pruebas hayan pasado. Consulta la
-[referencia de comandos](docs/reference.md#cli) para flags y flujos completos.
+`rein gate` devuelve `0` si pasa, `1` si falla y `126` si no puede comprobarlo
+(un comando que no puede ejecutarse es un problema de entorno, nunca una prueba
+fallida). Consulta la [referencia de comandos](docs/reference.md#cli) para flags y
+flujos completos.
 
 ## Qué está demostrado y qué sigue abierto
 

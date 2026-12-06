@@ -148,22 +148,10 @@ rein context [root] [--json] [--change <name>]
                  # history `verified` reports), `unknown` (could not be determined; the consequence is said) or
                  # `unavailable` (determined absent). The facts: each command slot, `ci`, `hooks`, `certifier`
                  # (gate.certifier), `integrationBranch`, `testSelector` (gate.affected).
-                 # --json: everything it resolves as JSON (`commands`, `commandSources`, `boundary`, `agentFiles`,
+                 # --json: everything it resolves as JSON (`commands`, `commandSources`, `boundary`,
                  # `integrationBranch` {name, source: config | remote-default | current | ambiguous}, `verified`
-                 # per slot, `unknown` {what, consequence}, `states`, `capabilities`: the optional tools on this
-                 # machine's PATH), plus `plan` (its summary), `rein` ({version, pluginRoot}) and `verifyState`.
-                 # Read-only: nothing is run.
-rein verify      # actually RUN each resolved command and report the truth — an inference is not a fact
-                 # exit 0 when every command could be INVOKED, even if a suite ran and failed
-                 # rein verify [root] [--plan] [--change <name>] [--repo <name>] [--only slot,slot]
-                 #             [--timeout <seconds>] [--json]
-                 # --plan: run each TASK's own Verification before implementers are paid. A task with
-                 # several lines, a test target or a `[full]` line runs every task-tier line (`parts`);
-                 # `[full]` lines are listed (`full`), not run
-                 # Failing is fine (the work does not exist yet); proving NOTHING is not —
-                 # a missing test module or a selector matching zero tests exits non-zero.
-                 # --change <name> picks the change exactly as `rein plan --change` does; an unknown
-                 # change (or none named when `plan.path` has `{change}`) is an error, exit 2 — never an empty green
+                 # per slot, `unknown` {what, consequence}, `states`), plus `plan` (its summary) and `rein`
+                 # ({version, pluginRoot}). Read-only: nothing is run.
 rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 the environment could not run them
                  # runs every check the certification requires (`gate_run.requirements`), cheap first, the
                  # first one that does not pass stops it and the rest report `skipped`: lint, typecheck,
@@ -188,8 +176,7 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # rein gate [root] [--only id,id] [--timeout <seconds>] [--json] [--no-render]
                  #           [--repo <name>] [--env-root <plan repo>] [--change <name>] [--base <ref>]
                  #           [--render <evidence.json>] [--browser-tools <t1,t2>] [--url <dev-server url>]
-                 # A malformed gate.alwaysRun / gate.areas / gate.certifier (or the removed
-                 # gate.integrationReady) is exit 126 naming the key; nothing runs
+                 # A malformed gate.alwaysRun / gate.areas / gate.certifier is exit 126 naming the key; nothing runs
 rein env [root]  # `export` lines of the worktree's gate.env with its placeholders filled:
                  # `eval "$(rein env)"` gives a shell the env Rein's gates use there
                  # [--repo <name>] [--env-root <plan repo>]
@@ -258,7 +245,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.requireReportedModel` | `false` | Refuse a launch whose model Orca does not report, or is not an authorized one (see "Model policy") |
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below) |
-| `gate.certifier` · `gate.integrationBranch` | unset · the remote's default branch; the current branch only when the repo has no remote and is not a linked worktree (a remote without a default, or a worktree, is `unresolved`: declare it) | `certifier: {"command": [<prefix words>], "covers": [<check>...]}`: the project's own certification (see "Integration handoff"). `covers` names the checks it certifies instead of this machine: a slot (`test`, `testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one id (`full#2`). A covered check is not run or owed here; `rein status` asks `<command> status <change>` and counts only `integrated`/`published`; pending, queued, unknown or unreachable is `certifier: <state>`, not observed, exit 1. Checks not listed stay local. `gate.integrationReady` was replaced by this key and is a configuration error. Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
+| `gate.certifier` · `gate.integrationBranch` | unset · the remote's default branch; the current branch only when the repo has no remote and is not a linked worktree (a remote without a default, or a worktree, is `unresolved`: declare it) | `certifier: {"command": [<prefix words>], "covers": [<check>...]}`: the project's own certification (see "Integration handoff"). `covers` names the checks it certifies instead of this machine: a slot (`test`, `testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one id (`full#2`). A covered check is not run or owed here; `rein status` asks `<command> status <change>` and counts only `integrated`/`published`; pending, queued, unknown or unreachable is `certifier: <state>`, not observed, exit 1. Checks not listed stay local. Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
 | `review.required` | `risk` | `risk`, `always` or `never`: whether `rein status` demands a review. `risk`: when the plan declares `Risk` on any task, or any file changed since the base (or a plan `Paths:` glob) falls in a risk class (see "Risk"); with no plan read, the changed paths alone decide. `always`: every change. `never`: none, but a review that exists must be current. Read from the BASE of the change (`review.required`, `review.riskyPaths`, `plan.path`, `gate.integrationBranch`, `gate.certifier`): a change that edits any of them needs a review whatever the new value says. Any other value is a configuration error (`rein status` exits 126, `rein context` shows `CONFIG ERROR`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.alwaysRun` | unset | Command or list of commands (invariant tests) that `rein gate` runs and `rein status` requires every time, as `alwaysRun#1`, `alwaysRun#2`... A red one is a red gate, named by that id. A command the gate already runs is not run twice |
@@ -772,7 +759,6 @@ was. A task with more than one `Verification:` line, a bare-path target or a `[f
 - `Verification [full]:` commands do not run at the task tier. `rein gate` runs each once, after the slots, and
   `rein status` requires it; one `gate.certifier` covers is the certifier's. A `[full]` line that is not a
   backticked command can never run: it is OWED forever in `rein status`, and BLOCKING in `plan --gate`;
-- `rein verify --plan` runs every task-tier line and lists the `[full]` ones.
 
 `rein plan --check` adds, BLOCKING: a `Risk` token outside that vocabulary; a unit whose tasks name different
 `Repo`s; a cycle in the unit graph (U to V when a task of V depends on a task of U); two units with no
@@ -985,15 +971,15 @@ outside the plan `Paths` is covered only by the certification of the composed ca
 | ☁️ Serverless / infra | `serverless.yml`, `sst.config.ts`, `*.tf` | `plan` / `validate` — **never deploy** |
 | 📦 Monorepo | sub-projects one or two levels down, no root manifest | two or more candidates are reported — **it never picks one for you**; exactly one candidate is resolved directly with its path carried (`cd <dir> && ...`) |
 
-> **A resolved command is an inference until something runs it.** `rein verify` executes each one
-> and reports what happened, distinguishing *"the binary is missing"* (a **setup** problem) from
-> *"the suite ran and failed"* (a **code** problem) — conflating them sends you to the wrong file.
+> **A resolved command is an inference until something runs it.** `rein gate` executes each one
+> and reports what happened, distinguishing *"the binary is missing"* (a **setup** problem, exit 126) from
+> *"the suite ran and failed"* (a **code** problem, exit 1) — conflating them sends you to the wrong file.
 
 ---
 
 ## Operational limits
 
-- **It needs Orca.** Rein v2 has no runtime of its own; the `rein ship` loop refuses to run outside an Orca terminal (`--detach` opens one; `--dry-run` runs nothing), and `quick`, `done` and `answer` call Orca; `detect`, `doctor`, `env`, `gate`, `verify` and the other local commands do not. `plan-check` needs no Orca terminal either, but as a last resort, to resolve a task's `Repo:`, it asks Orca for its repo list (`orca repo list`); without Orca that lookup just finds nothing.
+- **It needs Orca.** Rein v2 has no runtime of its own; the `rein ship` loop refuses to run outside an Orca terminal (`--detach` opens one; `--dry-run` runs nothing), and `quick`, `done` and `answer` call Orca; `context`, `plan`, `env`, `gate`, `status` and `review` do not. `plan --check` needs no Orca terminal either, but as a last resort, to resolve a task's `Repo:`, it asks Orca for its repo list (`orca repo list`); without Orca that lookup just finds nothing.
 - **The audit finds real defects but is no safety net.** In the v1 loop, 8 of 9 runs used all 3
   review rounds and the last round still found a real blocking issue in 4. In 2026-10 it missed a
   platform-scope defect in both audits that saw it, and a single fix round fixed 1 of 3 real defects.
@@ -1018,8 +1004,8 @@ outside the plan `Paths` is covered only by the certification of the composed ca
   unchanged. `rein quick done` labels such a run `verdict: unproven` (exit 1), not `setup`.
 - **A repo with a remote but no `origin/HEAD` has no integration branch.** It resolves `unresolved`: declare
   `gate.integrationBranch` or run `git remote set-head origin -a`.
-- **Help is incomplete.** `rein --help` omits flags the parsers accept (`gate --only/--timeout/--json/--render/
-  --browser-tools/--url/--change/--no-render`, `verify --plan`); the CLI block above has them.
+- **Help is short.** `rein --help` says in a few lines what each command does and names its main flags; the
+  CLI block above has every flag (`gate --only/--timeout/--render/--browser-tools/--url/--change/--no-render ...`).
   `rein <cmd> --help` prints that command's usage and runs nothing.
 - **The hook and auditor checks have edges.** Only `commit-msg` and `pre-commit` are re-run. The
   `pre-commit` re-run has the worker's ignored folders (cloned) but not its whole environment, and each
