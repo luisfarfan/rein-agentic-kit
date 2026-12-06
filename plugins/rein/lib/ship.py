@@ -29,7 +29,6 @@ import delivery as _delivery
 import detect as _detect
 import failure_triage as _triage
 import gate as _gate
-import gate_cache as _gate_cache
 import gate_declared as _gate_declared
 import gate_env as _gate_env
 import gate_execution as _execution
@@ -643,13 +642,6 @@ def failure_detail(out: str) -> str:
         ran = ", ".join("%s [%s]" % (k, (v or {}).get("outcome")) for k, v in sorted(results.items()))
         return "the gate was not green but reported no failing check (%s)" % (ran or "nothing ran")
     return _fit_blocks(blocks, _FAILURE_CAP)
-
-
-def _commands_in(value) -> list:
-    if isinstance(value, str):
-        value = [value]
-    return [" ".join(v.split()) for v in value or () if isinstance(v, str) and v.strip()] if isinstance(
-        value, (list, tuple)) else []
 
 
 def gate_scope(task, path: str, base: str) -> tuple:
@@ -2023,10 +2015,6 @@ class _Driver:
             return sd.RepoGateVerdict(repo, code, reason, checks=checks,
                                       deferred_to_certification=list(deferred) if owned and code == 0 else [])
         return job
-
-    def run_repo_gate(self, a):
-        """The repo's full gate before the audit: every gate slot, the whole suite."""
-        return self.repo_gate_job(a)()
 
     def task_gate_job(self, a):
         """A callable `job(cancel=None) -> GateVerdict` for a task's gate and its own Verification.
