@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 import gitcmd as _gitcmd
+import risk as _risk
 
 # Not a default: the one branch whose presence on the remote makes a different default ambiguous.
 AMBIGUITY_WITNESS = "develop"
@@ -49,16 +50,16 @@ def certifier(cfg):
     return out
 
 
+def _git(root, *args, timeout=10):
+    """`(code, stdout)` of `git --no-replace-objects <args>` in `root`: a replace ref never changes a commit's identity here."""
+    return _gitcmd.run(root, "--no-replace-objects", *args, timeout=timeout)
+
+
 def base_commit(root, ref):
     if not root or not ref:
         return ""
-    try:
-        return subprocess.check_output(
-            ["git", "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
-            cwd=root, stderr=subprocess.DEVNULL, timeout=10, text=True,
-        ).strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    code, out = _git(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    return out.strip() if code == 0 else ""
 
 
 def _branch_ref(branch):
@@ -75,15 +76,6 @@ def _linked_worktree(git, root):
 
 def _ref_exists(git, root, ref):
     return git(root, "rev-parse", "--verify", "--quiet", ref)[0] == 0
-
-
-def _read_config(root):
-    try:
-        with open(os.path.join(str(root or ""), "flow.config.json"), encoding="utf-8") as fh:
-            value = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 def _unresolved(source, reason):
@@ -108,7 +100,7 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
     one git call that finds `ref`, for a caller that only needs the name."""
     git = git or (lambda root, *args: _gitcmd.run(root, *args, timeout=10))
     if config is None:
-        config = _read_config(root)
+        config = _risk.work_config(str(root or ""))
     declared = ((config or {}).get("gate") or {}).get("integrationBranch") if isinstance(config, dict) else None
     name, source = "", ""
     if declared is not None:
@@ -155,21 +147,14 @@ def remote_tip(root, branch):
     if not str(branch or "").strip():
         return ""
     ref = _branch_ref(branch)
-    tip = subprocess.check_output(
-        ["git", "--no-replace-objects", "ls-remote", "--refs", "origin", ref],
-        cwd=root, stderr=subprocess.DEVNULL, timeout=10, text=True,
-    ).split()
+    tip = _git(root, "ls-remote", "--refs", "origin", ref)[1].split()
     if len(tip) != 2 or tip[1] != ref or base_commit(root, tip[0]) != tip[0]:
         return ""
     return tip[0]
 
 
 def is_ancestor(root, commit, tip):
-    result = subprocess.run(
-        ["git", "--no-replace-objects", "merge-base", "--is-ancestor", commit, tip],
-        cwd=root, stderr=subprocess.DEVNULL, timeout=10,
-    )
-    return result.returncode == 0
+    return _git(root, "merge-base", "--is-ancestor", commit, tip)[0] == 0
 
 
 def integrated(root, base, branch):
@@ -185,17 +170,11 @@ def unchanged_file(root, base, name):
     path = root / relative
     if path.resolve() != path or not path.is_file():
         return None
-    entry = subprocess.check_output(
-        ["git", "--no-replace-objects", "ls-tree", base, "--", name],
-        cwd=root, stderr=subprocess.DEVNULL, timeout=10,
-    )
-    if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+    code, entry = _gitcmd.run(root, "--no-replace-objects", "ls-tree", base, "--", name, timeout=10, text=False)
+    if code != 0 or not entry.startswith((b"100644 blob ", b"100755 blob ")):
         return None
-    upstream = subprocess.check_output(
-        ["git", "--no-replace-objects", "show", f"{base}:{name}"],
-        cwd=root, stderr=subprocess.DEVNULL, timeout=10,
-    )
-    return upstream if path.read_bytes() == upstream else None
+    code, upstream = _gitcmd.run(root, "--no-replace-objects", "show", f"{base}:{name}", timeout=10, text=False)
+    return upstream if code == 0 and path.read_bytes() == upstream else None
 
 
 def _tail(text):
@@ -288,12 +267,8 @@ def status(root, base, change):
 
 def fetch(root, branch):
     """Bring origin/<branch> up to date for an ancestry proof; never prompts. "" or why it failed."""
-    try:
-        result = subprocess.run(["git", "fetch", "--quiet", "origin", "--", branch], cwd=root, timeout=60,
-                                capture_output=True, text=True, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
-    except (OSError, subprocess.SubprocessError) as error:
-        return "git fetch failed: %s" % _tail(error)
-    return "" if result.returncode == 0 else "git fetch failed: %s" % _tail(result.stderr or result.stdout)
+    code, _out = _gitcmd.run(root, "fetch", "--quiet", "origin", "--", branch, timeout=60)
+    return "" if code == 0 else "git fetch failed (exit %d)" % code
 
 
 def contains(root, head, branch):

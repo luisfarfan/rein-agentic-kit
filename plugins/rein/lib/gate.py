@@ -516,8 +516,7 @@ EXIT_GREEN = 0
 EXIT_RED = 1
 EXIT_SETUP = 126
 
-# What a gate is allowed to be: `testOne` runs against a synthetic target and `serve` never completes, so
-# neither can hold the gate open or shut.
+# What a gate is made of: `testOne` and `serve` are never gate slots (a gate runs no custom slot).
 GATE_SLOTS = ("test", "lint", "typecheck", "build", "testIntegration")
 # Checks the project declared (`gate.alwaysRun`, `gate.areas`, a plan's `Verification [full]:`) count like a
 # slot: a red one is a red gate. gate_run names them `alwaysRun#<n>`, `areas:<glob>#<n>` and `full#<n>`.

@@ -26,7 +26,7 @@ def run(root: str, *args: str, timeout: float = 120, text: bool = True, optional
     return proc.returncode, proc.stdout
 
 
-def out(root: str, *args: str, timeout: float = 120) -> bytes | None:
+def out(root: str, *args: str) -> bytes | None:
     """The bytes git printed, or None when it failed."""
-    code, data = run(root, *args, timeout=timeout, text=False)
+    code, data = run(root, *args, text=False)
     return data if code == 0 else None

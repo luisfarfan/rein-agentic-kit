@@ -15,8 +15,6 @@ from __future__ import annotations
 import integration_ready as _ready
 import plan as _plan
 
-KEYS = ("alwaysRun", "areas")
-
 
 class ConfigError(ValueError):
     """`gate.alwaysRun` or `gate.areas` is malformed."""

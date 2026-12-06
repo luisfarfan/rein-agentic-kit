@@ -103,14 +103,6 @@ class TestPipedOutputIsByteIdenticalToBefore(ContextFixture):
         rein_on_path = shutil.which("rein") or "(not on PATH -- call it via $CLAUDE_PLUGIN_ROOT/bin/rein)"
         import version as _version  # noqa: E402 -- the single source `bin/rein` imports
         rein_version = _version.VERSION
-        # The capabilities section reports what is actually on THIS machine's
-        # PATH (and in this throwaway root) -- hardcoding a literal tool list
-        # would pin this host's tooling into a portable test. Deriving it the
-        # same way `cmd_context` does keeps the assertion an exact-equality
-        # check on FORMAT (spacing, ordering, colour absence) rather than on
-        # which tools happen to be installed here.
-        caps = _detect._capabilities()
-
         expected = (
             f"rein {rein_version}\n"
             f"  plugin root : {plugin_root}\n"
@@ -139,7 +131,6 @@ class TestPipedOutputIsByteIdenticalToBefore(ContextFixture):
             "  integration branch : unknown      the remote names no default branch and no branch is checked out here; "
             "declare gate.integrationBranch\n"
             "  test selector      : unknown      the task gate runs the whole suite\n"
-            f"  capabilities : {', '.join(caps) or '(none)'}\n"
             "\n"
         )
         self.assertEqual(

@@ -50,11 +50,6 @@ def from_status(payload: dict) -> tuple:
     return _FROM_STATUS.get(queue_state, ""), "; ".join(parts)
 
 
-def configured_branch(path: str) -> str:
-    """The checkout's integration branch (`integration_ready.resolve_branch`); "" when it cannot be decided."""
-    return _ready.resolve_branch(path or "", with_ref=False)["name"]
-
-
 def repo_delivery(path: str, head: str, base: str, change: str, floor: str) -> tuple:
     """`(state, detail)` of one repo of a change. `base` is the exact base it was handed off on ("" when
     it was not); `floor` is what the run itself established (implemented, reviewed or queued)."""

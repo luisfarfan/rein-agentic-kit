@@ -3,58 +3,29 @@
 
 Subcommands:
   rein context [root] [--json] [--change <name>]
-                      what REIN knows about the project and how: the plugin wiring,
-                      stack, commands (config > task runner > autodetect), plan, CI,
-                      hooks, certifier, integration branch and test selector. Each fact
-                      is detected (inferred from files), declared (flow.config.json),
-                      verified (REIN ran it green on this machine), unknown (could not
-                      be determined: what follows is said) or unavailable (determined
-                      absent). --json is what it resolves plus the plan's summary
-  rein verify         actually RUN each resolved command and report the truth --
-                      "could these be INVOKED", exit 0 when they all could, even
-                      if a suite ran and failed
-  rein gate           the other question: did they PASS. Runs everything the certification
-                      requires (lint, typecheck, build, test, testIntegration, gate.alwaysRun,
-                      the matched gate.areas, the plan's `Verification [full]:` commands; never
-                      testOne or custom slots), cheap first, stopping at the first that fails
-                      (the rest: skipped). `rein status` judges against the same list.
-                      Exits 0 passed / 1 the code is wrong / 126 the environment could not run
-                      the checks. --require-review also demands a current APPROVED review
-                      episode. gate.env from flow.config.json is applied ([--repo] [--env-root]);
-                      gate.prepare runs first (failure: 126). Nothing is replayed: every run
-                      runs. A run during which the tree changed (a check that edits or
-                      generates files, another process) is evidence for no tree: exit 1,
-                      naming the files. Each slot's timeout is 2x its slowest recent pass
-                      (2-30 min); without history, --timeout or 900 s.
-                      --tier task --base <ref>: the only other tier: lint, typecheck and only
-                      the tests the change since <ref> reaches (gate.affected; --defer-full-test
-                      skips the test step when that selection is the whole suite, left to the
-                      integration's certification). --no-render drops the render demand.
-                      Any other --tier, and any unknown option, is exit 2.
-  rein env [root]     `export` lines for the worktree's gate.env (flow.config.json):
-                      the per-worktree environment Rein's gates use there.
-                      [--repo <name>] [--env-root <plan repo>]
-  rein plan [root] [--change <name> | --plan <file>] [--check] [--gate]
-                      the plan, parsed, as JSON: --plan <file>, else plan.path
-                      (flow.config.json, may contain {change}), else <root>/tasks.md.
-                      --check: mechanical findings on the plan's own text, as JSON
-                      (a drafted file works: --plan <scratch>). A task's Verification
-                      is looked up in its Repo: the plan root (--root, else the plan
-                      file's checkout), the plan root's sibling directory of that
-                      name, or else the repo of that name registered in Orca (`orca
-                      repo list`). Always exits 0 (never a silent skip, never a hard
-                      stop) -- it runs inside the planning skill, where the judgement
-                      is the planner's. --gate is for a RUNNER instead: it implies
-                      --check and exits 1 on a BLOCKING finding, 126 when the file
-                      cannot be read. --tasks T001,T002 scopes it -- a finding pinned
-                      to a task nobody will execute cannot stop the run, while one
-                      with no task id is plan-level and always counts
-  rein status         whether every required check has passed on the current tree, and whether
-                      a review is required and current; read-only, runs and writes nothing
-                      (a declared gate.certifier is asked its `status` verb).
-                      [root...] [--change <name>] [--base <ref>] [--json]. Exit 0 it stands,
-                      1 something is missing, stale or not observed, 126 it cannot be determined
-  rein review         record / check a review episode (approval is state-bound to content, mode and deletions; REIN computes the base, --base <ref> only when it cannot)
+                      what REIN knows about the project and how: stack, commands (config > task
+                      runner > autodetect), plan, CI, hooks, certifier, integration branch, test
+                      selector. Each fact is detected, declared, verified (the gate's history),
+                      unknown (what follows is said) or unavailable. Runs nothing.
+  rein gate [root] [--tier task --base <ref>] [--require-review] [--json]
+                      did the checks PASS: runs what the certification requires (lint, typecheck,
+                      build, test, testIntegration, gate.alwaysRun, matched gate.areas, the plan's
+                      `Verification [full]:`), cheap first, stopping at the first failure. Exit 0
+                      passed / 1 the code is wrong / 126 the environment could not run them / 2 usage.
+                      --tier task: lint, typecheck and the tests the change since <ref> reaches.
+  rein env [root] [--repo <name>] [--env-root <plan repo>]
+                      `export` lines for the worktree's gate.env: the environment the gate uses there
+  rein plan [root] [--change <name> | --plan <file>] [--check] [--gate] [--tasks T001,T002]
+                      the plan, parsed, as JSON. --check: mechanical findings on its text (exit 0
+                      always); --gate: the same for a runner, exit 1 on a BLOCKING finding, 126 when
+                      the file cannot be read
+  rein status [root...] [--change <name>] [--base <ref>] [--json]
+                      whether every required check passed on the current tree and a required review
+                      is current. Read-only. Exit 0 it stands / 1 missing, stale or not observed /
+                      126 it cannot be determined
+  rein review <record|check> [--change <name>] [--base <ref>] ...
+                      record or check a review episode; approval is bound to the reviewed content,
+                      mode and deletions. REIN computes the base: --base only when it cannot
   rein ship <change>  drive a plan through Orca workers: dispatch, gate, audit.
                       [--root <plan repo>] [--agent <id> [--model <m>]] [--dry-run | --detach]
                       [--allow-temp-root]
@@ -140,6 +111,8 @@ Subcommands:
                       removes the worktree (only that file, never .rein/). Run it from
                       outside the worktree. Exit 0 closed / 1 blockers / 126 Orca
 
+Every flag, exit code and file each command touches: docs/reference.md#cli.
+
 Kept dependency-free on purpose: a plugin that drags a toolchain along at install
 time is a plugin nobody installs. Python 3 stdlib only.
 """
@@ -150,7 +123,6 @@ import json
 import os
 import shutil
 import signal
-import subprocess
 import sys
 import time
 
@@ -167,6 +139,7 @@ import gate_env as _gate_env  # noqa: E402
 import gate_execution as _execution  # noqa: E402
 import gate_log as _gate_log  # noqa: E402
 import gate_run as _gate_run  # noqa: E402
+import gitcmd as _gitcmd  # noqa: E402
 import integration_ready as _ready  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
 import project_brief as _project_brief  # noqa: E402
@@ -177,7 +150,8 @@ import verify as _verify  # noqa: E402
 
 
 class _Lazy:
-    """A driver module, imported on first use. The core commands (context, plan, gate, review, status, env) never touch one, so they never load the Orca side.
+    """A driver module, imported on first use. The core commands (context, plan, gate, review, status, env)
+    never touch one, so they never load the Orca side.
     Reads and writes pass through, so call sites and tests that patch `cli._ship.x` are unchanged."""
 
     def __init__(self, name: str):
@@ -428,13 +402,8 @@ def cmd_env(argv: list[str]) -> int:
 def _plan_root_of(path: str) -> str:
     """The checkout holding a plan file (its git toplevel), else the file's directory."""
     folder = os.path.dirname(os.path.abspath(path)) or "."
-    try:
-        proc = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"],
-                              capture_output=True, text=True)
-    except OSError:
-        return folder
-    top = proc.stdout.strip()
-    return top if proc.returncode == 0 and top else folder
+    code, out = _gitcmd.run(folder, "rev-parse", "--show-toplevel")
+    return out.strip() if code == 0 and out.strip() else folder
 
 
 def _orca_repo_paths() -> dict:
@@ -705,7 +674,6 @@ def cmd_context(argv: list[str]) -> int:
         if entry.get("source"):
             value += f" ({entry['source']})"
         print(f"  {label:<19}: {entry['state']:<12} {value or entry.get('consequence', '')}".rstrip())
-    print(f"  capabilities : {', '.join(resolved['capabilities']) or '(none)'}")
     print()
     shown = ("test command", "CI and integration queue", "gate.affected strategy", "integration branch")
     rest = [item for item in resolved["unknown"] if item["what"] not in shown]

@@ -19,9 +19,9 @@ import hashlib
 import os
 import re
 import shlex
-import subprocess
 
 import detect as _detect
+import gitcmd as _gitcmd
 
 SLUG_MAX = 40
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -41,12 +41,8 @@ def worktree_slug(path: str) -> str:
 
 def repo_name_of(root: str) -> str:
     """The repo's name: its main checkout's directory, which a linked worktree shares; else the basename."""
-    try:
-        proc = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"],
-                              capture_output=True, text=True)
-        common = proc.stdout.strip() if proc.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
-        common = ""
+    code, out = _gitcmd.run(root, "rev-parse", "--git-common-dir")
+    common = out.strip() if code == 0 else ""
     if common:
         common = os.path.realpath(os.path.join(root, common))
         if os.path.basename(common) == ".git":

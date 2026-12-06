@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import unicodedata
 
 import detect as _detect
+import gitcmd as _gitcmd
 import integration_ready as _ready
 
 MAX_LINES = 40         # the whole section, header included
@@ -31,19 +31,10 @@ SLOTS = ("install", "test", "testOne", "lint", "typecheck", "build")
 RULE_FILES = ("AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "GEMINI.md", "CLAUDE.local.md",
               ".github/copilot-instructions.md", ".cursorrules")
 RULE_DIRS = (".claude/rules", ".cursor/rules")
-CLASSES = ("operational", "scope", "product")
 HEADER = "Project brief (what this project declares; binding. Do not ask the owner for what is here):"
 
 _CLASS = re.compile(r"^\s*(?:[\[(]\s*(operational|scope|product)\s*[\])]\s*[:\-—]?"
                     r"|(operational|scope|product)\s*[:\-—])\s*(.*)$", re.IGNORECASE | re.DOTALL)
-
-
-def _git(root: str, *args: str) -> tuple:
-    try:
-        proc = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return 1, ""
-    return proc.returncode, proc.stdout
 
 
 def _inline(value) -> str:
@@ -83,9 +74,9 @@ def rule_files(root: str, ref: str = "") -> list:
                 local.add(os.path.relpath(os.path.join(dirpath, fname), root).replace(os.sep, "/"))
     target = "HEAD"
     if ref:
-        code, _ = _git(root, "rev-parse", "--verify", "-q", ref + "^{commit}")
+        code, _ = _gitcmd.run(root, "rev-parse", "--verify", "-q", ref + "^{commit}")
         target = ref if code == 0 else "HEAD"
-    code, listed = _git(root, "ls-tree", "-r", "--name-only", target, "--", *RULE_FILES, *RULE_DIRS)
+    code, listed = _gitcmd.run(root, "ls-tree", "-r", "--name-only", target, "--", *RULE_FILES, *RULE_DIRS)
     known = code == 0
     committed = {line for line in listed.splitlines() if line}
     names = sorted(local | committed)

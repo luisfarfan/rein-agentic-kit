@@ -331,7 +331,7 @@ def tests_observed(output) -> str:
 
 
 def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], env: dict = None,
-              run: Callable = _verify.run_one, fail_fast: bool = True, history_repo: str = "",
+              run: Callable = _verify.run_one, history_repo: str = "",
               skipped: dict = None, prepare: str = "", resolved: dict | None = None) -> dict:
     """Run `[(slot, command, configured)]` in order; after the first slot that is not ok, skip the rest.
 
@@ -404,8 +404,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         if entry["outcome"] != _verify.OUTCOME_OK:
             entry["errorLines"] = _verify.failure_lines(res.output)
             entry.update(_triage.capture_evidence(res.output))  # the excerpt may leave it out
-            if fail_fast:
-                stopped_by = slot
+            stopped_by = slot
         elif history_repo and not entry.get("reusedEvidence"):
             _cache.record_pass(history_repo, slot, configured, entry.get("runMs", res.elapsed_ms) / 1000.0)
         results[slot] = entry

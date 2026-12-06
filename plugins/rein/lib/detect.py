@@ -22,11 +22,11 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import threading
 
 import affected as _affected
 import gate_declared as _gate_declared
+import gitcmd as _gitcmd
 import integration_ready as _ready
 import risk as _risk
 
@@ -474,18 +474,10 @@ def _autodetect(root: str) -> dict:
     infra = _infra_files(root)
     if infra:
         base["subtypes"] = sorted(set(base["subtypes"]) | {"infra"})
-        base["infraFiles"] = infra
     return base
 
 
 # ------------------------------------------------------------------ resolve --
-
-
-def _capabilities() -> list[str]:
-    """Which of the optional tools are on this machine's PATH."""
-    import shutil
-
-    return [c for c in ("bd", "just", "git", "node", "python3") if shutil.which(c)]
 
 
 # ------------------------------------------------------- project boundary --
@@ -495,7 +487,6 @@ def _capabilities() -> list[str]:
 
 _CI_FILES = (".gitlab-ci.yml", ".circleci/config.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml", "Jenkinsfile")
 _HOOK_FILES = ("lefthook.yml", ".lefthook.yml", "lefthook.yaml", ".lefthook.yaml", ".pre-commit-config.yaml")
-_AGENT_FILES = ("AGENTS.md", "CLAUDE.md", ".claude", ".cursor")
 
 
 def _ci_files(root: str) -> list[str]:
@@ -515,12 +506,8 @@ def _ci_files(root: str) -> list[str]:
 def _hooks_path(root: str) -> str:
     """The repo's own `core.hooksPath` ("" when unset): the repository's config only, so a user's global
     setting is not mistaken for something the project ships. Read-only."""
-    try:
-        proc = subprocess.run(["git", "-C", root, "config", "--local", "--get", "core.hooksPath"],
-                              capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    value = proc.stdout.strip() if proc.returncode == 0 else ""
+    code, out = _gitcmd.run(root, "config", "--local", "--get", "core.hooksPath", timeout=10)
+    value = out.strip() if code == 0 else ""
     return "" if value in ("", ".git/hooks") else value
 
 
@@ -542,10 +529,6 @@ def _boundary(root: str, gate: dict) -> dict:
         "hooks": {"present": bool(hooks), "files": hooks},
         "queue": {"present": bool(queue)},
     }
-
-
-def _agent_files(root: str) -> list[str]:
-    return [f + ("/" if f.startswith(".") else "") for f in _AGENT_FILES if os.path.exists(os.path.join(root, f))]
 
 
 def _integration_branch(root: str, cfg: dict) -> dict:
@@ -709,8 +692,6 @@ def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
 
 # ------------------------------------------------------------------- states --
 
-STATES = ("detected", "declared", "verified", "unknown", "unavailable")
-
 
 def _states(result: dict) -> dict:
     """Each fact REIN reports, in one of five states: `detected` (inferred from files), `declared` (from
@@ -743,10 +724,10 @@ def _states(result: dict) -> dict:
         out[name] = ({"state": "detected", "files": found["files"]} if found["present"]
                      else {"state": "unavailable", "consequence": nothing})
     if boundary["queue"]["present"]:
-        out["certifier"] = {"state": "declared", "value": gate.get("integrationReady")}
+        out["certifier"] = {"state": "declared", "value": _ready.certifier({"gate": gate})["command"]}
     elif boundary["ci"]["present"]:
         out["certifier"] = {"state": "unknown", "consequence": "a pipeline exists but REIN does not read it: "
-                            "declare gate.integrationReady to name what certifies"}
+                            "declare gate.certifier to name what certifies"}
     else:
         out["certifier"] = {"state": "unavailable", "consequence": consequence.get("CI and integration queue", "")}
     if branch["name"]:
@@ -1112,8 +1093,8 @@ def resolve_strict(root: str = ".") -> dict:
 def resolve(root: str = ".", facts: bool = True) -> dict:
     """Full resolution with precedence applied. Never raises.
 
-    `facts` adds what REIN knows about the project around itself (`boundary`, `agentFiles`,
-    `integrationBranch`, `verified`, `unknown`). Those ask git and read the duration history -- a handful
+    `facts` adds what REIN knows about the project around itself (`boundary`,
+    `integrationBranch`, `verified`, `unknown`, `states`). Those ask git and read the duration history -- a handful
     of subprocesses -- which is nothing for one `rein context`, and too much for a driver that resolves the
     same tree many times a minute and reads only commands and config: it passes `facts=False`."""
     root = os.path.abspath(root)
@@ -1240,10 +1221,8 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         missing_commands.append("serve")
 
     result = {
-        "schema": 1,
         "root": root,
         "configFound": bool(cfg),
-        "configPath": os.path.join(root, CONFIG_NAME) if cfg else "",
         "stack": cfg.get("stack") or stack_override or auto["stack"],
         "subtypes": subtypes,
         "packageManager": auto.get("packageManager", ""),
@@ -1259,14 +1238,12 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         "ship": cfg.get("ship") if isinstance(cfg.get("ship"), dict) else {},
         # Gate tuning (env per worktree, affected tests, ...): read by gate_env / gate_run.
         "gate": cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {},
-        "capabilities": _capabilities(),
         "verifyPolicy": verify_policy,
     }
     if facts:
         boundary = _boundary(root, result["gate"])
         result.update({
             "boundary": boundary,
-            "agentFiles": _agent_files(root),
             "integrationBranch": _integration_branch(root, cfg),
             "verified": _verified(root, commands),
         })

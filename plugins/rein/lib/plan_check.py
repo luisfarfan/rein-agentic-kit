@@ -25,8 +25,8 @@ import re
 import plan as _plan
 import risk as _risk
 
-# D3: verbatim-identical to the four phrases embedded in loop.js's
-# buildPlanCheckPrompt lenses. Do not reword one without rewording the other.
+# Verbatim-identical to the four classes named in the rein-plan skill's critique step
+# (tests/test_plan_self_check.py pins both). Do not reword one without rewording the other.
 BLOCKING_CLASSES = (
     "a verification that cannot mechanically confirm the criteria it is attached to",
     "a criterion no command can check",
@@ -34,27 +34,6 @@ BLOCKING_CLASSES = (
     "a criterion that contradicts a stated decision",
 )
 
-# D3 asymmetry, recorded deliberately rather than fixed by adding a fifth
-# mechanical class (round-1 review finding 4): the loop's PlanCheck prompt
-# carries one lens this module does not decide. Unlike class 1 (a reused
-# Verification string) or class 3 (a missing/circular dependency), "the
-# whole suite where one file would prove it" has no fixed syntactic shape a
-# regex can honestly tell apart from a legitimately whole-suite-only
-# project's own test entry point -- it stays an agent judgement, on the
-# loop's side of the gate, on purpose. Pinned verbatim so a drift in either
-# copy is caught the same way BLOCKING_CLASSES already is.
-UNBOUNDED_VERIFICATION_LENS = (
-    "Verifications that are unbounded — a command that runs the whole suite "
-    "where one test or one file would prove the criterion, burning far more "
-    "context than the task needs."
-)
-LOOP_ONLY_LENSES = {
-    UNBOUNDED_VERIFICATION_LENS: (
-        "no regex can honestly tell a project whose only test entry point IS "
-        "the whole suite from a task that should have scoped its command -- "
-        "stays a semantic call for the loop's own PlanCheck agent"
-    ),
-}
 
 def _module_of(cmd: str) -> str:
     """The test module a scoped `python3 -m unittest <module>` names, or ""."""

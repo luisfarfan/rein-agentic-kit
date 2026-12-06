@@ -67,8 +67,6 @@ _JS_GLOBAL_RE = re.compile(r"^(package\.json|package-lock\.json|pnpm-lock\.yaml|
 _ALIASES = {"node": ("node", "typescript", "javascript", "ts", "js"), "python": ("python", "py")}
 _EXEC = {"pnpm": "pnpm exec", "yarn": "yarn", "bun": "bunx", "npm": "npx"}
 
-STRATEGIES = ("pytest", "vitest", "jest", "testOne", "full")
-
 # Files that plainly are not code: no test can depend on them through the mapper's reasoning. Nothing
 # else outside Python/JS sources qualifies (a manifest, a script or a data file can be a test's input).
 _NON_CODE_EXT = frozenset((".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".org", ".pdf",

@@ -222,11 +222,6 @@ class TestTheBoundary(ProjectFactsCase):
         self.assertEqual(facts["boundary"]["queue"], {"present": True})
         self.assertNotIn("CI and integration queue", self.whats(facts))  # a queue alone is a boundary
 
-    def test_agent_files_are_listed_by_presence(self):
-        repo = self.repo({"AGENTS.md": "x\n", ".cursor/rules": "x\n"})
-        self.assertEqual(repo.facts()["agentFiles"], ["AGENTS.md", ".cursor/"])
-        self.assertEqual(self.repo({"README.md": "x\n"}).facts()["agentFiles"], [])
-
 
 class TestNestedManifests(ProjectFactsCase):
     def test_a_rust_workspace_root_covers_its_crates(self):
@@ -344,10 +339,9 @@ class TestVerified(ProjectFactsCase):
 class TestTheOutputKeepsItsShape(ProjectFactsCase):
     def test_the_existing_keys_are_still_there_and_the_new_ones_are_added(self):
         facts = self.repo({"README.md": "x\n"}).facts()
-        for key in ("schema", "root", "stack", "commands", "commandSources", "missingCommands", "capabilities",
-                    "verifyPolicy", "gate", "boundary", "agentFiles", "integrationBranch", "unknown", "verified"):
+        for key in ("root", "stack", "commands", "commandSources", "missingCommands",
+                    "verifyPolicy", "gate", "boundary", "integrationBranch", "unknown", "verified"):
             self.assertIn(key, facts)
-        self.assertEqual(facts["schema"], 1)  # additive keys only: nothing reads the number to branch on it
         json.dumps(facts)
 
 
@@ -361,7 +355,7 @@ class TestTheDriverLookIsCheap(ProjectFactsCase):
             strict = detect.resolve_strict(repo.root)
         for result in (lean, strict):
             self.assertEqual(result["commands"]["test"], "cargo test")
-            for key in ("boundary", "agentFiles", "integrationBranch", "verified", "unknown"):
+            for key in ("boundary", "integrationBranch", "verified", "unknown"):
                 self.assertNotIn(key, result)
 
     def test_the_default_carries_the_facts(self):
