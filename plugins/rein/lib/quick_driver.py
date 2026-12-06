@@ -56,32 +56,6 @@ DEFAULT_MODELS = quota.DEFAULT_MODELS
 
 
 
-def track_new_files(workspace: str, changed: list) -> list:
-    """Mark the change's untracked files intent-to-add for the gate; returns them. Best effort.
-
-    `git add -N` records only the path. `untrack_new_files` removes the marks again,
-    so the agent's own staging and commit see the checkout exactly as before.
-    """
-    if not changed:
-        return []
-    git = ["git", "--literal-pathspecs", "-C", workspace]
-    try:
-        listed = subprocess.run([*git, "ls-files", "--others", "--exclude-standard", "-z", "--", *changed],
-                                capture_output=True, timeout=30, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    new = [os.fsdecode(name) for name in listed.split(b"\0") if name]
-    if new and subprocess.run([*git, "add", "-N", "--", *new], capture_output=True, timeout=30).returncode:
-        return []
-    return new
-
-
-def untrack_new_files(workspace: str, marked: list) -> None:
-    """Undo `track_new_files`: the files become untracked again, their content untouched."""
-    if marked:
-        subprocess.run(["git", "--literal-pathspecs", "-C", workspace, "reset", "-q", "--", *marked],
-                       capture_output=True, timeout=30)
-
 def run_git(path: str, *args: str) -> tuple:
     """`(returncode, stdout)` of `git -C path args`; `(127, "")` when git cannot run."""
     try:
@@ -475,22 +449,15 @@ def _load_record(workspace: str):
     return record, ""
 
 
-def _gate_notes(planned: dict, full_suite: bool, changed: list, cfg, commands: dict) -> list:
+def _gate_notes(planned: dict, changed: list, cfg, commands: dict) -> list:
     notes = []
-    info = planned.get("affected")
-    if full_suite:
-        notes.append("suite completa (`test`): el cambio toca rutas de riesgo y pasa a auditoría")
-    elif not (commands.get("test") or commands.get("testOne")):
-        notes.append("sin tests: el repo no define `test` ni `testOne`")
-    elif info is not None and info["mode"] == "none":
-        notes.append("sin tests relacionados")
-    elif info is not None and info["mode"] == "full":
-        if commands.get("test"):
-            notes.append("se ejecutó la suite completa (`test`, más lenta): %s" % info["reason"])
-        else:
-            notes.append("hace falta la suite completa (%s) y el repo no define `test`" % info["reason"])
-    elif info is not None:
-        notes.append("%d tests afectados" % len(info.get("targets") or []))
+    if not commands.get("test"):
+        notes.append("sin tests: el repo no define `test`")
+    for check in planned.get("covered") or []:
+        notes.append("%s: lo cubre la certificación de la integración (gate.certifier), no se corrió aquí" % check)
+    for check in planned.get("owed") or []:
+        notes.append("OWED: `Verification [full]: %s` no es un comando ejecutable: nada puede darlo por pasado"
+                     % check["command"])
     if len(changed) > cfg.large_change_files:
         notes.append("cambio grande (%d archivos, el aviso salta por encima de %d): "
                      "considera hacer un plan la próxima vez" % (len(changed), cfg.large_change_files))
@@ -943,9 +910,9 @@ def done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=veri
             say("nothing changed since the task started")
         return code
 
-    # 3. Light gate: lint, typecheck and the tests the change reaches (gate_run's task tier,
-    # the same as a ship task), cheap first and stopping at the first that fails. A change
-    # that goes to the audit runs the full suite instead of the affected tests.
+    # 3. The certification's checks, all of them (gate_run.requirements: the list `rein gate` runs and
+    # `rein status` asks for), cheap first and stopping at the first that fails. The evidence is logged as
+    # that gate's is, so a green `done` is a tree `rein status` stands for.
     resolved = _detect.resolve(workspace, facts=False)
     cfg = ship_decide.ShipConfig.from_flow_config(resolved)
     # Who may audit is the launching checkout's policy: an untracked config is not in this worktree.
@@ -974,35 +941,31 @@ def done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=veri
     needs_review = risky or bool(handoff)
     approved = needs_review and _standing_approval(workspace, change, record)
     pending = needs_review and not approved and rounds < AUDIT_MAX_ROUNDS
-    # New files are usually the change itself (a new test is the commonest quick task).
-    # Impact planners that refuse untracked inputs, such as proxima-api's Fast CI plan,
-    # would otherwise fall back to a full selection. The marks last only for the gate.
-    marked = track_new_files(workspace, changed)
+    base_cfg = _risk.base_config(workspace, record["base_sha"])
+    doc = _gate_run.read_plan(workspace, resolved, change, base_cfg)
     try:
-        try:
-            planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
-        except _gate_declared.ConfigError as error:  # a malformed gate.alwaysRun/areas/certifier: not a verdict
-            say("%s (not a verdict on the code: fix flow.config.json and run `rein quick done` again)" % error)
-            return 126
-        steps, skipped = list(planned["steps"]), dict(planned["skipped"])
-        full_suite = risky and pending and bool(commands.get("test"))
-        if full_suite:
-            steps = [st for st in steps if st[0] != "test"] + [("test", commands["test"], commands["test"])]
-            skipped.pop("test", None)
-        history = repo if _gate_cache.is_git(workspace) else ""
+        planned = _gate_run.plan(workspace, resolved, base=record["base_sha"], doc=doc,
+                                 repo=repo or _gate_env.repo_name_of(workspace),
+                                 covers=_ready.certifier(base_cfg if isinstance(base_cfg, dict) else resolved)["covers"])
+    except _gate_declared.ConfigError as error:  # a malformed gate.alwaysRun/areas/certifier: not a verdict
+        say("%s (not a verdict on the code: fix flow.config.json and run `rein quick done` again)" % error)
+        return 126
+    history = repo if _gate_cache.is_git(workspace) else ""
 
-        def budget(slot, configured):
-            return _gate_run.step_budget(history, slot, configured, commands, cfg.gate_timeout_seconds)
-        report = _gate_run.run_steps(workspace, steps, budget, env=gate_vars or None, run=run,
-                                     history_repo=history, skipped=skipped,
-                                     prepare=_gate_env.prepare_command(resolved, workspace, repo),
-                                     resolved=resolved)
-    finally:
-        untrack_new_files(workspace, marked)
+    def budget(slot, configured):
+        return _gate_run.step_budget(history, slot, configured, commands, cfg.gate_timeout_seconds)
+    report = _gate_run.run_steps(workspace, planned["steps"], budget, env=gate_vars or None, run=run,
+                                 history_repo=history, skipped=planned["skipped"],
+                                 prepare=_gate_env.prepare_command(resolved, workspace, repo),
+                                 resolved=resolved)
+    report.update(_gate_run.context(resolved, base_cfg, "", record["base_sha"], doc, gate_vars), tier="full",
+                  env=sorted(gate_vars), declared=planned["declared"])
+    if planned.get("covered"):
+        report["covered"] = planned["covered"]
     results = [_Slot(e) for e in report["results"].values()]
     outputs = {e["slot"]: "\n".join(e.get("errorLines") or []) for e in report["results"].values()}
     outcome = quick.verdict(results)
-    notes = _gate_notes(planned, full_suite, changed, cfg, commands)
+    notes = _gate_notes(planned, changed, cfg, commands)
     say(quick.summary(results, outputs, notes, audit_pending=pending))
     # The guard: the gate config untouched (unless the task asked for it) and every commit through
     # the repo's commit-msg hook. A breach is red, with its reason.
@@ -1034,10 +997,7 @@ def done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=veri
         verdict_code = 126
     else:
         verdict_code = 0
-    entry = dict(_gate_log.summarize(report), kind="quick", repo=repo, tier="task+full-suite" if full_suite else "task",
-                 env=sorted(gate_vars), affected=planned.get("affected"), base=record["base_sha"], exit=verdict_code)
-    if "declared" in planned:
-        entry["declared"] = planned["declared"]
+    entry = dict(_gate_log.summarize(report), kind="quick", repo=repo, base=record["base_sha"], exit=verdict_code)
     if problems or pending or broken:
         entry["guard"] = "; ".join(problems + pending + ([broken] if broken else []))[:600]
     if accepted:

@@ -101,7 +101,7 @@ class QuickLog(DoneCase):
         entries = gate_log.read(gate_log.root_log_path(self.ws))
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["kind"], "quick")
-        self.assertEqual(entries[0]["tier"], "task")
+        self.assertEqual(entries[0]["tier"], "full")  # the certification's checks: evidence `rein status` reads
         self.assertTrue(entries[0]["slots"])
 
 

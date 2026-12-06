@@ -110,9 +110,12 @@ rein quick report "<text or file>"
 rein quick done [<path or quick-<slug>>] [--accept-outside] [--accept-path <abs path>]... [--accept-commit <sha>]...
                  # run by the ORCHESTRATOR on "listo", from outside the agent's worktree (with no
                  # argument: the checkout it is run in, for a --here task). The agent's terminal and
-                 # its worktree are refused (exit 126). lint/typecheck plus the tests the change reaches
-                 # (gate.affected), stopping at the first failure, with gate.env;
-                 # a risky path runs the full suite instead, then an audit. Never commits or pushes.
+                 # its worktree are refused (exit 126). Runs every check the certification requires
+                 # (the list `rein gate` runs: lint, typecheck, build, the full test, gate.alwaysRun,
+                 # matched gate.areas), stopping at the first failure, with gate.env, and logs it as that
+                 # gate's evidence: after a green `done`, `rein status <workspace>` stands for that tree
+                 # (a check passed on that exact tree is reused). A risky path then gets an audit.
+                 # Never commits or pushes.
                  # --accept-outside: the owner has checked uncertain activity in another checkout.
                  # --accept-path / --accept-commit (repeatable): the owner's registered exit for a REAL
                  # change in a watched checkout that is another session's.
@@ -862,9 +865,10 @@ none` is the recorded waiver), for a line that looks like `Risk` and is not read
    matching several quicks is ambiguous and needs the path; with none given outside a quick, it needs
    exactly one — and only then the id. `watch` never rewrites a record that is fine.
 4. **Done.** On "listo" the orchestrator runs `rein quick done <workspace>` from outside that worktree
-   (the agent commits its work and reports; it cannot ask for the verdict on it: exit 126): lint, typecheck and the affected tests with
-   `gate.env` and `gate.prepare`. Only a change that touches a risky path (see "Risk") runs the full suite
-   and then an audit (a size alone does not). The outside-writes guard runs too. It never commits or
+   (the agent commits its work and reports; it cannot ask for the verdict on it: exit 126): every check
+   the certification requires (the list `rein gate` runs), with `gate.env` and `gate.prepare`, recorded as
+   evidence `rein status <workspace>` reads. Only a change that touches a risky path (see "Risk") then
+   gets an audit (a size alone does not). The outside-writes guard runs too. It never commits or
    pushes. Exit 0 green · 1 red or unresolved outside activity · 126 setup.
 5. **Close.** Once the work is integrated into `origin/<base>`, `rein quick close` removes the clean,
    integrated worktrees and their records (a `--here` task only loses

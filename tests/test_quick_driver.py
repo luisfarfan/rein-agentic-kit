@@ -668,11 +668,11 @@ CONFIG = {"commands": {"lint": LINT, "typecheck": TYPES, "test": SUITE, "testOne
           "ship": {"largeChangeFiles": 3}}
 
 
-def _result(slot, outcome="ok", code=0, output=""):
+def _result(slot, outcome="ok", code=0, output="", command="cmd"):
     # A test check that exits 0 with no output proves nothing (RED): a green test slot prints something.
     if not output and outcome == "ok" and slot in ("test", "testOne", "testIntegration"):
         output = "ok"
-    return verify.CommandResult(slot, "cmd", outcome != "not_invocable", outcome, code, [], 7,
+    return verify.CommandResult(slot, command, outcome != "not_invocable", outcome, code, [], 7,
                                 output=output)
 
 
@@ -685,7 +685,7 @@ class _Gate:
 
     def __call__(self, slot, command, cwd, timeout, configured=None):
         self.calls.append((slot, command, cwd, timeout, configured))
-        return self.results.get(slot) or _result(slot)
+        return self.results.get(slot) or _result(slot, command=command)
 
     def slots(self):
         return [c[0] for c in self.calls]
@@ -862,6 +862,36 @@ def _beyond_tidying(calls):
 
 
 class DoneGateTests(DoneCase):
+    # e2e D01: a green `quick done` ran the certification's checks and left evidence `rein status` accepts.
+    def status(self):
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            base = json.load(fh)["base_sha"]
+        rein = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins", "rein", "bin", "rein")
+        return subprocess.run([sys.executable, rein, "status", self.ws, "--base", base],
+                              capture_output=True, text=True)
+
+    def test_a_green_done_runs_every_required_check_and_rein_status_then_stands(self):
+        self.make_repo()
+        self.write("src/foo.ts", "v2\n")
+        self.write("src/new.test.ts", "new\n")  # an untracked file: the tree `done` judged is the tree as it is
+        before = self.status()
+        self.assertEqual(before.returncode, 1, before.stdout)
+        code, run, _ = self.done()
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
+        self.assertEqual([c[1] for c in run.calls][-1], SUITE, "the full suite, not the affected tests")
+        after = self.status()
+        self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+        self.write("src/foo.ts", "v3\n")  # and only for that tree
+        self.assertEqual(self.status().returncode, 1)
+
+    def test_a_red_done_does_not_stand(self):
+        self.make_repo()
+        self.write("src/foo.ts", "v2\n")
+        code, _, _ = self.done(run=_Gate({"test": _result("test", "failed", 1, "1 failed")}))
+        self.assertEqual(code, 1, self.text())
+        self.assertEqual(self.status().returncode, 1)
+
     def test_a_green_change_without_review_is_implemented_not_integrated(self):
         self.make_repo()
         self.write("src/foo.ts", "v2\n")
@@ -919,7 +949,7 @@ class DoneGateTests(DoneCase):
         self.assertEqual(code, 0)
         self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
         slot, command, cwd, timeout, configured = run.calls[2]
-        self.assertEqual((command, configured), ("make one src/foo.test.ts", ONE))
+        self.assertEqual((command, configured), (SUITE, SUITE))  # the certification's test check, not a selection
         self.assertEqual((cwd, timeout), (self.ws, 900.0))
         self.assertIn("verdict: green", self.text())
         self.assertEqual(_beyond_tidying(orca.calls), [])  # no audit, no Orca
@@ -972,22 +1002,20 @@ class DoneGateTests(DoneCase):
         self.assertIn("plan", self.text())
         self.assertEqual(_beyond_tidying(orca.calls), [])
 
-    def test_no_related_tests_is_said(self):
+    def test_a_file_no_test_reaches_still_runs_the_suite(self):
         self.make_repo()
         self.write("src/bar.ts", "v2\n")
         code, run, _ = self.done()
         self.assertEqual(code, 0)
-        self.assertEqual(run.slots(), ["lint", "typecheck"])
-        self.assertIn("sin tests relacionados", self.text())
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
 
-    def test_without_testone_the_suite_runs_once_and_says_so(self):
+    def test_without_testone_the_suite_runs_once(self):
         cfg = {"commands": {"test": SUITE}, "ship": CONFIG["ship"]}
         self.make_repo(config=cfg)
         self.write("src/foo.ts", "v2\n")
         code, run, _ = self.done()
         self.assertEqual(code, 0)
         self.assertEqual(run.slots(), ["test"])
-        self.assertIn("suite", self.text())
 
     def test_without_test_or_testone_it_says_no_tests_ran(self):
         cfg = {"commands": {"lint": LINT}, "ship": CONFIG["ship"]}
@@ -996,7 +1024,7 @@ class DoneGateTests(DoneCase):
         code, run, _ = self.done()
         self.assertEqual(code, 0)
         self.assertEqual(run.slots(), ["lint"])
-        self.assertIn("el repo no define `test` ni `testOne`", self.text())
+        self.assertIn("el repo no define `test`", self.text())
 
     def test_too_many_affected_tests_without_a_suite_says_so(self):
         cfg = {"commands": {"lint": LINT, "testOne": ONE}, "ship": CONFIG["ship"], "gate": {"affectedMax": 5}}
@@ -1061,12 +1089,12 @@ class DoneAuditTests(DoneCase):
         self.make_repo(**kw)
         self.write("src/auth/login.ts", "v2\n")
 
-    def test_a_standing_approval_runs_no_full_suite(self):
+    def test_a_standing_approval_launches_no_second_audit(self):
         self.risky()
         self.standing()
         code, run, orca = self.done(env=TERMINAL)
         self.assertEqual(code, 0, self.text())
-        self.assertNotIn(SUITE, [c[1] for c in run.calls])
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test"])  # the certification's checks still run
         self.assertEqual(orca.called("orchestration", "worker-start"), [])
 
     def test_risky_without_terminal_is_126(self):
@@ -1115,10 +1143,8 @@ class DoneAuditTests(DoneCase):
         orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
         code, run, _ = self.done(orca=orca, env=TERMINAL)
         self.assertEqual(code, 0)
-        # A risky change goes to the audit: the full suite runs first, instead of the affected tests.
         self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
         self.assertEqual(run.calls[2][1], SUITE)
-        self.assertIn("suite completa", self.text())
         [create] = orca.called("orchestration", "run-create")
         self.assertEqual(create[create.index("--objective") + 1], "rein quick quick-fix")
         [task] = orca.called("orchestration", "task-create")
@@ -1503,24 +1529,6 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
         self.assertIn("path:" + self.main, orca.launches()[0])
         self.assertEqual(self.record(self.main)["base"], "develop")
 
-
-
-class TrackNewFilesTests(unittest.TestCase):
-    def test_new_files_are_marked_for_the_gate_and_unmarked_after(self):
-        import subprocess as sp
-        with tempfile.TemporaryDirectory() as root:
-            sp.run(["git", "init", "-q", root], check=True)
-            for name in ("new_test.py", "notes[1].txt"):
-                with open(os.path.join(root, name), "w") as handle:
-                    handle.write("x\n")
-            marked = quick_driver.track_new_files(root, ["new_test.py", "notes[1].txt"])
-            self.assertEqual(sorted(marked), ["new_test.py", "notes[1].txt"])
-            status = sp.run(["git", "-C", root, "status", "--porcelain"], capture_output=True, text=True).stdout
-            self.assertIn(" A new_test.py", status)
-            quick_driver.untrack_new_files(root, marked)
-            status = sp.run(["git", "-C", root, "status", "--porcelain"], capture_output=True, text=True).stdout
-            self.assertIn("?? new_test.py", status)
-            self.assertEqual(quick_driver.track_new_files(root, []), [])
 
 
 if __name__ == "__main__":
