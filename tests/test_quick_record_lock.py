@@ -20,7 +20,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 
 import quick_driver  # noqa: E402
 import quick_inbox  # noqa: E402
-import ship_decide as sd  # noqa: E402
 from test_quick_driver import TERMINAL, DoneCase, _AuditOrca  # noqa: E402
 from test_quick_inbox import Case  # noqa: E402
 
@@ -29,15 +28,18 @@ class WatchVersusAsk(Case):
     def test_a_question_asked_while_the_watch_saves_its_alert_survives(self):
         asker = []
 
-        def config_mid_transaction(_resolved):
-            # The watch has read the record and decided to alert; the agent asks right now.
-            t = threading.Thread(target=quick_inbox.ask, args=(self.ws, "¿payload?"),
-                                 kwargs={"say": lambda _l: None})
-            t.start()
-            asker.append(t)
-            time.sleep(0.3)
-            return sd.ShipConfig()
-        with mock.patch.object(quick_inbox._sd.ShipConfig, "from_flow_config", side_effect=config_mid_transaction):
+        real_questions = quick_inbox.questions
+
+        def questions_mid_transaction(*args, **kw):
+            # The watch holds the record and is deciding to alert; the agent asks right now.
+            if not asker:
+                t = threading.Thread(target=quick_inbox.ask, args=(self.ws, "¿payload?"),
+                                     kwargs={"say": lambda _l: None})
+                t.start()
+                asker.append(t)
+                time.sleep(0.3)
+            return real_questions(*args, **kw)
+        with mock.patch.object(quick_inbox, "questions", side_effect=questions_mid_transaction):
             alert = quick_inbox.stall(self.ws, self.record(), 1.0 + 11 * 60)
         asker[0].join(5)
         self.assertIn("STALLED", alert)

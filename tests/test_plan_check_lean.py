@@ -140,16 +140,6 @@ class Units(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("implicit unit", found[0]["text"])
 
-    def test_the_path_helpers_agree_with_the_lane_scheduler(self):
-        import ship_decide
-        cases = [(["src/a/**"], ["src/b/**"]), (["src/a.py"], ["src/ab.py"]), (["src/**"], ["src/a/x.py"]),
-                 (["src/*/models.py"], ["src/b/x.py"]), (["**/*.py"], ["docs/x.md"]), ([], ["src/a/**"]),
-                 (["./src/a/**"], ["src/b/**"]), (["src/a/../b/x.py"], ["src/b/**"]),
-                 (["src/a/../c/x.py"], ["src/b/**"]), (["Src/A.py"], ["src/a.py"]), (["../o/x.py"], ["src/a.py"]),
-                 (["src/{a,b}/**"], ["src/c/**"]), (["tests/cash/**"], ["tests/cashier/**"])]
-        for a, b in cases:
-            self.assertEqual(plan.paths_overlap(a, b), ship_decide.paths_overlap(a, b), (a, b))
-
 
 class VerificationLines(unittest.TestCase):
     def test_prose_is_important_and_says_it_never_runs(self):
