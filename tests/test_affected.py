@@ -76,7 +76,13 @@ class TestPytest(Repo):
         with open(os.path.join(self.root, "src/app/catalog/requirements.py"), "w") as fh:
             fh.write("X = 1\n")
         out = self.compute(["src/app/catalog/requirements.py"])
-        self.assertNotEqual(out["mode"], "full", out.get("reason"))
+        self.assertNotIn("can affect every test", out.get("reason"))  # a module, not a manifest...
+        self.assertIn("no test is mapped to", out["reason"])  # ...and with no test of its own, the suite runs (C8)
+        os.makedirs(os.path.join(self.root, "tests/unit/catalog"), exist_ok=True)
+        with open(os.path.join(self.root, "tests/unit/catalog/test_requirements.py"), "w") as fh:
+            fh.write("def test_x(): pass\n")
+        out = self.compute(["src/app/catalog/requirements.py"])
+        self.assertEqual((out["mode"], out["targets"]), ("run", ["tests/unit/catalog/test_requirements.py"]))
         for path in ("requirements.txt", "requirements.in", "requirements-dev.txt"):
             self.assertEqual(self.compute([path])["mode"], "full", path)
 
@@ -324,9 +330,25 @@ class TestJs(Repo):
     def test_a_template_with_mapped_spec_files(self):
         cfg = {**self.NODE, "commands": {"test": "ng test"},
                "gate": {"affected": {"node": "npx ng test --watch=false --include {tests}"}}}
-        out = self.compute(["src/a.ts", "src/b.tsx"], cfg)
+        out = self.compute(["src/a.ts"], cfg)
         self.assertEqual(out["command"], "npx ng test --watch=false --include src/a.spec.ts")
-        self.assertEqual(self.compute(["src/b.tsx"], cfg)["mode"], "none")
+        # C8: a source file with no spec is not "no test is affected": the whole test command runs.
+        for changed in (["src/b.tsx"], ["src/a.ts", "src/b.tsx"]):
+            out = self.compute(changed, cfg)
+            self.assertEqual(out["mode"], "full")
+            self.assertIn("no test is mapped to (src/b.tsx)", out["reason"])
+        self.assertEqual(self.compute(["docs/guide.md"], cfg)["mode"], "none")
+
+    def test_C8_a_node_source_maps_to_the_test_folder(self):
+        """G04: `src/count.js` did not reach `test/count.test.js`, so a broken source passed the task gate."""
+        cfg = {**self.NODE, "commands": {"test": "node --test", "testOne": "node --test {target}"}}
+        for test in ("test/count.test.js", "tests/util/count.test.js", "src/util/__tests__/count.spec.js"):
+            self.write(test, "")
+        out = self.compute(["src/util/count.js"], cfg)
+        self.assertEqual(out["mode"], "run", out)
+        self.assertEqual(out["targets"], ["src/util/__tests__/count.spec.js", "test/count.test.js",
+                                          "tests/util/count.test.js"])
+        self.assertEqual(self.compute(["src/util/other.js"], cfg)["mode"], "full")
 
     def test_a_glued_flag_repeats_per_test_and_per_file_as_it_does_for_target(self):
         self.write("src/b.spec.tsx", "")

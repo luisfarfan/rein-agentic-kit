@@ -6,8 +6,8 @@
 `testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one check id (`full#2`). `certifier()` is the one
 reader of that key.
 It is used only as it is at an exact base already published on the integration branch
-(`resolve_branch`: `gate.integrationBranch`, else the remote's default branch, else the current
-branch; never a guess between two): config and scripts unchanged since that base. Every way it is
+(`resolve_branch`: `gate.integrationBranch`, else the remote's default branch, else the only local
+branch of a repo without a remote; never a guess between two): config and scripts unchanged since that base. Every way it is
 unavailable comes back with its reason, so no caller falls back in silence.
 """
 
@@ -21,6 +21,8 @@ import risk as _risk
 
 # Not a default: the one branch whose presence on the remote makes a different default ambiguous.
 AMBIGUITY_WITNESS = "develop"
+# `source` of a repo with no remote and no single local branch: only a declaration can name the branch.
+UNDECLARED = "undeclared"
 STATUS_UNSUPPORTED = 78
 STATUS_STATES = ("waiting", "held", "verifying", "integrated", "failed", "stalled", "unknown")
 TAIL = 300
@@ -65,13 +67,6 @@ def _branch_ref(branch):
     return branch if branch.startswith("refs/heads/") else "refs/heads/" + branch
 
 
-def _linked_worktree(git, root):
-    """Whether `root` is a linked worktree (its git dir is not the common one)."""
-    code, out = git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-    paths = out.splitlines()
-    return code == 0 and len(paths) == 2 and os.path.realpath(paths[0]) != os.path.realpath(paths[1])
-
-
 def _ref_exists(git, root, ref):
     return git(root, "rev-parse", "--verify", "--quiet", ref)[0] == 0
 
@@ -87,8 +82,8 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
     1. `gate.integrationBranch` of `config` (the parsed flow.config.json; read from `root` when None):
        source `config`;
     2. else the remote's default branch (`origin/HEAD`): source `remote-default`;
-    3. else, with no remote at all and `root` not a linked worktree, the branch checked out in `root`: source
-       `current`. A remote without a default, or a linked worktree, is `unresolved`.
+    3. else, with no remote at all, the only local branch: source `current`. Several local branches and none
+       declared is `undeclared`; a remote without a default is `unresolved`.
     A branch decided by 2 or 3 that is not `develop`, while `origin/develop` exists, is ambiguous (a
     repo that integrates on develop whose host default is main): `name` "" and source `ambiguous`,
     with the reason. Likewise a malformed declaration, or nothing to decide from (`unresolved`).
@@ -111,26 +106,24 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
         if code == 0 and head:
             name, source = (head[len("origin/"):] if head.startswith("origin/") else head), "remote-default"
         else:
-            # The checked-out branch is the project's only where nothing else could say: no remote, and not a
-            # worktree (a linked worktree's branch is its own). With a remote whose default is unknown it may
-            # be the change's own branch, which would make the change "integrated" against itself.
             remotes = git(root, "remote")[1].strip()
-            if remotes or _linked_worktree(git, root):
+            if remotes:
                 here = git(root, "rev-parse", "--abbrev-ref", "HEAD")[1].strip()
-                if (remotes and here and here not in ("HEAD", AMBIGUITY_WITNESS)
+                if (here and here not in ("HEAD", AMBIGUITY_WITNESS)
                         and _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS)):
                     return _unresolved("ambiguous", "both %s and %s exist on the remote; declare "
                                        "gate.integrationBranch" % (here, AMBIGUITY_WITNESS))
-                return _unresolved("unresolved", "%s; declare gate.integrationBranch" % (
-                    "the remote names no default branch (origin/HEAD is unset) and the checked-out branch may be "
-                    "the change's own" if remotes else
-                    "the branch checked out in a linked worktree is its own, not the project's"))
-            code, out = git(root, "rev-parse", "--abbrev-ref", "HEAD")
-            current = out.strip()
-            if code != 0 or not current or current == "HEAD":
-                return _unresolved("unresolved", "the remote names no default branch and no branch is checked out "
-                                                 "here; declare gate.integrationBranch")
-            name, source = current, "current"
+                return _unresolved("unresolved", "the remote names no default branch (origin/HEAD is unset) and the "
+                                   "checked-out branch may be the change's own; declare gate.integrationBranch")
+            # No remote: the only local branch is the project's. Several and none declared: nothing can say
+            # which, and the checked-out one may be the change's own.
+            heads = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")[1].split()
+            if not heads:  # not a git checkout, or no commit yet
+                return _unresolved("unresolved", "no remote and no branch here; declare gate.integrationBranch")
+            if len(heads) > 1:
+                return _unresolved(UNDECLARED, "this repository has no remote and %d local branches; declare "
+                                   "gate.integrationBranch" % len(heads))
+            name, source = heads[0], "current"
         if name != AMBIGUITY_WITNESS and _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS):
             return _unresolved("ambiguous", "both %s and %s exist on the remote; declare gate.integrationBranch"
                                % (name, AMBIGUITY_WITNESS))
@@ -138,6 +131,20 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
     if with_ref:
         ref = "origin/" + name if _ref_exists(git, root, "refs/remotes/origin/" + name) else name
     return {"name": name, "source": source, "reason": "", "ref": ref}
+
+
+def candidates(root, git=None):
+    """The branches that can be the integration branch without anyone's declaration: the remote's default and
+    `develop` when the remote has it, else the only local branch of a repo with no remote."""
+    git = git or (lambda root, *args: _gitcmd.run(root, *args, timeout=10))
+    found = resolve_branch(root, {}, git, with_ref=False)["name"]
+    names = {found} if found else set()
+    head = git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")[1].strip()
+    if head:
+        names.add(head[len("origin/"):] if head.startswith("origin/") else head)
+    if _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS):
+        names.add(AMBIGUITY_WITNESS)
+    return names
 
 
 def remote_tip(root, branch):
@@ -236,16 +243,18 @@ def resolve(root, base):
         return (), "the handoff check failed: %s: %s" % (type(error).__name__, _tail(error))
 
 
-def status(root, base, change):
-    """`(payload, branch, reason)`: what `<prefix> status <change>` says of a handed-off change (one
-    JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
+def status(root, base, change, head=""):
+    """`(payload, branch, reason)`: what `<prefix> status <change> [--head <sha>]` says of a handed-off change
+    (one JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
     `(None, branch, why not)`; exit 78 is "unsupported", for the caller's fallback. `branch` is the
-    integration branch the base's config names, "" when it could not be read."""
+    integration branch the base's config names, "" when it could not be read. With `head`, the certifier is
+    asked about that commit, and `certifies` says whether its answer is about it."""
     try:
         command, branch, _sha, why = _handoff(root, base)
         if not command:
             return None, branch, why
-        result = subprocess.run([*command, "status", change], cwd=Path(root).resolve(), timeout=30,
+        result = subprocess.run([*command, "status", change, *(("--head", head) if head else ())],
+                                cwd=Path(root).resolve(), timeout=30,
                                 capture_output=True, text=True)
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
         return None, "", "the status check failed: %s: %s" % (type(error).__name__, _tail(error))
@@ -261,6 +270,13 @@ def status(root, base, change):
     if not isinstance(payload, dict) or payload.get("state") not in STATUS_STATES + ("published",):
         return None, branch, "`status` printed an unknown state: %s" % _tail(json.dumps(payload)[:300])
     return payload, branch, ""
+
+
+def certifies(payload, head):
+    """Whether a certifier's `status` answer certifies the commit `head`: it says `integrated` or `published`
+    AND echoes that same commit in `head`. An answer about a change by name alone is about some other tree."""
+    return (isinstance(payload, dict) and payload.get("state") in ("integrated", "published")
+            and bool(head) and payload.get("head") == head)
 
 
 def fetch(root, branch):

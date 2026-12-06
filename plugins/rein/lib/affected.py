@@ -18,11 +18,13 @@ from flow.config.json, per language, or is detected:
 - a command template with `{tests}` (mapped test files, e.g. sibling
   `*.spec.ts`) or `{files}` (changed source files).
 - `testOne` (detected when only `commands.testOne` is known): mapped test files
-  (sibling `*.spec.*`/`*.test.*`, and the python mapping) through `testOne`.
+  (sibling `*.spec.*`/`*.test.*`, the same names under `test/`, `tests/` or `__tests__/`, and the
+  python mapping) through `testOne`.
 - `full` (the default for anything else): the `test` slot.
 
-Nothing selected runs nothing at task level (lint and typecheck still run).
-More than `affectedMax` files, a change to dependencies or test configuration,
+A change of files that are not source (prose, data) selects nothing and runs no test at task level
+(lint and typecheck still run). A changed source file the name mapper finds no test for runs the
+full `test` slot: "no test is affected" would be a guess. More than `affectedMax` files, a change to dependencies or test configuration,
 or a strategy that cannot be applied runs the full `test` slot instead.
 
 "Nothing selected" is an answer only about files the mapper can reason about: Python and JS/TS
@@ -215,8 +217,8 @@ def describe(resolved: dict, base: str = "") -> dict:
     if how in _MAPPER_BASED or "{tests}" in how:
         if maps_stack(resolved):
             return {"strategy": how, "unmapped": "selection",
-                    "text": "the task gate runs only the tests the change reaches (%s); "
-                            "a change that reaches none runs none" % how}
+                    "text": "the task gate runs only the tests the change reaches (%s); a changed source "
+                            "file no test is mapped to runs the whole suite" % how}
         return {"strategy": how, "unmapped": "full",
                 "text": "the task gate runs the whole suite unless every changed file is Python/JS source or "
                         "plainly not code (those select only the tests they reach)"}
@@ -280,7 +282,8 @@ def _read(path: str) -> str:
 # -- strategies ---------------------------------------------------------------
 
 def _pytest_targets(base: str, changed: list) -> tuple:
-    """`(targets, full_reason)` for python: full_reason is set when only the full suite will do."""
+    """`(targets, full_reason, orphans)` for python: full_reason is set when only the full suite will do;
+    `orphans` are the changed modules no test is named for and no test imports."""
     tests = _walk_tests(base, _is_py_test)
     test_set = set(tests)
     found = set()
@@ -288,7 +291,7 @@ def _pytest_targets(base: str, changed: list) -> tuple:
     for path in changed:
         name = posixpath.basename(path)
         if _py_global(name):
-            return [], "%s changed: it can affect every test" % path
+            return [], "%s changed: it can affect every test" % path, []
         if not path.endswith(".py"):
             continue
         if name == "conftest.py":
@@ -300,6 +303,7 @@ def _pytest_targets(base: str, changed: list) -> tuple:
                 found.add(path)
             continue
         modules.append(path)
+    reached = set()  # the modules some test is named for, or imports
     for path in modules:
         stem = posixpath.basename(path)[:-3]
         if stem == "__init__":
@@ -312,19 +316,27 @@ def _pytest_targets(base: str, changed: list) -> tuple:
                 return len(src_dirs & set(posixpath.dirname(t).split("/")))
             best = max(score(t) for t in named)
             found.update(t for t in named if score(t) == best)
-    dotted = [d for d in (_dotted(p) for p in modules) if d]
+            reached.add(path)
+    dotted = {p: _dotted(p) for p in modules if _dotted(p)}
     if dotted:
         for t in tests:
-            if t in found:
-                continue
             text = _read(os.path.join(base, t))
-            if any(_imports(text, d) for d in dotted):
+            hits = [p for p, d in dotted.items() if _imports(text, d)]
+            if hits:
                 found.add(t)
-    return sorted(found), ""
+                reached.update(hits)
+    return sorted(found), "", [p for p in modules if p not in reached]
 
 
-def _sibling_tests(base: str, changed: list) -> list:
-    found = set()
+_TEST_ROOTS = ("test", "tests", "__tests__")
+
+
+def _sibling_tests(base: str, changed: list) -> tuple:
+    """`(test files, orphans)`: each changed test file, and for each changed source file the tests named for
+    it: next to it (`x.spec.ts`, `x.test.js`, `test_x.py`, `__tests__/x.test.js`) or under a top-level
+    `test/`, `tests/` or `__tests__/` (flat, or mirroring the path below `src/`). `orphans` are the changed
+    source files none was found for."""
+    found, orphans = set(), []
     for path in changed:
         name = posixpath.basename(path)
         if _is_js_test(name) or _is_py_test(name):
@@ -335,11 +347,17 @@ def _sibling_tests(base: str, changed: list) -> list:
         stem, dot, ext = name.rpartition(".")
         if not dot:
             continue
-        for candidate in ("%s.spec.%s" % (stem, ext), "%s.test.%s" % (stem, ext), "test_%s.%s" % (stem, ext)):
-            rel = posixpath.join(directory, candidate) if directory else candidate
-            if os.path.isfile(os.path.join(base, rel)):
-                found.add(rel)
-    return sorted(found)
+        names = ("%s.spec.%s" % (stem, ext), "%s.test.%s" % (stem, ext), "test_%s.%s" % (stem, ext))
+        below = directory.split("/", 1)[1] if directory.startswith("src/") else ("" if directory == "src" else directory)
+        folders = [directory, posixpath.join(directory, "__tests__")]
+        for top in _TEST_ROOTS:
+            folders += [top, posixpath.join(top, below)]
+        mine = {posixpath.normpath(posixpath.join(folder, candidate)) for folder in folders for candidate in names}
+        mine = {rel for rel in mine if os.path.isfile(os.path.join(base, rel))}
+        found.update(mine)
+        if not mine and (name.endswith(".py") or name.endswith(_JS_EXT)):
+            orphans.append(path)
+    return sorted(found), orphans
 
 
 def _js_sources(base: str, changed: list) -> tuple:
@@ -530,6 +548,19 @@ def split_target_template(template: str) -> tuple[str, str] | None:
     return None
 
 
+def _mapped(base: str, changed: list) -> tuple:
+    """`(targets, full_reason, orphans)` of the name mapper: sibling and test-folder files, plus the python
+    mapping for `.py` files. A source file is an orphan only when neither finds it a test."""
+    targets, orphans = _sibling_tests(base, changed)
+    if any(p.endswith(".py") for p in changed):
+        py, why, py_orphans = _pytest_targets(base, changed)
+        if why:
+            return [], why, []
+        targets = sorted(set(targets) | set(py))
+        orphans = [p for p in orphans if not p.endswith(".py") or p in py_orphans]
+    return targets, "", orphans
+
+
 def _relative(changed: list, sub: str) -> list:
     if not sub:
         return [posixpath.normpath(p) for p in changed]
@@ -566,6 +597,13 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
         out.update(mode="run", command=command, configured=configured)
         return out
 
+    def orphaned(orphans):
+        """A changed source file no test is mapped to: "no test is affected" would be a guess."""
+        if orphans:
+            return full("%d changed source file(s) no test is mapped to (%s%s): the whole test command runs"
+                        % (len(orphans), ", ".join(orphans[:5]), ", ..." if len(orphans) > 5 else ""))
+        return None
+
     if how == "full":
         return full("no affected-test strategy for this repo (gate.affected)")
     if how in _MAPPER_BASED or "{tests}" in how:
@@ -578,16 +616,10 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
         one = commands.get("testOne") or ""
         if "{target}" not in one:
             return full("commands.testOne with {target} is not configured")
-        if how == "pytest":
-            targets, why = _pytest_targets(base, rel)
-        else:
-            targets, why = _sibling_tests(base, rel), ""
-            if any(p.endswith(".py") for p in rel):
-                py, why = _pytest_targets(base, rel)
-                targets = sorted(set(targets) | set(py))
+        targets, why, orphans = _pytest_targets(base, rel) if how == "pytest" else _mapped(base, rel)
         if why:
             return full(why)
-        return run(targets, expand(one, "{target}", targets), one)
+        return orphaned(orphans) or run(targets, expand(one, "{target}", targets), one)
     if how in ("vitest", "jest"):
         sources, why = _js_sources(base, rel)
         if why:
@@ -600,13 +632,10 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
         return run(sources, expand(template, "{files}", sources), template)
     if "{tests}" in how or "{files}" in how:
         if "{tests}" in how:
-            targets = _sibling_tests(base, rel)
-            if any(p.endswith(".py") for p in rel):
-                py, why = _pytest_targets(base, rel)
-                if why:
-                    return full(why)
-                targets = sorted(set(targets) | set(py))
-            return run(targets, expand(how, "{tests}", targets), how)
+            targets, why, orphans = _mapped(base, rel)
+            if why:
+                return full(why)
+            return orphaned(orphans) or run(targets, expand(how, "{tests}", targets), how)
         if any(not os.path.isfile(os.path.join(base, path)) for path in rel):
             return full("the affected-test command cannot represent removed or missing paths")
         return run(rel, expand(how, "{files}", rel), how)

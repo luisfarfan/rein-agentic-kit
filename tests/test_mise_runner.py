@@ -76,7 +76,7 @@ class TestMiseRunner(unittest.TestCase):
         """A mise file that declares no slot-matching task still reports the
         runner, and leaves the actual command slots to autodetection."""
         mise = "[tasks]\ndocs = \"mkdocs build\"\n"
-        with Project({"pyproject.toml": "[tool.ruff]\n", "mise.toml": mise}) as root:
+        with Project({"pyproject.toml": "[tool.ruff]\n[tool.pytest.ini_options]\n", "mise.toml": mise}) as root:
             r = detect.resolve(root)
         self.assertEqual(r["taskRunner"], "mise")
         self.assertEqual(r["commands"]["test"], "pytest -q")
@@ -86,14 +86,14 @@ class TestMiseRunner(unittest.TestCase):
 
     def test_malformed_mise_degrades_to_autodetect(self):
         garbage = "this is not { valid toml at all [[[\n"
-        with Project({"pyproject.toml": "[tool.ruff]\n", "mise.toml": garbage}) as root:
+        with Project({"pyproject.toml": "[tool.ruff]\n[tool.pytest.ini_options]\n", "mise.toml": garbage}) as root:
             r = detect.resolve(root)
         self.assertEqual(r["stack"], "python")
         self.assertEqual(r["commands"]["test"], "pytest -q")
         self.assertEqual(r["commandSources"]["test"], "autodetect")
 
     def test_unreadable_mise_does_not_raise(self):
-        with Project({"pyproject.toml": "[tool.ruff]\n"}) as root:
+        with Project({"pyproject.toml": "[tool.ruff]\n[tool.pytest.ini_options]\n"}) as root:
             mise_path = os.path.join(root, "mise.toml")
             os.makedirs(mise_path)  # a directory where a file is expected
             r = detect.resolve(root)  # must not raise

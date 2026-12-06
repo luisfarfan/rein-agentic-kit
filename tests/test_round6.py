@@ -317,7 +317,9 @@ class PlanChange(unittest.TestCase):
         self.assertEqual(report["tasks"], [])
 
     def test_no_change_named_says_to_name_one(self):
-        self.assertIn("--change", self.cli(self.tmp)["error"])
+        proc = subprocess.run([sys.executable, REIN, "plan", self.tmp], capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 126, proc.stdout + proc.stderr)  # C3: never read as "no plan"
+        self.assertIn("--change", proc.stdout + proc.stderr)
 
     def test_a_flat_plan_still_reads_without_a_change(self):
         flat = tempfile.mkdtemp()

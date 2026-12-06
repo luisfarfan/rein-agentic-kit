@@ -28,6 +28,7 @@ import detect as _detect
 import gitcmd as _gitcmd
 import integration_ready as _ready
 import plan as _plan
+import risk as _risk
 from version import VERSION
 
 EPISODE_DIR = ".rein/reviews"
@@ -160,6 +161,10 @@ class BaseRefused(Undeterminable):
     """An explicit `--base` that would hide changes REIN's own base shows."""
 
 
+class CannotTell(Undeterminable):
+    """Committed work cannot be told from history (no reference to compare HEAD with). Exit 126 everywhere."""
+
+
 def _git(root: str, *args: str) -> bytes:
     code, out = _gitcmd.run(root, *args, text=False, optional_locks=False)
     if code != 0:
@@ -208,27 +213,102 @@ def merge_base(root: str, base: str) -> tuple:
     return bases[0], head
 
 
-def review_base(root: str, override: str = "") -> str:
-    """The sha the change is judged from: the merge base of the integration branch and HEAD. `override`
-    (`--base`) is accepted when REIN cannot compute its own, or when it is that base or older: a later one
-    would hide the changes between them. Raises Undeterminable."""
+def has_work(root: str) -> bool:
+    """Whether the working tree holds anything that is not committed (REIN's and the agent tools' own aside)."""
+    for entry in _names(_git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")):
+        name = entry[3:]
+        if not _is_ours(name) and not name.startswith(_NOT_THE_CHANGE):
+            return True
+    return False
+
+
+def _declared_at(root: str, sha: str):
+    """The `gate.integrationBranch` flow.config.json declares at commit `sha`: a name, "" when it declares
+    none, None when that config cannot be parsed."""
+    cfg = _risk.base_config(root, sha)
+    if cfg is None:
+        return None
+    name = (cfg.get("gate") or {}).get("integrationBranch") if isinstance(cfg.get("gate"), dict) else None
+    return name.strip() if isinstance(name, str) else ""
+
+
+def _own_base(root: str) -> tuple:
+    """`(sha, branch, why, fatal)`: the base REIN computes by itself, "" with the reason when it cannot.
+    `fatal` marks a reason no `rein gate` can cure (exit 126), as opposed to "no branch is known".
+
+    The integration branch is the BASE's to name, never the change's: the remote's default (or the only local
+    branch) gives a first base, and what flow.config.json declares AT that base wins, recomputed once. The
+    working tree's own `gate.integrationBranch` is used only where nothing else can say, and then only when
+    the base it leads to declares the same branch (or it picks between the remote's own candidates)."""
+    independent = _ready.resolve_branch(root, {})
+    decided = independent if independent["name"] else _ready.resolve_branch(root)
+    if not decided["name"]:
+        return "", "", decided["reason"] or "no integration branch is known", decided["source"] == _ready.UNDECLARED
+    name = decided["name"]
+    try:
+        sha, head = merge_base(root, decided["ref"])
+        at_base = _declared_at(root, sha)
+        if at_base and at_base != name:
+            name, decided = at_base, _ready.resolve_branch(root, {"gate": {"integrationBranch": at_base}})
+            sha, head = merge_base(root, decided["ref"])
+            if _declared_at(root, sha) != at_base:
+                return "", name, ("gate.integrationBranch is declared inconsistently: the base of %s (%s) does "
+                                  "not declare %s" % (at_base, sha[:12], at_base)), True
+    except Undeterminable as exc:
+        return "", name, str(exc), False
+    if at_base is None:
+        return "", name, "flow.config.json at the base %s does not parse" % sha[:12], True
+    trusted = bool(independent["name"]) or name in _ready.candidates(root)
+    if not trusted and not at_base:
+        return "", name, ("gate.integrationBranch (%s) is declared by the change itself, not by the base it "
+                          "leads to (%s)" % (name, sha[:12])), False
+    upstream = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", "refs/remotes/" + decided["ref"])[0] == 0
+    if sha == head and not trusted:
+        return "", name, ("gate.integrationBranch names %s, the branch HEAD is the tip of, and nothing but this "
+                          "tree says so" % name), True
+    if sha == head and not upstream and not has_work(root):
+        # HEAD is the tip of the local integration branch and nothing upstream says what was already there:
+        # the commits that are the change cannot be told from the history they sit on.
+        return "", name, "HEAD is the tip of %s and no upstream reference exists to compare with" % name, True
+    return sha, name, "", False
+
+
+CANNOT_TELL = "cannot determine the change (%s): pass --base <sha> or declare gate.integrationBranch"
+
+
+def change_base(root: str, override: str = "", strict: bool = False) -> dict:
+    """`{"sha", "given", "branch"}`: the commit the change is judged from. REIN's own is the merge base of
+    the integration branch and HEAD; when that is HEAD itself, with no upstream reference, only uncommitted
+    work can be the change, and a clean tree is CannotTell.
+
+    `override` (`--base`) is accepted when REIN cannot compute its own, or when it is that base or older (a
+    later one would hide the changes between them); `given` says the caller chose it. An override that names
+    HEAD, where that is not REIN's own base, is refused when the tree is clean, and always when `strict`
+    (`rein status`): it would call everything committed "history". Raises Undeterminable; CannotTell is its
+    exit-126 kind."""
     root = os.path.abspath(root)
-    decided = _ready.resolve_branch(root)
-    mine, why = "", decided["reason"] or "no integration branch is known"
-    if decided["name"]:
-        try:
-            mine = merge_base(root, decided["ref"])[0]
-        except Undeterminable as exc:
-            why = str(exc)
+    mine, branch, why, fatal = _own_base(root)
     if not override:
         if not mine:
-            raise Undeterminable("REIN cannot compute the base (%s): pass --base <the ref the change started from>" % why)
-        return mine
+            raise (CannotTell if fatal else Undeterminable)(
+                CANNOT_TELL % why.replace("; declare gate.integrationBranch", "") if fatal else
+                "REIN cannot compute the base (%s): pass --base <the ref the change started from>" % why)
+        return {"sha": mine, "given": False, "branch": branch}
     chosen = resolve_commit(root, override)
+    if chosen == mine:  # REIN's own base, named: nothing is hidden
+        return {"sha": mine, "given": False, "branch": branch}
     if mine and chosen != mine and _gitcmd.run(root, "merge-base", "--is-ancestor", chosen, mine)[0] != 0:
         raise BaseRefused("--base %s is newer than the base REIN computes from %s (%s): a later base hides "
-                          "what changed in between" % (override, decided["name"], mine[:12]))
-    return chosen
+                          "what changed in between" % (override, branch, mine[:12]))
+    if chosen == resolve_commit(root, "HEAD") and (strict or not has_work(root)):
+        raise CannotTell(CANNOT_TELL % ("--base %s names HEAD, so every commit of the change would count as "
+                                        "history" % override))
+    return {"sha": chosen, "given": True, "branch": branch}
+
+
+def review_base(root: str, override: str = "") -> str:
+    """The sha of `change_base`."""
+    return change_base(root, override)["sha"]
 
 
 def required_changes(root: str, base: str) -> dict:
@@ -375,28 +455,38 @@ def record_review(
     return {**episode, "path": path}
 
 
-def latest_episode(root: str, change: str = "") -> dict | None:
+def _episodes(root: str) -> list:
+    """Every readable episode of this schema under `root`, oldest first (by its timestamped directory)."""
     base = os.path.join(os.path.abspath(root), EPISODE_DIR)
-    if not os.path.isdir(base):
-        return None
-    best = None
-    for entry in sorted(os.listdir(base)):
+    out = []
+    for entry in sorted(os.listdir(base)) if os.path.isdir(base) else ():
         path = os.path.join(base, entry, "episode.json")
-        if not os.path.isfile(path):
-            continue
         try:
             with open(path, encoding="utf-8") as fh:
                 episode = json.load(fh)
         except (OSError, json.JSONDecodeError):
             continue
-        if (change and episode.get("change") != change) or episode.get("schema") != EPISODE_SCHEMA:
-            continue
-        episode["path"] = path
-        best = episode  # sorted by timestamped dir name: the last one wins
-    return best
+        if isinstance(episode, dict) and episode.get("schema") == EPISODE_SCHEMA:
+            out.append(dict(episode, path=path))
+    return out
 
 
-def check_review(root: str, change: str = "", base: str = "") -> dict:
+def latest_episode(root: str, change: str = "") -> dict | None:
+    found = [e for e in _episodes(root) if not change or e.get("change") == change]
+    return found[-1] if found else None
+
+
+def bound_episode(root: str, base_sha: str) -> dict | None:
+    """The latest episode, of whatever change name, that is about THIS change: recorded from the same base,
+    and naming at least one file the change touches. `.rein/` is untracked and travels between branches, so
+    the last episode in a checkout may be another change's: it neither approves this one nor makes it stale."""
+    required = set(required_changes(root, base_sha)["files"])
+    found = [e for e in _episodes(root) if e.get("base") == base_sha and required & (
+        set(e.get("reviewed_files") or {}) | set(e.get("deleted_files") or []))]
+    return found[-1] if found else None
+
+
+def check_review(root: str, change: str = "", base: str = "", bound: bool = False) -> dict:
     """Does an APPROVED review still apply to the code as it is right now? The one rule every caller shares.
 
     Ways to fail, each reported explicitly rather than as a bare False: no review, not approved, an episode
@@ -406,8 +496,15 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
 
     The required files are judged from REIN's base (`review_base`); `base` is only an override of it.
 
+    `bound` (no change was named): only an episode that binds this change counts (`bound_episode`).
+
     `state` is one word: approved, stale, not_approved, undeterminable or missing."""
     episode = latest_episode(root, change)
+    if bound and episode is not None:
+        try:
+            episode = bound_episode(root, review_base(root, base))
+        except Undeterminable:
+            pass  # no base to bind by: the latest episode is judged, and comes out undeterminable below
     if episode is None:
         return {"ok": False, "reason": "no review episode recorded", "verdict": "", "stale": False, "changed": [],
                 "coverage": "missing", "state": "missing", "uncovered": [], "undeterminable": False,
@@ -468,6 +565,7 @@ def check_review(root: str, change: str = "", base: str = "") -> dict:
         "stale": stale,
         "changed": changed,
         "episode": episode.get("path", ""),
+        "episode_base": reviewed_base,
         "findings": _normalize_findings(episode.get("findings", [])),
         "coverage": coverage,
         "state": state,
@@ -518,9 +616,9 @@ EXIT_SETUP = 126
 
 # What a gate is made of: `testOne` and `serve` are never gate slots (a gate runs no custom slot).
 GATE_SLOTS = ("test", "lint", "typecheck", "build", "testIntegration")
-# Checks the project declared (`gate.alwaysRun`, `gate.areas`, a plan's `Verification [full]:`) count like a
-# slot: a red one is a red gate. gate_run names them `alwaysRun#<n>`, `areas:<glob>#<n>` and `full#<n>`.
-DECLARED_SLOT_PREFIXES = ("alwaysRun#", "areas:", "full#")
+# Checks the project declared (`gate.alwaysRun`, `gate.areas`, a plan's `Verification:` commands) count like a
+# slot: a red one is a red gate. gate_run names them `alwaysRun#<n>`, `areas:<glob>#<n>`, `full#<n>`, `verify#<n>`.
+DECLARED_SLOT_PREFIXES = ("alwaysRun#", "areas:", "full#", "verify#")
 
 
 def is_gate_slot(slot: str) -> bool:

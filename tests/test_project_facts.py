@@ -105,7 +105,7 @@ class TestTheMotiveShape(ProjectFactsCase):
         self.assertEqual(self.facts["commands"]["test"], "cargo test")
         nested = [u for u in self.facts["unknown"] if u["what"] == "nested Cargo.toml"]
         self.assertEqual(nested, [{"what": "nested Cargo.toml",
-                                   "consequence": "2 nested Cargo.toml are not run by `cargo test`"}])
+                                   "consequence": "2 nested Cargo.toml are not run by `cargo test`: crates/one, crates/two"}])
 
     def test_the_absence_of_ci_says_what_follows(self):
         ci = [u for u in self.facts["unknown"] if u["what"] == "CI and integration queue"]

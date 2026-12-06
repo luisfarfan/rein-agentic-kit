@@ -467,6 +467,11 @@ def plan_path(root: str, change: str = "", configured: str = "") -> str:
     return os.path.join(root, "tasks.md")
 
 
+# A templated plan.path with no change named: which plan judges the change is not known, and "no plan" would
+# read as "no declared risk". Every command that reads the plan exits 126 on it.
+NEEDS_CHANGE = "plan.path contains {change}: name the change (--change <name>)"
+
+
 def no_plan(change: str, path: str, error: str) -> dict:
     """The result of a plan that could not be read."""
     # Every key is present on every branch: a machine consumer cannot rely on a shape that appears and
@@ -491,7 +496,7 @@ def read_plan(root: str = ".", change: str = "", configured: str = "") -> dict:
     path = plan_path(root, change, configured)
 
     if not path:
-        return no_plan(change, path, "plan.path contains {change}: name the change (--change <name>) or pass --plan <file>")
+        return no_plan(change, path, NEEDS_CHANGE)
     if not os.path.exists(path):
         return no_plan(change, path, f"no plan at {path}")
 

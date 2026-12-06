@@ -3,7 +3,7 @@
 A gate asks "did the checks pass", and only the gate checks answer it. So a gate:
 
 - runs only `lint`, `typecheck`, `build`, `test`, `testIntegration`, the project's declared checks and
-  the plan's `Verification [full]:` commands, never `testOne` against a fake target, `serve`, or a
+  the plan's `Verification:` commands (task-tier and `[full]`), never `testOne` against a fake target, `serve`, or a
   custom slot: their result was ignored anyway, after paying for the run;
 - runs the cheap checks first and stops at the first one that does not pass,
   reporting the rest as `skipped`, so a lint error is not followed by a
@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
 import re
 import time
 from typing import Callable
@@ -33,6 +34,7 @@ import gate as _gate
 import gate_cache as _cache
 import gate_declared as _declared
 import gate_execution as _execution
+import gitcmd as _gitcmd
 import integration_ready as _ready
 import plan as _plan
 import risk as _risk
@@ -49,6 +51,7 @@ TEST_SLOTS = ("test", INTEGRATION)
 ALWAYS_RUN = "alwaysRun"
 AREAS = "areas"
 FULL = "full"
+VERIFY = "verify"  # a plan's task-tier `Verification:` command
 
 
 def call_with(fn: Callable, *args, **kw):
@@ -68,7 +71,7 @@ def normalized(command) -> str:
 
 
 def selected(only, check_id: str) -> bool:
-    """Whether `--only` (check ids, or a group name: `alwaysRun`, `areas`, `full`) names this check."""
+    """Whether `--only` (check ids, or a group name: `alwaysRun`, `areas`, `full`, `verify`) names this check."""
     return only is None or check_id in only or re.split(r"[#:]", check_id)[0] in only
 
 
@@ -106,15 +109,43 @@ def changed_since(root: str, base: str = ""):
         return None, "the changes since the base are not known (%s)" % exc
 
 
-def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None) -> dict:
-    """The change's plan. Where it is (`plan.path`) comes from the base's config when there is one: a change
-    does not get to point the requirement at a plan of its own choosing."""
+def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None, base: str = "") -> dict:
+    """The change's plan, as the requirement reads it. Where it is (`plan.path`) comes from the base's config
+    when there is one: a change does not get to point the requirement at a plan of its own choosing. Nor to
+    thin it: when the file exists at the commit `base`, each task's `Risk` and `Verification` lines there
+    still count (`with_base_plan`)."""
     configured = ((resolved or {}).get("plan") or {}).get("path", "")
     if isinstance(base_cfg, dict):
         configured = ((base_cfg.get("plan") or {}).get("path") or "") if isinstance(base_cfg.get("plan"), dict) else ""
     if _config_keys.problem(resolved):
         return _plan.no_plan(change, "", _config_keys.problem(resolved))
-    return _plan.read_plan(root, change=change, configured=configured)
+    doc = _plan.read_plan(root, change=change, configured=configured)
+    return with_base_plan(root, doc, base) if base and doc["path"] else doc
+
+
+def with_base_plan(root: str, doc: dict, base: str) -> dict:
+    """`doc` with the plan file as commit `base` has it merged in: a task keeps the union of its `Risk` tokens
+    and of its `Verification` lines, and a task only the base has stays (marked `fromBase`). Deleting a
+    `Risk:` or a `Verification [full]:` in the change removes nothing from what the change is judged by."""
+    rel = os.path.relpath(doc["path"], os.path.abspath(root))
+    if rel.startswith(".."):
+        return doc
+    code, text = _gitcmd.run(root, "show", "%s:./%s" % (base, rel.replace(os.sep, "/")))
+    if code != 0:
+        return doc  # the base has no such file
+    mine = {t["id"]: t for t in doc["tasks"]}
+    tasks = list(doc["tasks"])
+    for old in _plan.parse_tasks_md(text):
+        task = mine.get(old["id"])
+        if task is None:
+            tasks.append(dict(old, fromBase=True))
+            continue
+        merged = dict(task, risk=sorted(set(task.get("risk") or []) | set(old.get("risk") or [])))
+        have = {(v["tier"], normalized(v["raw"])) for v in task.get("verifications") or []}
+        merged["verifications"] = list(task.get("verifications") or []) + [
+            v for v in old.get("verifications") or [] if (v["tier"], normalized(v["raw"])) not in have]
+        tasks[tasks.index(task)] = merged
+    return dict(doc, tasks=tasks)
 
 
 def digest(value) -> str:
@@ -158,8 +189,9 @@ def requirements(root: str, resolved: dict, base: str = "", changed=None, doc: d
 
     every configured slot (`lint`, `typecheck`, `build`, `test`, `testIntegration`); every `gate.alwaysRun#n`;
     every `gate.areas` entry a file changed since `base` matches (all of them when the change is not known);
-    every `Verification [full]:` line of the plan's tasks for `repo`. A command already required by an
-    earlier check is not required twice: its line says `sameAs` that check. A `[full]` line that is not a
+    every `Verification:` line of the plan's tasks for `repo` that is a command (`verify#n`, or `full#n` for
+    a `[full]` line). A command already required by an earlier check is not required twice: a `[full]` line
+    says `sameAs` that check. A `[full]` line that is not a
     runnable command is `kind: "owed"`: nothing can run it, so nothing can ever stand for it.
     A check the declared certifier `covers` is `covered`: not run here, not owed, and `rein status` asks the
     certifier about it. Raises gate_declared.ConfigError."""
@@ -185,15 +217,20 @@ def requirements(root: str, resolved: dict, base: str = "", changed=None, doc: d
         for glob, found in _declared.match_areas(declared["areas"], known).items():
             for i, command in enumerate(declared["areas"][glob], 1):
                 add("%s:%s#%d" % (AREAS, glob, i), command, AREAS, files=found[:20])
-    n = 0
+    n = m = 0
     for task in (doc or {}).get("tasks") or []:
         if repo and task.get("repo") and task["repo"] != repo:
             continue
         for line in task.get("verifications") or []:
+            command = normalized(line.get("command")) if line.get("kind") == "command" else ""
             if line.get("tier") != "full":
+                # A task's own Verification: a command is required like any other check; a test path or id
+                # is a target of the test command, which the `test` check already runs whole.
+                if command:
+                    m += 1
+                    add("%s#%d" % (VERIFY, m), command, VERIFY, task=task.get("id"))
                 continue
             n += 1
-            command = normalized(line.get("command")) if line.get("kind") == "command" else ""
             if command:
                 add("%s#%d" % (FULL, n), command, FULL, task=task.get("id"))
             else:
@@ -292,9 +329,16 @@ def step_budget(repo: str, slot: str, configured: str, commands: dict, fallback:
     return budget
 
 
+def is_test_run(slot: str) -> bool:
+    """A check whose pass must show tests ran: the test slots (the task tier's selected tests run as `test`)
+    and the plan's `Verification` lines."""
+    return slot in TEST_SLOTS or slot.startswith((FULL + "#", VERIFY + "#"))
+
+
 def is_declared_slot(slot: str) -> bool:
-    """A step `gate.alwaysRun`, `gate.areas` or a plan's `[full]` line added, not one of the project's own slots."""
-    return slot.startswith((ALWAYS_RUN + "#", AREAS + ":", FULL + "#"))
+    """A step `gate.alwaysRun`, `gate.areas` or a plan's `Verification` line added, not one of the project's
+    own slots."""
+    return slot.startswith((ALWAYS_RUN + "#", AREAS + ":", FULL + "#", VERIFY + "#"))
 
 
 def execution_slot_of(execution: object, commands: dict, slot: str, configured: str) -> str:
@@ -313,7 +357,7 @@ def _skipped(slot: str, command: str, why: str) -> dict:
 
 
 # What a recognised runner prints when tests ran: unittest, pytest, jest, vitest, mocha, cargo, go, phpunit,
-# rspec. Anything else that printed something counts as ran, and is shown as "unrecognised runner".
+# rspec, node --test. Anything else that printed something counts as ran, and is shown as "unrecognised runner".
 _COUNTED = (
     re.compile(r"^Ran [1-9]\d* tests?\b", re.MULTILINE),
     re.compile(r"\b[1-9]\d* passed\b"),
@@ -322,6 +366,7 @@ _COUNTED = (
     re.compile(r"\b[1-9]\d* examples?, 0 failures"),
     re.compile(r"^test result: ok\. [1-9]\d* passed", re.MULTILINE),
     re.compile(r"^ok[ \t]+\S+[ \t]+\S+", re.MULTILINE),
+    re.compile(r"^(?:#|\u2139) tests [1-9]\d*\s*$", re.MULTILINE),
 )
 
 
@@ -399,19 +444,21 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         res = invoke(slot, command, configured, budget)
         entry = res.to_dict()
         entry["budgetSeconds"] = budget
-        if slot in TEST_SLOTS and res.outcome == _verify.OUTCOME_OK:
-            # A test check that exited 0 and ran no test: the fact is recorded whatever the runner (`rein
-            # status` reads it). A silent run, and cargo and go (whose exit code never says it), are not a
-            # pass either; the phrases of jest, vitest and pytest keep the gate's exit as it always was
-            # (`--passWithNoTests` stays green here, and does not stand in `rein status`).
-            zero = "silent" if not (res.output or "").strip() else \
-                _verify.zero_test_runner(res.output, res.output_head)
-            entry["zeroTests"] = bool(zero)  # always written for a test check that ran: `rein status` needs the key
+        if is_test_run(slot) and res.outcome == _verify.OUTCOME_OK:
+            # A test run that exited 0 and ran no test: the fact is recorded whatever the runner (`rein
+            # status` reads it). A silent test slot, and cargo, go, node --test and unittest (whose exit code
+            # never says it), are not a pass either; the phrases of jest, vitest and pytest keep the gate's
+            # exit of a test SLOT as it always was (`--passWithNoTests` stays green here, and does not stand
+            # in `rein status`). A plan's Verification line that selects no test proves nothing, whoever ran it.
+            zero = _verify.zero_test_runner(res.output, res.output_head)
+            if slot in TEST_SLOTS and not (res.output or "").strip():
+                zero = "silent"
+            entry["zeroTests"] = bool(zero)  # always written for a test run: `rein status` needs the key
             if zero:
                 entry["zeroRunner"] = zero
-            else:
+            elif slot in TEST_SLOTS:
                 entry["testsObserved"] = tests_observed(res.output)
-            if zero in ("cargo", "go", "silent"):
+            if zero and (zero != "other" or slot not in TEST_SLOTS):
                 entry["outcome"] = _verify.OUTCOME_PROVES_NOTHING
                 entry["error"] = ("the test command printed nothing: it proves no test ran" if zero == "silent"
                                   else "the test command ran no tests")

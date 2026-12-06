@@ -130,6 +130,7 @@ import gate_log as _gate_log  # noqa: E402
 import gate_run as _gate_run  # noqa: E402
 import gitcmd as _gitcmd  # noqa: E402
 import integration_ready as _ready  # noqa: E402
+import plan as _plan  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
 import project_brief as _project_brief  # noqa: E402
 import risk as _risk  # noqa: E402
@@ -269,11 +270,19 @@ def cmd_gate(argv: list[str]) -> int:
     base, change = _opt(argv, "base"), _opt(argv, "change")
     repo = _opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])
     try:  # where the plan is comes from the base's config: the change does not choose its own requirement
+        if base:
+            _gate.resolve_commit(resolved["root"], base)
         base_sha = _gate.review_base(resolved["root"], base)
-    except _gate.Undeterminable:
+    except _gate.BaseRefused:  # a driver's task base may sit on other tasks' work: the checks still run
+        base_sha = ""
+    except _gate.Undeterminable as exc:
+        if base or isinstance(exc, _gate.CannotTell):  # a --base that names nothing, or no change to judge
+            return _gate_setup(argv, resolved, str(exc), [])
         base_sha = ""
     base_cfg = _risk.base_config(resolved["root"], base_sha) if base_sha else None
-    doc = _gate_run.read_plan(resolved["root"], resolved, change, base_cfg)
+    doc = _gate_run.read_plan(resolved["root"], resolved, change, base_cfg, base_sha)
+    if doc["error"] == _plan.NEEDS_CHANGE and tier != "task":  # the task tier reads no plan
+        return _gate_setup(argv, resolved, doc["error"], [])
     certifier = _ready.certifier(base_cfg if isinstance(base_cfg, dict) else resolved)
     # The checks, cheap first, stopping at the first that does not pass (gate_run): everything the
     # certification requires, or with --tier task the declared subset.
@@ -337,13 +346,22 @@ def cmd_gate(argv: list[str]) -> int:
     serve = {"command": (resolved.get("commands") or {}).get("serve") or "",
              "url": _opt(argv, "url")}
 
+    # A task gate with nothing to run passes only when a real selection selected nothing (the change reaches
+    # no test, or the suite is deferred to the certifier). No command to select with is 126, never a pass.
+    nothing_selected = tier == "task" and (
+        (planned["affected"] or {}).get("mode") == "none" or
+        str(planned["skipped"].get("test") or "").startswith("deferred to the integration's certification"))
+
     def decide(with_review):
         return _gate.decide_gate(report, review=review if with_review else None, require_review=with_review,
                                  verify_policy=policy, serve=serve, render=render,
-                                 allow_empty=tier == "task" and "--keep-policy" not in argv)
+                                 allow_empty=nothing_selected and "--keep-policy" not in argv)
     checks = decide(False)  # what the log records: the review is judged from its episodes, not from this log
     decision = decide(True) if require_review else checks
     if (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
+            and planned["skipped"].get("test")):
+        decision["reason"] = "no gate command ran: %s -- nothing was verified" % planned["skipped"]["test"]
+    elif (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
             and not ((resolved.get("commands") or {}).get("test") or "").strip()):
         decision["reason"] = ("no test command resolves for this project (stack %s) -- set commands.test in "
                               "flow.config.json; nothing was verified, so nothing is proven" % (resolved.get("stack") or "unknown"))
@@ -372,7 +390,9 @@ def cmd_gate(argv: list[str]) -> int:
             print(f"    cause: {res['cause']}")
         elif res.get("executionState") and res.get("error"):
             print(f"    {res['error']}")
-        for line in res["outputHead"][:5]:
+        # A red check shows what failed (a runner names it last); any other shows how its output starts.
+        failed = [l for l in res.get("errorLines") or [] if l.strip()] if res["outcome"] == "failed" else []
+        for line in failed[-20:] or res["outputHead"][:5]:
             print(f"    | {line}")
     if "affected" in report:
         a = report["affected"]
@@ -443,6 +463,9 @@ def cmd_plan(argv: list[str]) -> int:
     if problem:
         print(problem)
         return _gate.EXIT_SETUP
+    if not wanted and _detect.read_plan(given or ".", change=change)["error"] == _plan.NEEDS_CHANGE:
+        print("rein plan: %s or pass --plan <file>" % _plan.NEEDS_CHANGE)
+        return _gate.EXIT_SETUP
     if "--check" not in argv and "--gate" not in argv:
         print(json.dumps(_detect.read_plan(given or ".", change=change, path=wanted), indent=2))
         return 0
@@ -503,6 +526,10 @@ def cmd_review(argv: list[str]) -> int:
             print(problem)
             return _gate.EXIT_SETUP
 
+        if _detect.read_plan(root, change=change)["error"] == _plan.NEEDS_CHANGE:
+            print(f"rein review {sub}: {_plan.NEEDS_CHANGE} -- the plan's Paths are part of what a review rests on")
+            return _gate.EXIT_SETUP
+
     if sub == "record":
         files = [f for f in _opt(rest, "files").split(",") if f.strip()]
         findings = [f for f in _opt(rest, "findings").split("|") if f.strip()]
@@ -535,6 +562,13 @@ def cmd_review(argv: list[str]) -> int:
         return 0
 
     if sub == "check":
+        try:
+            _gate.change_base(root, _opt(rest, "base"))
+        except _gate.CannotTell as exc:  # no change to judge: neither approved nor missing
+            print(f"gate NOT satisfied: {exc}")
+            return _gate.EXIT_SETUP
+        except _gate.Undeterminable:
+            pass  # check_review names it
         result = _gate.check_review(root, change, _opt(rest, "base"))
         coverage = result.get("coverage", "")
         if result["ok"]:
@@ -600,7 +634,7 @@ def _slot_detail(resolved: dict, slot: str, entry: dict) -> str:
         return f"median {passed['medianSeconds']:g}s over {passed['passes']} pass(es), last {passed['lastPassAt']}"
     if entry["state"] == "detected":
         return resolved["commandSources"].get(slot, "")
-    return entry.get("consequence", "") if entry["state"] == "unknown" else ""
+    return entry.get("consequence", "") if entry["state"] in ("unknown", "unavailable") else ""
 
 
 def cmd_context(argv: list[str]) -> int:
@@ -639,7 +673,7 @@ def cmd_context(argv: list[str]) -> int:
     print(f"  `rein` on PATH : {shutil.which('rein') or '(not on PATH -- call it via $CLAUDE_PLUGIN_ROOT/bin/rein)'}")
     print()
     print(f"  project root : {resolved['root']}")
-    print(f"  flow.config.json : {'found' if resolved['configFound'] else 'not found (using autodetect)'}")
+    print(f"  flow.config.json : {'found' if resolved['configFound'] else 'does not parse (nothing is read from it)' if os.path.isfile(os.path.join(resolved['root'], 'flow.config.json')) else 'not found (using autodetect)'}")
     print(f"  stack : {resolved['stack']}" + (f"  subtypes: {', '.join(resolved['subtypes'])}" if resolved["subtypes"] else ""))
     print(f"  package manager : {resolved['packageManager'] or '-'}")
     print(f"  task runner : {resolved['taskRunner'] or '-'}")

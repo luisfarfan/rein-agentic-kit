@@ -2,12 +2,13 @@
 
 A change is risky when the plan declares `Risk` on any task, OR a file changed since the base (or a
 `Paths:` glob of a task) falls in a path class built from the `Risk` vocabulary. The classes match
-file names as well as directories, case-insensitively, by word: `src/authz/policy.py`,
+file names as well as directories, by word, on NFKC-casefolded segments: `src/authz/policy.py`,
 `src/permissions.py`, `db/schema.sql` and `api/openapi.yaml` are risky; `author.py` and `block.py`
-are not. The project's `review.riskyPaths` globs ADD to the classes; an empty list removes nothing.
+are not. `pipeline` is matched by path shape (CI, hooks, flow.config.json, Dockerfile, `*.tf`). The project's `review.riskyPaths` globs ADD to the classes; an empty list removes nothing.
 
 `review.required` (`risk` | `always` | `never`) says whether `rein status` demands a review. Policy is
-read from the base, never from the change that asks for the waiver (`base_config`, `policy_changes`).
+read from the base, never from the change that asks for the waiver (`base_config`); any difference in
+flow.config.json between the base and the working tree (`config_changes`) makes the review required.
 A malformed value is a configuration error, never an ignored key: callers turn it into exit 126.
 Pure except `base_config`, which asks git.
 """
@@ -17,21 +18,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 
 import gitcmd
 import plan as _plan
 
 MODES = ("risk", "always", "never")
 DEFAULT = "risk"
-VOCABULARY = ("money", "persistence", "permissions", "concurrency", "contract", "irreversible")
-POLICY_KEYS = (("review", "required"), ("review", "riskyPaths"), ("plan", "path"), ("gate", "integrationBranch"),
-               ("gate", "certifier"))
+VOCABULARY = ("money", "persistence", "permissions", "concurrency", "contract", "irreversible", "pipeline")
 
 # class -> (words a path part must equal (or equal in the plural), stems it may start with)
 _CLASSES = {
     "permissions": (("auth", "authn", "authz", "perm", "permission", "acl", "rbac", "session", "token",
-                     "secret", "credential"), ("authoriz", "authenticat", "credential")),
-    "money": (("payment", "billing", "invoice", "charge", "refund", "price", "ledger"), ()),
+                     "secret", "credential", "oauth", "login", "password", "passwd", "jwt", "security",
+                     "crypto", "sso", "saml"), ("authoriz", "authenticat", "credential")),
+    "money": (("payment", "billing", "invoice", "charge", "refund", "price", "ledger", "stripe", "paypal",
+               "checkout", "payout", "wallet", "tax"), ()),
     "persistence": (("migration", "schema", "alembic", "prisma", "sql"), ("migrat",)),
     "concurrency": (("lock", "mutex", "queue", "worker"), ("concurren",)),
     "contract": (("openapi", "swagger", "proto", "graphql", "contract"), ()),
@@ -40,16 +42,34 @@ _CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 _LOCKFILE = re.compile(r"(^|[-_.])lock(\.json|\.ya?ml|\.toml)?$", re.IGNORECASE)
 
 
+def _segments(path: str) -> list:
+    """The path's segments in compatibility form (NFKC: a full-width `ａｕｔｈ` is `auth`), case kept."""
+    return [part for part in re.split(r"[/\\]", unicodedata.normalize("NFKC", str(path or ""))) if part]
+
+
 def _words(path: str) -> set:
-    """The lower-cased words of a path: every part split on punctuation, and again on case
+    """The case-folded words of a path: every segment split on punctuation, and again on case
     (`authService.ts` -> authservice, auth, service, ts). A lockfile's own `lock` is not a word."""
     words = set()
-    for part in re.split(r"[/\\]", path):
+    for part in _segments(path):
         for chunk in re.split(r"[^A-Za-z0-9]+", part):
-            if chunk and not (chunk.lower() == "lock" and _LOCKFILE.search(part)):
-                words.add(chunk.lower())
-                words.update(w.lower() for w in _CAMEL.findall(chunk))
+            if chunk and not (chunk.casefold() == "lock" and _LOCKFILE.search(part)):
+                words.add(chunk.casefold())
+                words.update(w.casefold() for w in _CAMEL.findall(chunk))
     return words
+
+
+def _is_pipeline(path: str) -> bool:
+    """Whether a path is what builds, checks or ships the project: CI definitions, commit hooks, REIN's own
+    policy file, container and infrastructure definitions."""
+    parts = [p.casefold() for p in _segments(path)]
+    for i, part in enumerate(parts):
+        if ((part == ".github" and parts[i + 1:i + 2] == ["workflows"]) or part in (".circleci", ".husky", ".lefthook")
+                or part.startswith((".gitlab-ci", "lefthook.", ".lefthook.", ".pre-commit-config", "jenkinsfile",
+                                    "dockerfile"))
+                or part == "flow.config.json" or part.endswith((".tf", ".tfvars", ".dockerfile"))):
+            return True
+    return False
 
 
 def classes_of(path: str) -> list:
@@ -60,7 +80,7 @@ def classes_of(path: str) -> list:
         if any(w in exact or (w.endswith("s") and w[:-1] in exact) or (w.endswith("es") and w[:-2] in exact)
                or any(w.startswith(s) for s in stems) for w in words):
             out.append(name)
-    return out
+    return out + (["pipeline"] if _is_pipeline(path) else [])
 
 
 def glob_classes(glob: str) -> list:
@@ -139,16 +159,21 @@ def work_config(root: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _at(cfg: dict, path: tuple):
-    for key in path:
-        cfg = cfg.get(key) if isinstance(cfg, dict) else None
-    return cfg
-
-
-def policy_changes(base_cfg: dict, work_cfg: dict) -> list:
-    """The policy keys (`review.required`, `review.riskyPaths`, `plan.path`, `gate.integrationBranch`, `gate.certifier`) the
-    working tree's config sets differently from the base's."""
-    return [".".join(p) for p in POLICY_KEYS if _at(base_cfg or {}, p) != _at(work_cfg or {}, p)]
+def config_changes(base_cfg: dict, work_cfg: dict) -> list:
+    """The keys (`commands.test`, `gate.alwaysRun`, `review.required`...) the working tree's flow.config.json
+    sets differently from the base's: every one of them is policy the change would be judged by."""
+    base_cfg, work_cfg = base_cfg or {}, work_cfg or {}
+    out = []
+    for key in sorted(set(base_cfg) | set(work_cfg)):
+        old, new = base_cfg.get(key), work_cfg.get(key)
+        if old == new:
+            continue
+        if isinstance(old or {}, dict) and isinstance(new or {}, dict):
+            old, new = old or {}, new or {}
+            out += ["%s.%s" % (key, sub) for sub in sorted(set(old) | set(new)) if old.get(sub) != new.get(sub)]
+        else:
+            out.append(key)
+    return out
 
 
 # -------------------------------------------------------------------- plan --

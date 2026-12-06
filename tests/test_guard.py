@@ -417,7 +417,10 @@ class QuickAuthorization(DoneCase):
         self.write("src/foo.ts", "v2\n")
         self.write("flow.config.json", json.dumps({"commands": {"test": "echo ok"}}))
         code, _, _ = self.done()
-        self.assertEqual(code, 0, self.text())
+        # The guard lets it through (not 1); the change to the config is `pipeline` risk and is audited (C13),
+        # which this test has no Orca terminal for.
+        self.assertEqual(code, 126, self.text())
+        self.assertIn("Setup tabs", self.text())
 
 
 class HookExitCodes(unittest.TestCase):

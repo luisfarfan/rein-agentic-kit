@@ -90,7 +90,7 @@ class Reading(unittest.TestCase):
 
     def test_the_gate_decision_counts_declared_slots_like_slots(self):
         self.assertEqual(gate.DECLARED_SLOT_PREFIXES,
-                         (gate_run.ALWAYS_RUN + "#", gate_run.AREAS + ":", gate_run.FULL + "#"))
+                         (gate_run.ALWAYS_RUN + "#", gate_run.AREAS + ":", gate_run.FULL + "#", gate_run.VERIFY + "#"))
 
         def decide(**results):
             return gate.decide_gate({"results": results}, allow_empty=False)
@@ -153,6 +153,9 @@ class Project(unittest.TestCase):
         _git(self.root, "add", "-A")
         _git(self.root, "commit", "-q", "-m", "base")
         self.base = _git(self.root, "rev-parse", "HEAD")
+        # The base is published: without a reference to compare with, a clean tree is "cannot determine".
+        _git(self.root, "update-ref", "refs/remotes/origin/" + _git(self.root, "rev-parse", "--abbrev-ref", "HEAD"),
+             "HEAD")
 
     def write(self, rel, body):
         path = os.path.join(self.root, rel)

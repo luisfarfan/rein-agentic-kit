@@ -112,6 +112,8 @@ class _Git:
             return (1, "") if self.exclude is None else (0, self.exclude + "\n")
         if args[:2] == ("rev-parse", "--abbrev-ref"):
             return 0, self.branch + "\n"
+        if args[:1] == ("for-each-ref",):
+            return 0, "".join(b + "\n" for b in sorted(self.local_refs))
         if args == ("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"):
             return (1, "") if self.origin_head is None else (0, self.origin_head + "\n")
         if args[:3] == ("rev-parse", "--verify", "--quiet"):
@@ -317,7 +319,7 @@ class StartTests(DriverCase):
 
     def test_without_origin_head_the_checked_out_branch_is_the_base(self):
         git = _Git(branch="main")  # was: the fixture's checkout said develop while no develop existed
-        git.local_refs = set()
+        git.local_refs = {"main"}
         git.remote_refs = {"main"}
         code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
@@ -1516,9 +1518,15 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
 
     def test_a_worktree_task_from_a_linked_worktree_finds_its_repo(self):
         orca = _Orca(self.repos, _limits(10, 10), worktree_path=self.linked)
-        code = quick_driver.start_quick("otra cosa", repo="", cwd=self.linked, agent="claude", model="sonnet",
-                                        client=OrcaClient(executable="ORCA", runner=orca), fetch=self.fetch,
-                                        now=lambda: 1.0, say=self.out.append)
+
+        def start(**kw):
+            return quick_driver.start_quick("otra cosa", repo="", cwd=self.linked, agent="claude", model="sonnet",
+                                            client=OrcaClient(executable="ORCA", runner=orca), fetch=self.fetch,
+                                            now=lambda: 1.0, say=self.out.append, **kw)
+        # No remote and two local branches (the repo's and the worktree's): nothing says which integrates.
+        self.assertEqual(start(), 2, self.out)
+        self.assertIn("gate.integrationBranch", self.out[-1])
+        code = start(base=self.g(self.main, "rev-parse", "--abbrev-ref", "HEAD").strip())
         self.assertEqual(code, 0, self.out)
         argv = orca.launches()[0]
         self.assertEqual(argv[argv.index("--repo") + 1], "id:r1")

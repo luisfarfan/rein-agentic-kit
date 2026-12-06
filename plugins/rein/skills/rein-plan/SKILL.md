@@ -90,7 +90,7 @@ Usage: `/rein:rein-plan <change-name> [description]`
   `rein status` exits 1 until a gate passed that exact command.
 - `Unit:` groups tasks of one repo that share context: one native implementer, one gate after its
   last task (Ship still starts a worker per task). No `Unit`: the repo is one sequential unit.
-- `Risk:` (`money`, `persistence`, `permissions`, `concurrency`, `contract`, `irreversible`) on a
+- `Risk:` (`money`, `persistence`, `permissions`, `concurrency`, `contract`, `irreversible`, `pipeline`) on a
   task that touches one: it needs an independent audit.
 - A contract others consume: the producer's Verification is a contract test; with the area's
   integration (`gate.areas`) it unblocks the consumers. `Gate: full` is an explicit exception, not

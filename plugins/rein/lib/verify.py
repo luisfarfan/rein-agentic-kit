@@ -51,6 +51,11 @@ _SETUP_FAILURE_PATTERNS = (
     ("command not found", re.compile(r"\bcommand not found\b", re.IGNORECASE)),  # `poetry run <missing>`
     ("missing script", re.compile(r"missing script", re.IGNORECASE)),  # `npm run <missing-script>`
     ("script not found", re.compile(r'command ".*?" not found', re.IGNORECASE)),  # `yarn <missing-script>`
+    # A version manager's shim that has no toolchain to hand over to (mise, asdf, pyenv, rbenv, nodenv, volta):
+    # the tool never started, whatever exit code the shim chose.
+    ("toolchain shim", re.compile(r"^(?:mise ERROR\b|asdf: No (?:version|preset)|No (?:preset )?version (?:is set|installed) "
+                                  r"for (?:command|shim)|(?:pyenv|rbenv|nodenv): .*(?:command not found|is not installed)"
+                                  r"|Volta error:)", re.MULTILINE)),
 )
 
 
@@ -115,12 +120,22 @@ _CARGO_RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed;", r
 _GO_PACKAGE = re.compile(r"^(?:ok|FAIL|\?)[ \t]+\S+[ \t]+.*$", re.MULTILINE)
 _GO_NOTHING = ("[no test files]", "[no tests to run]")
 _GO_FILTER_WARNING = "testing: warning: no tests to run"
+# `node --test` (TAP `# tests 0`, spec reporter `ℹ tests 0`) and Python unittest (`Ran 0 tests`, and the
+# `NO TESTS RAN` line of 3.12+, which exits 5 by itself; older ones exit 0).
+_NODE_TESTS = re.compile(r"^(?:#|\u2139) tests (\d+)\s*$", re.MULTILINE)
+_UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+_UNITTEST_NONE = re.compile(r"^NO TESTS RAN\b", re.MULTILINE)
 
 
 def _zero_runner(output) -> str:
-    """"cargo" or "go" when `output` is that runner's own zero-test summary, else ""."""
+    """"cargo", "go", "node" or "unittest" when `output` is that runner's own zero-test summary, else ""."""
     if not isinstance(output, str) or not output:
         return ""
+    for name, counts in (("node", _NODE_TESTS.findall(output)), ("unittest", _UNITTEST_RAN.findall(output))):
+        if counts:
+            return name if all(int(n) == 0 for n in counts) else ""
+    if _UNITTEST_NONE.search(output):
+        return "unittest"
     results = _CARGO_RESULT.findall(output)
     if results:
         return "cargo" if all(int(passed) + int(failed) == 0 for passed, failed in results) else ""
@@ -134,7 +149,8 @@ def _zero_runner(output) -> str:
 
 
 def selected_no_tests(output) -> bool:
-    """Whether a run that exited 0 selected no test at all, by what cargo (libtest) or go prints.
+    """Whether a run that exited 0 selected no test at all, by what cargo (libtest), go, `node --test` or
+    Python unittest prints (every `tests N` / `Ran N tests` summary counts 0).
 
     cargo: every `test result:` line (one per test binary and doctest run) counts no passed or failed
     test (`0 passed; 0 failed`, a filter that matched nothing or only `#[ignore]`d tests); without a
@@ -158,8 +174,9 @@ _SUMMARY_ZERO = (
 
 
 def zero_test_runner(output, head=()) -> str:
-    """Which signal says a run that exited 0 ran no test: "cargo" or "go" (line-anchored summaries over the
-    whole output), "other" (the summary lines of jest, vitest and pytest in the first lines), or ""."""
+    """Which signal says a run that exited 0 ran no test: "cargo", "go", "node" or "unittest" (line-anchored
+    summaries over the whole output), "other" (the summary lines of jest, vitest and pytest in the first
+    lines), or ""."""
     runner = _zero_runner(output)
     if runner:
         return runner

@@ -30,6 +30,7 @@ import gate_log as _gate_log
 import gate_run as _gate_run
 import gitcmd as _gitcmd
 import integration_ready as _ready
+import plan as _plan
 import risk as _risk
 
 EXIT_STANDS = 0
@@ -72,8 +73,8 @@ def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> d
         return {"state": "undeterminable", "checks": [], "reason": "git cannot give the tree state here (not a git checkout?)"}
     if not ((cfg.get("commands") or {}).get("test") or "").strip() or not reqs:
         return {"state": "undeterminable", "checks": [],
-                "reason": "no test command resolves for this project (stack unknown): set commands.test in "
-                          "flow.config.json"}
+                "reason": "no test command resolves for this project (stack %s): set commands.test in "
+                          "flow.config.json" % (cfg.get("stack") or "unknown")}
     # A task-tier run is a partial run: it never stands for the repo, whatever it happened to run.
     entries = sorted((e for e in _gate_log.read(_gate_log.root_log_path(root))
                       if _usable(e) and e.get("tier") != "task"),
@@ -132,16 +133,25 @@ def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> d
     return {"state": state, "checks": checks, "reason": "; ".join(problems[:8])}
 
 
-def _certify(root: str, change: str, base_sha: str, verification: dict) -> dict:
-    """The checks the declared certifier covers are not required to run here: it is asked, with its own
-    `status` verb, and only `integrated`/`published` counts. Anything else (pending, queued, unknown, not
-    reachable) is `certifier: <state>`, not observed, and the change is not yet certified."""
+def _certify(root: str, change: str, base_sha: str, head: str, verification: dict) -> dict:
+    """The checks the declared certifier covers are not required to run here: it is asked about THIS commit
+    (`status <change> --head <sha>`), and its answer counts only when it says `integrated`/`published` and
+    echoes the same `head`. Anything else (pending, unknown, another commit, a working tree with uncommitted
+    work, not reachable) is `certifier: <state>`, not observed, and the change is not yet certified."""
     covered = [c for c in verification["checks"] if c["state"] == "covered"]
     if not covered:
         return verification
-    payload, _branch, why = _ready.status(root, base_sha, change) if base_sha else (None, "", "no base is known")
+    if not base_sha or not head:
+        payload, why = None, "no base is known" if head else "no commit is checked out"
+    elif _gate.has_work(root):
+        payload, why = None, "the working tree has changes no certifier has seen"
+    else:
+        payload, _branch, why = _ready.status(root, base_sha, change, head)
     said = (payload or {}).get("state") or ""
-    ok = said in ("integrated", "published")
+    ok = _ready.certifies(payload, head)
+    if said and not ok and said in ("integrated", "published"):
+        said += " for %s, not for this head %s" % (
+            str(payload["head"])[:12] if payload.get("head") else "a change by name (it echoed no head)", head[:12])
     for c in covered:
         c.update(state="certified" if ok else "not_observed",
                  reason="certifier: %s" % (said if said else "unreachable (%s)" % (why or "no state")))
@@ -163,15 +173,16 @@ def _review_required(root: str, cfg: dict, base_sha: str, base_cfg, changed, doc
     if problems:
         return {"undeterminable": "invalid configuration: " + "; ".join(problems)}
     out = {"requirement": policy["mode"], "policyFrom": "base" if base_sha else "working tree (no base)"}
-    changes = _risk.policy_changes(base_cfg, _risk.work_config(root)) if base_sha and isinstance(base_cfg, dict) else []
+    if policy["mode"] == "never" and base_sha:  # only the base waives, and it waives everything
+        return dict(out, required=False, why="review.required: never")
+    changes = _risk.config_changes(base_cfg, _risk.work_config(root)) if base_sha and isinstance(base_cfg, dict) else []
     if changes:
-        return dict(out, required=True, why="the change modifies %s: a change does not waive its own review"
-                    % ", ".join(changes))
+        return dict(out, required=True, why="the change modifies flow.config.json (%s): a change does not write "
+                    "the policy or the checks it is judged by" % ", ".join(changes[:8]))
     if policy["mode"] == "always":
         return dict(out, required=True, why="review.required: always")
     if policy["mode"] == "never":
-        return dict(out, required=bool(not base_sha), why="review.required: never" if base_sha else
-                    "no base: review.required: never is read from the change itself")
+        return dict(out, required=True, why="no base: review.required: never is read from the change itself")
     plan_text = ""
     if doc.get("exists"):
         try:
@@ -204,11 +215,11 @@ def _review_required(root: str, cfg: dict, base_sha: str, base_cfg, changed, doc
 
 
 def _review(root: str, change: str, base_arg: str, **ctx) -> dict:
-    result = _gate.check_review(root, change, base_arg)
-    episode = _gate.latest_episode(root, change) or {}
+    # With no change named, only an episode that binds this change counts: another change's is not this one's.
+    result = _gate.check_review(root, change, base_arg, bound=not change)
     out = {
         "state": result["state"], "coverage": result.get("coverage"),
-        "reviewer": result.get("reviewer") or None, "base": episode.get("base"),
+        "reviewer": result.get("reviewer") or None, "base": result.get("episode_base") or None,
         "uncovered": result.get("uncovered") or [], "changed": result.get("changed") or [],
         "base_moved": bool(result.get("base_moved")), "note": result.get("note") or "",
         "reason": result.get("reason") or "",
@@ -274,14 +285,17 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     tree = snap["state"] if snap else ""
     cfg = _detect.resolve(root, facts=False)
     repo = _gate_env.repo_name_of(root)
-    base_why = ""
+    base_why, base_given, no_change = "", False, ""
     try:
-        base_sha = _gate.review_base(root, base_arg)
+        found = _gate.change_base(root, base_arg, strict=True)
+        base_sha, base_given = found["sha"], found["given"]
+    except _gate.CannotTell as exc:
+        base_sha, no_change = "", str(exc)
     except _gate.Undeterminable as exc:
         base_sha, base_why = "", str(exc)
     base_cfg = _risk.base_config(root, base_sha) if base_sha else None
     changed = _gate_run.changed_since(root, base_sha)[0] if base_sha else None
-    doc = plan_doc if plan_doc else _gate_run.read_plan(root, cfg, change, base_cfg)
+    doc = plan_doc if plan_doc else _gate_run.read_plan(root, cfg, change, base_cfg, base_sha)
     if not plan_doc:
         plan_doc.update(doc)
     try:
@@ -292,13 +306,20 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
             raise _declared.ConfigError("invalid gate configuration: " + "; ".join(certifier["errors"]))
         reqs = _gate_run.requirements(root, cfg, base_sha, changed, doc, repo, certifier["covers"])
         verification = _verification(root, tree, reqs, cfg, _gate_run.policy_digest(cfg, base_cfg))
-        verification = _certify(root, change, base_sha, verification)
+        verification = _certify(root, change, base_sha, snap["head"] if snap and snap["head"] != "unborn" else "",
+                                verification)
     except _declared.ConfigError as exc:  # a malformed gate.* key is a setup problem, not a verdict
         verification = {"state": "undeterminable", "checks": [], "reason": str(exc)}
     review = _review(root, change, base_arg, cfg=cfg, base_sha=base_sha, base_cfg=base_cfg, changed=changed,
                      doc=doc, primary=primary, repo=repo)
+    if doc.get("error") == _plan.NEEDS_CHANGE:  # which plan judges the change is not known
+        no_change = doc["error"]
+    if no_change:
+        review.update(state="undeterminable", reason=no_change, required=True, why="")
     if base_why:
         review["baseNote"] = base_why
+    if base_given:
+        review["baseNote"] = "base: given by --base (%s), not computed by REIN" % base_sha[:12]
     review_ok = review["state"] == "approved" or (review["state"] == "missing" and not review["required"])
     if "undeterminable" in (verification["state"], review["state"]):
         code = EXIT_UNDETERMINABLE
@@ -309,6 +330,7 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     return {
         "root": root, "change": change, "repo": repo,
         "tree": {"state": tree, "head": snap["head"] if snap and snap["head"] != "unborn" else ""},
+        "base": {"sha": base_sha, "given": base_given},
         "verification": verification, "review": review,
         "guarantee": "attested locally",
         "limits": list(LIMITS),
@@ -346,7 +368,7 @@ def _render_root(result: dict, head: str = "status") -> list:
             line += " (passed on a rerun after a red)"
         if c.get("testsObserved"):
             line += " (tests observed: %s)" % c["testsObserved"]
-        if c["state"] in ("owed", "not_observed", "certified") or c["kind"] in ("full", "other"):
+        if c["state"] in ("owed", "not_observed", "certified") or c["kind"] in ("full", "verify", "other"):
             line += "  %s" % (c.get("reason") or c["command"])[:90]
         lines.append(line)
     if v.get("reason") and v["state"] != "passed":

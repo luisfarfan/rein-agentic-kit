@@ -10,6 +10,7 @@ from __future__ import annotations
 import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -45,6 +46,8 @@ NODE = {"stack": "node", "packageManager": "pnpm", "commands": {"test": "pnpm vi
 class Repo(unittest.TestCase):
     """A throwaway git repository on `main` plus a feature branch, with state kept inside the sandbox."""
 
+    PUBLISH = True  # `commit` pushes main to an origin; False for the tests that set their own remote up
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -70,8 +73,17 @@ class Repo(unittest.TestCase):
         self.write("flow.config.json", json.dumps(cfg))
 
     def commit(self, message="c"):
+        """Commit, and publish it when it is on main: a change is told from history by the remote's main."""
         self.git("add", "-A", "--", ".", ":(exclude).rein")
         self.git("commit", "-q", "-m", message)
+        if not self.PUBLISH or self.git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+            return
+        origin = os.path.join(self.tmp, "published.git")
+        if not os.path.isdir(origin):
+            subprocess.run(["git", "init", "--bare", "-q", origin], check=True, capture_output=True, env=self.env)
+            self.git("remote", "add", "origin", origin)
+        self.git("push", "-q", "origin", "main")
+        self.git("remote", "set-head", "origin", "main")
 
     def rein(self, *args, cwd=None):
         return subprocess.run([sys.executable, REIN, *args], capture_output=True, text=True, env=self.env,
@@ -118,8 +130,10 @@ class TestUnmappedStackNeverPassesSilently(unittest.TestCase):
         cfg = {"commands": {"test": "make test", "testOne": "make test T={target}"}}
         self.assertEqual(self.compute(["src/main.c"], cfg)["mode"], "full")
 
-    def test_python_files_in_an_unmapped_stack_keep_their_mapping(self):
-        self.assertEqual(self.compute(["scripts/gen.py"])["mode"], "none")
+    def test_a_python_file_no_test_is_mapped_to_runs_the_whole_suite_in_any_stack(self):
+        out = self.compute(["scripts/gen.py"])
+        self.assertEqual(out["mode"], "full")
+        self.assertIn("no test is mapped to", out["reason"])
 
     def test_prose_and_media_inside_test_or_fixture_directories_are_unmappable(self):
         for path in ("tests/fixtures/expected.txt", "crates/x/tests/data/golden.svg", "test/input.md",
@@ -176,12 +190,13 @@ class TestTaskGateEndToEnd(Repo):
         self.assertIn("src/lib.rs", report["affected"]["reason"])
         self.assertEqual(report["results"]["test"]["outcome"], "ok")
 
-    def test_a_python_project_is_unchanged_a_file_with_no_test_selects_none(self):
+    def test_C8_a_python_source_file_no_test_is_mapped_to_runs_the_whole_suite(self):
+        """G04: "no test is affected" for a changed source file was a guess, and a green task gate."""
         self.project({"stack": "python", "commands": {"test": "sh -c 'exit 1'",
                                                       "testOne": "echo {target}"}}, tracked=("pkg/mod.py",))
         res = self.rein("gate", self.root, "--tier", "task", "--base", "main")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("no test is affected", res.stdout)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("no test is mapped to (pkg/mod.py)", res.stdout)
 
 
 class TestAnnouncedMatchesExecuted(Repo):
@@ -208,10 +223,11 @@ class TestAnnouncedMatchesExecuted(Repo):
         self.commit("base")
         resolved, text = self.announced()
         self.assertEqual(affected.describe(resolved)["unmapped"], "selection")
-        self.assertNotIn("whole suite", text)
         self.assertIn("runs only the tests the change reaches", text)
+        self.assertIn("a changed source file no test is mapped to runs the whole suite", text)
         executed = affected.compute(self.root, resolved, ["config/x.yml"])
         self.assertEqual(executed["mode"], "none")
+        self.assertEqual(affected.compute(self.root, resolved, ["pkg/mod.py"])["mode"], "full")
 
     def test_with_no_testone_there_is_no_selection_and_the_whole_suite_is_announced_and_run(self):
         self.config(commands={"test": "make test"})
@@ -484,6 +500,43 @@ class TestSmallMessages(Repo):
         self.assertIn("commands.test", res.stdout)
         self.assertIn("flow.config.json", res.stdout)
 
+    def test_C14_context_on_a_config_that_does_not_parse_never_says_not_found(self):
+        self.write("flow.config.json", '{ "commands": ')
+        out = self.rein("context", self.root).stdout
+        self.assertIn("CONFIG ERROR", out)
+        self.assertIn("flow.config.json : does not parse", out)
+        self.assertNotIn("not found (using autodetect)", out)
+
+    def test_C14_gate_and_status_name_the_same_stack_when_no_test_command_resolves(self):
+        self.write("README.md", "x\n")
+        self.commit("base")
+        gate_out, status_out = self.rein("gate", self.root).stdout, self.rein("status", self.root).stdout
+        named = re.search(r"\(stack (\w+)\)", gate_out)
+        self.assertTrue(named, gate_out)
+        self.assertIn("(stack %s)" % named.group(1), status_out)
+
+    def test_C14_a_red_check_prints_what_failed_not_the_first_lines_of_its_output(self):
+        """F08: the failing test is named at the END of a runner's output, after its header."""
+        script = "import sys\nfor i in range(80): print('test t%d ... ok' % i)\n" \
+                 "print('test math::adds ... FAILED')\nprint('test result: FAILED. 80 passed; 1 failed')\nsys.exit(101)\n"
+        self.write("run.py", script)
+        self.config(commands={"test": "python3 run.py"})
+        self.commit("base")
+        res = self.rein("gate", self.root)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("math::adds ... FAILED", res.stdout)
+        self.assertNotIn("test t3 ... ok", res.stdout)
+
+    def test_C14_the_unknown_about_nested_manifests_names_them(self):
+        """F18: "9 nested Cargo.toml are not run" with no path leaves the reader to find them."""
+        import detect
+        self.write("Cargo.toml", '[package]\nname = "a"\nversion = "0.1.0"\n')
+        self.write("tools/inner/Cargo.toml", '[package]\nname = "b"\nversion = "0.1.0"\n')
+        self.commit("base")
+        unknown = [u for u in detect.resolve(self.root)["unknown"] if u["what"].startswith("nested")]
+        self.assertTrue(unknown, detect.resolve(self.root)["unknown"])
+        self.assertIn("tools/inner", unknown[0]["consequence"])
+
     def test_an_unresolvable_base_names_the_ref(self):
         self.config(commands={"test": "echo ok"})
         self.write("a.py", "x\n")
@@ -496,6 +549,8 @@ class TestSmallMessages(Repo):
 
 class RemoteRepo(Repo):
     """A repo with an origin that publishes main, and a helper that branches a change off it."""
+
+    PUBLISH = False
 
     def publish(self, *branches, head=""):
         origin = os.path.join(self.tmp, "origin.git")
@@ -556,7 +611,7 @@ class TestTheChangesOwnBranchIsNeverTheIntegrationBranch(RemoteRepo):
         wt = os.path.join(self.tmp, "wt")
         self.git("worktree", "add", "-q", "-b", "ship/c1", wt)
         decided = integration_ready.resolve_branch(wt)
-        self.assertEqual((decided["name"], decided["source"]), ("", "unresolved"))
+        self.assertEqual((decided["name"], decided["source"]), ("", "undeclared"))  # two local branches
         self.assertIn("gate.integrationBranch", decided["reason"])
 
 
