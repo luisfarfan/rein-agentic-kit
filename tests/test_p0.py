@@ -570,6 +570,25 @@ class RiskPaths(P0):
         self.assertEqual(self.rein("gate")[0], 0)
         out = self.assertFailsClosed(self.status(), "the plan declares Risk on T001, T002")
 
+    def test_C3_a_templated_plan_path_without_the_change_is_not_no_plan(self):
+        """A06: `plan.path: plans/{change}/tasks.md` and no `--change` skipped the plan and its Risk."""
+        self.cfg({"commands": {"test": "python3 t.py"}, "plan": {"path": "plans/{change}/tasks.md"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("plans/demo/tasks.md", "# Change\n- [ ] T001 drop the table\n  - Risk: irreversible")
+        self.put("lib.py", "x = 1")
+        self.commit("work")
+        self.assertEqual(self.rein("gate", "--change", "demo")[0], 0)
+        self.assertFailsClosed(self.status(), "the plan declares Risk on T001")
+        record = ("review", "record", "--verdict", "APPROVED", "--reviewer", "codex-auditor", "--files", "lib.py")
+        for command in (("status",), ("gate",), ("review", "check"), record, ("plan",), ("plan", "--check"),
+                        ("plan", "--gate")):
+            code, out = self.rein(*command)
+            self.assertEqual(code, 126, (command, out))
+            self.assertIn("--change", out)
+        self.assertEqual(self.rein("plan", "--change", "demo", "--gate")[0], 0)
+
     def test_3d_the_defaults_cover_names_not_only_directories(self):
         import quick
         import risk

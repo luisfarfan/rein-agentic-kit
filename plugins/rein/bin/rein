@@ -127,6 +127,7 @@ import gate_log as _gate_log  # noqa: E402
 import gate_run as _gate_run  # noqa: E402
 import gitcmd as _gitcmd  # noqa: E402
 import integration_ready as _ready  # noqa: E402
+import plan as _plan  # noqa: E402
 import plan_check as _plan_check  # noqa: E402
 import project_brief as _project_brief  # noqa: E402
 import risk as _risk  # noqa: E402
@@ -277,6 +278,8 @@ def cmd_gate(argv: list[str]) -> int:
         base_sha = ""
     base_cfg = _risk.base_config(resolved["root"], base_sha) if base_sha else None
     doc = _gate_run.read_plan(resolved["root"], resolved, change, base_cfg, base_sha)
+    if doc["error"] == _plan.NEEDS_CHANGE and tier != "task":  # the task tier reads no plan
+        return _gate_setup(argv, resolved, doc["error"], [])
     certifier = _ready.certifier(base_cfg if isinstance(base_cfg, dict) else resolved)
     # The checks, cheap first, stopping at the first that does not pass (gate_run): everything the
     # certification requires, or with --tier task the declared subset.
@@ -446,6 +449,9 @@ def cmd_plan(argv: list[str]) -> int:
     if problem:
         print(problem)
         return _gate.EXIT_SETUP
+    if not wanted and _detect.read_plan(given or ".", change=change)["error"] == _plan.NEEDS_CHANGE:
+        print("rein plan: %s or pass --plan <file>" % _plan.NEEDS_CHANGE)
+        return _gate.EXIT_SETUP
     if "--check" not in argv and "--gate" not in argv:
         print(json.dumps(_detect.read_plan(given or ".", change=change, path=wanted), indent=2))
         return 0
@@ -504,6 +510,10 @@ def cmd_review(argv: list[str]) -> int:
         problem = _config_keys.problem(_detect.resolve(root, facts=False))
         if problem:
             print(problem)
+            return _gate.EXIT_SETUP
+
+        if _detect.read_plan(root, change=change)["error"] == _plan.NEEDS_CHANGE:
+            print(f"rein review {sub}: {_plan.NEEDS_CHANGE} -- the plan's Paths are part of what a review rests on")
             return _gate.EXIT_SETUP
 
     if sub == "record":

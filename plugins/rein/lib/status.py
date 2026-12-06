@@ -30,6 +30,7 @@ import gate_log as _gate_log
 import gate_run as _gate_run
 import gitcmd as _gitcmd
 import integration_ready as _ready
+import plan as _plan
 import risk as _risk
 
 EXIT_STANDS = 0
@@ -301,6 +302,8 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         verification = {"state": "undeterminable", "checks": [], "reason": str(exc)}
     review = _review(root, change, base_arg, cfg=cfg, base_sha=base_sha, base_cfg=base_cfg, changed=changed,
                      doc=doc, primary=primary, repo=repo)
+    if doc.get("error") == _plan.NEEDS_CHANGE:  # which plan judges the change is not known
+        no_change = doc["error"]
     if no_change:
         review.update(state="undeterminable", reason=no_change, required=True, why="")
     if base_why:
