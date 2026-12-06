@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import time
 from typing import Callable, Optional
@@ -165,18 +166,46 @@ def _announce(gates: list, label: str) -> None:
         print("options: %s" % (", ".join(map(str, g["options"])) if g.get("options") else "(free text)"))
 
 
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _tasks_line(state: dict) -> str:
+    tasks = _dict(state.get("tasks"))
+    return ", ".join("%s %s" % (tid, _dict(t).get("status", "?")) for tid, t in sorted(tasks.items())) or "none"
+
+
+def where(state: dict, change: str) -> list:
+    """Per repo of the run: its delivery state, and the worktree `rein status` judges -- the evidence of a
+    ship run lives in each repo's worktree, never in the plan root. The recorded delivery is the floor; a
+    worktree that still exists is asked again (the queue's status, then ancestry), so `integrated` shows
+    without another run."""
+    recorded, heads = _dict(state.get("delivery_repos")), _dict(state.get("delivery_heads"))
+    bases, lines = _dict(state.get("integration_bases")), []
+    for repo, path in sorted(_dict(state.get("worktree_paths")).items()):
+        path = str(path or "")
+        row = _dict(recorded.get(repo))
+        delivered, detail = str(row.get("state") or ""), str(row.get("detail") or "")
+        if delivered and heads.get(repo) and os.path.isdir(path):
+            delivered, detail = _delivery.repo_delivery(path, str(heads[repo]), str(bases.get(repo) or ""),
+                                                        change, delivered)
+        if delivered:
+            lines.append("%s: delivery %s%s" % (repo, _delivery.label(delivered), ": %s" % detail if detail else ""))
+        lines.append("  evidence: rein status %s --change %s" % (path, change))
+    return lines
+
+
 def _poll(root: str, change: str, client: OrcaClient, printed: set, first: bool):
     """`(code, stopped_candidate)`: code is an exit code once something was printed, else None."""
     state = sa._read_state(ss.state_path(root, change))
     phase = str((state or {}).get("phase") or "none")
     if state is not None and phase == "done":
-        tasks = state.get("tasks") if isinstance(state.get("tasks"), dict) else {}
-        line = ", ".join("%s %s" % (tid, (t or {}).get("status", "?")) for tid, t in sorted(tasks.items()))
         delivered = str(state.get("delivery") or "")
         result = str(state.get("audit_result") or "none")
         print("FINISHED %s: audit %s%s" % (change, ss.AUDIT_RESULT_WORDS.get(result, result),
                                           "; delivery %s" % _delivery.label(delivered) if delivered else ""))
-        print("tasks: %s" % (line or "none"))
+        print("tasks: %s" % _tasks_line(state))
+        print("\n".join(where(state, change)))
         return 0, phase
     if state is not None:
         queued = {a["gate"] for a in ss.read_answers(root, change)}
@@ -186,6 +215,17 @@ def _poll(root: str, change: str, client: OrcaClient, printed: set, first: bool)
             printed.update(g["id"] for g in new)
             return 0, phase
     return None, phase
+
+
+def _show_run(root: str, change: str, phase: str) -> None:
+    """What `--once` says when nothing is pending: the run as it stands, read-only."""
+    state = sa._read_state(ss.state_path(root, change))
+    if state is None:
+        print("no ship run for %r under %s" % (change, root))
+        return
+    print("RUNNING %s: phase %s; nothing pending for the owner" % (change, phase))
+    print("tasks: %s" % _tasks_line(state))
+    print("\n".join(where(state, change)))
 
 
 def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
@@ -221,8 +261,13 @@ def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
                 return 126
             code, phase = None, "unknown"  # Orca may be restarting; keep waiting
         if code is not None:
+            if phase != "done" and not alive_here(change):
+                # A question only the driver can apply: say that nobody will, and how to bring it back.
+                print("no `rein ship %s` driver is running: an answer is applied only once it runs again "
+                      "(%s ship %s --root %s)" % (change, ss.REIN, change, shlex.quote(root)))
             return code
         if once:
+            _show_run(root, change, phase)
             return 1
         mtime = _mtime(state_file)
         if alive_here(change):

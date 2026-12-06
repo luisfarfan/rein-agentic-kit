@@ -387,6 +387,8 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         say("rein done: %s is NOT ready to close; nothing was removed:" % change)
         for repo, path, why in blockers:
             say("  blocker: %s (%s): %s" % (repo, path, why))
+        for line in sw.where(state, change):
+            say(line)
         return 1
     if warnings:
         _warn(warnings, say)

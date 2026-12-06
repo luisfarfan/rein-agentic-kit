@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
@@ -23,6 +25,13 @@ except ImportError:  # no flock on this platform: one driver per change is then 
 
 import verify as _verify
 from version import VERSION
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(PLUGIN, "bin", "rein")
+# The REIN that is running, as a command: this Python and this checkout's bin/rein, both absolute. Every
+# brief names REIN this way and never as a bare `rein`: with another version first on PATH (a migration)
+# an agent would run that one, and its review episodes are not read here.
+REIN = shlex.join([sys.executable, BIN])
 
 
 # The two `audit_result` values a change may be closed with, as every summary words them. An owner's

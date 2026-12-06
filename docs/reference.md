@@ -57,8 +57,10 @@ rein answer [<change>] ["<text>"] [--gate <id>] [--root <plan repo>]
 rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip <id,id>]
                  # block until the run needs you: prints PENDING <gate> for every open gate
                  # on its first poll, then QUESTION <gate> (full text, options) for new ones,
-                 # FINISHED (audit result, task statuses) or STOPPED (driver not running), then
-                 # exits 0. Untimed, the whole wait costs no model turn. Whether its exit
+                 # FINISHED (audit result, task statuses, delivery per repo and the worktree to run
+                 # `rein status` on) or STOPPED (driver not running), then exits 0. A question with no
+                 # driver alive says so, with the command that resumes it. `--once` with nothing pending
+                 # prints RUNNING (phase, tasks, the same per-repo lines) and exits 1. Untimed, the whole wait costs no model turn. Whether its exit
                  # resumes an agent is the host's contract (SHIP-WATCH.md). Nothing is hidden across restarts.
                  # --timeout (0 < seconds <= 300): WAITING/exit 0 after that polling window,
                  # followed by a `status:` line per automatic capacity wait (nothing to answer).
@@ -443,8 +445,9 @@ one that could not be.
 `<prefix> status <change>` (optional) prints one JSON object: `{"change", "state": waiting | held |
 verifying | integrated | failed | stalled | unknown, "base", "candidate", "run", "diagnostic",
 "queued_at", "published_at"}`; exit 78 means the verb is unsupported. It feeds the **delivery** state
-(`implemented → reviewed → queued → verifying → integrated → published`) that `rein status`, the
-driver's end, `rein watch` and `rein quick done` report: approved is `reviewed`, a queue
+(`implemented → reviewed → queued → verifying → integrated → published`) that the driver's end, `rein watch`
+(per repo, with the worktree whose evidence `rein status <worktree> --change <change>` judges; `rein done`
+prints the same when it refuses) and `rein quick done` report. `rein status` reports evidence, not delivery: approved is `reviewed`, a queue
 entry is `queued`, and nothing is `integrated` without the queue's word or the ancestry proof. `rein
 done` already removes a worktree only once its commits are in `origin/<base>`. Rein has no dependency
 between changes (plans' `Depends on:` are within one plan), so a change that needs another's code in

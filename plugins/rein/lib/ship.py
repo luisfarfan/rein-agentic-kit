@@ -48,12 +48,7 @@ import verification_scope as _vscope
 import verify as _verify
 from orca_client import OrcaClient, OrcaError
 
-PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(PLUGIN, "bin", "rein")
-# The REIN that is running, as a command: this Python and this checkout's bin/rein, both absolute. Every
-# brief names REIN this way and never as a bare `rein`: with another version first on PATH (a migration)
-# an agent would run that one, and its review episodes are not read here.
-REIN = shlex.join([sys.executable, BIN])
+PLUGIN, BIN, REIN = ss.PLUGIN, ss.BIN, ss.REIN
 
 
 def worker_rein(task: str) -> str:
@@ -2916,7 +2911,7 @@ class _Driver:
             self.save()
         if self.state.delivery:
             self.say("delivery: %s%s" % (_delivery.label(self.state.delivery),
-                                         "; `rein status --change %s` refreshes it" % self.change
+                                         "; `rein watch %s --once` shows it per repo" % self.change
                                          if _delivery.rank(self.state.delivery) < _delivery.rank("integrated") else ""))
         if pending:
             self.say("integration handoff pending for %s; the rest were handed off" % ", ".join(pending))
@@ -2956,8 +2951,14 @@ def detach_ship(root: str, change: str, client: OrcaClient, *, override: tuple |
         for t in oc.terminals_of(client.terminal_list("path:%s" % root)):
             same_tree = os.path.realpath(str(t.get("worktreePath") or "")) == os.path.realpath(root)
             if t.get("title") == title and same_tree and t.get("connected") is not False:
-                print("ship: a '%s' tab already exists in %s; if its run finished, close that tab and try again"
-                      % (title, root))
+                lock, held = ss.driver_lock(root, change)
+                if lock is None:
+                    print("ship: %s" % held)
+                else:
+                    lock.close()
+                    print("ship: a '%s' tab already exists in %s and no driver is running in it. Type this in "
+                          "that tab to resume the run, or close the tab and run --detach again:\n  %s ship %s "
+                          "--root %s" % (title, root, REIN, change, root))
                 return 1
         # Not a bare `rein`: it may not be on PATH in the new tab. This interpreter and checkout always work.
         argv = [sys.executable, BIN, "ship", change, "--root", root]
