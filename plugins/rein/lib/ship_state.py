@@ -35,9 +35,6 @@ class TaskState:
     status: str = "pending"
     # The plan's `Gate:` field ("full" runs every slot); "" = the gate its criterion needs.
     gate: str = ""
-    # The plan's `Paths:` field: repo-relative globs of where the task writes. With
-    # ship.lanesPerRepo > 1, tasks of one repo whose declarations are disjoint may run at once.
-    paths: list = field(default_factory=list)
     # The plan declares a `Gate config:` for the task (it may change how every task is judged).
     gate_config: bool = False
     attempts: int = 0
@@ -106,24 +103,6 @@ class TaskState:
     # The automatic wait of this task's gate for execution capacity (status "waiting"): `since`,
     # `attempts`, `next_at`, `reason` and the `inputs` (head, tree) it started on. Survives restarts.
     admission_wait: dict = field(default_factory=dict)
-    # ship.lanesPerRepo > 1: the lane the task works (or last worked) in, "" = the repo's trunk
-    # worktree; and the trunk commit that lane was started from for this task, the first commit of
-    # what is merged back (`lane_base..lane head`).
-    lane: str = ""
-    lane_base: str = ""
-    # Its lane work could not be merged (another task changed the same files first): it runs again
-    # on the trunk, alone, starting from `lane_ref`, the ref that keeps the lane's commits.
-    serial: bool = False
-    # Its last start was in the trunk worktree: a red attempt there leaves its work in the trunk.
-    trunk_attempt: bool = False
-    # `{file: content id}` uncommitted in its worktree when that worktree was given to it (lanes only):
-    # not the worker's unless changed since. `untracked_where` is that worktree.
-    untracked_at_launch: dict = field(default_factory=dict)
-    untracked_where: str = ""
-    lane_ref: str = ""
-    # The merge into the trunk being done (`head`, `trunk`, `ref`), so a driver killed mid-merge can
-    # tell whether it happened; `blocked` while the owner decides about a merge that could not be done.
-    landing: dict = field(default_factory=dict)
     # The candidate-level commands of this task's Verification (verification_scope.split) its gate
     # did not run: the repo gate runs them once, or the integration's certification owns them.
     # Set by each green gate verdict; never a pass of this task.
@@ -142,11 +121,6 @@ class ShipState:
     tasks: dict = field(default_factory=dict)
     worktrees: dict = field(default_factory=dict)
     worktree_paths: dict = field(default_factory=dict)
-    # `{repo: {lane: {"id": Orca worktree id, "path": path}}}`: the extra worktrees of each repo
-    # (ship.lanesPerRepo > 1). `worktrees` keeps each repo's trunk, where the change is integrated.
-    lanes: dict = field(default_factory=dict)
-    # Lane worktrees taken out of use with something in them Rein will not touch: `{repo, lane, path, why}`.
-    retired_lanes: list = field(default_factory=list)
     gates: dict = field(default_factory=dict)
     phase: str = "running"
     audit_rounds: int = 0
@@ -224,12 +198,6 @@ class ShipState:
     # `{repo: wait}` of each full gate waiting for execution capacity (repo_gates "waiting"), as
     # TaskState.admission_wait, plus the `recheck` it re-runs.
     repo_waits: dict = field(default_factory=dict)
-    # Why ready tasks are held back: "<ids> waiting for a host worker slot (n/N in use by: ...)"; "" none.
-    host_wait: str = ""
-    # The audit held for a host worker slot (status, not a question); "" none.
-    audit_host_wait: str = ""
-    # The owner answered "continue" to an unusable host worker registry: no host cap for this run.
-    host_cap_off: bool = False
     # Where the change is (delivery.py): implemented -> reviewed -> queued -> verifying -> integrated
     # -> published; "" before every task is done. `delivery_repos` = {repo: {"state", "detail"}};
     # `delivery_heads` = {repo: the worktree HEAD at the end}, the commits an ancestry proof checks.
@@ -317,21 +285,6 @@ def drop_answer(repo_root: str, change: str, gate_id: str) -> None:
         pass
 
 
-def parse_paths(value) -> list:
-    """The globs of a `Paths:` field: separated by commas or spaces, backticks dropped."""
-    if isinstance(value, list):
-        items = value
-    else:
-        # Commas inside braces (`src/{a,b}/**`) belong to the glob.
-        items = re.split(r"(?:[,\s]+)(?![^{]*\})", str(value or ""))
-    out = []
-    for item in items:
-        glob = str(item).strip().strip("`").strip()
-        if glob and glob.lower() not in ("none", "n/a", "-") and glob not in out:
-            out.append(glob)
-    return out
-
-
 def _task_state(task: dict, default_repo: str) -> TaskState:
     return TaskState(
         id=task["id"],
@@ -342,7 +295,6 @@ def _task_state(task: dict, default_repo: str) -> TaskState:
         type=task.get("type") or "",
         status="done" if task.get("checked") else "pending",
         gate=str(task.get("gate") or ""),
-        paths=parse_paths(task.get("paths")),
         gate_config=bool(task.get("gateConfig")),
         verifications=_verification_lines(task),
     )
@@ -391,7 +343,6 @@ def reconcile(state: ShipState, plan: dict, default_repo: str) -> ShipState:
             existing.verifications = fresh.verifications
             existing.type = fresh.type
             existing.gate = fresh.gate
-            existing.paths = fresh.paths
             existing.gate_config = fresh.gate_config
     return state
 

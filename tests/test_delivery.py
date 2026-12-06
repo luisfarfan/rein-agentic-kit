@@ -306,7 +306,6 @@ class FinishAndWatch(unittest.TestCase):
                                  integration_bases={"api": "a" * 40})
         drv.change, drv.dry_run, drv.said = "c", True, []
         drv.say = drv.ring = drv.said.append
-        drv.release_leases = lambda: None
         drv.limits = lambda: {}
         drv.client = mock.Mock()
         drv.save = lambda: None

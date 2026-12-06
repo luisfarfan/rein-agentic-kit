@@ -73,9 +73,6 @@ def wait_lines(state: dict, now: float) -> list:
     for repo, status in sorted(gates.items()):
         if status == sd.WAITING:
             lines.append("status: full gate of %s %s" % (repo, sd.wait_status(waits.get(repo) or {}, now)))
-    for key in ("host_wait", "audit_host_wait"):
-        if state.get(key):
-            lines.append("status: %s" % state[key])
     return lines
 
 

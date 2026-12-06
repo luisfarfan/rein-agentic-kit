@@ -29,9 +29,6 @@ from orca_client import OrcaClient  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "orca")
 ENV = {"ORCA_TERMINAL_HANDLE": "term_coordinator"}
-# Every driver these tests start records its live workers in a host-wide registry (worker_leases):
-# never the owner's real one, which live ship runs on this machine also use.
-os.environ.setdefault("REIN_STATE_DIR", tempfile.mkdtemp(prefix="rein-test-state-"))
 
 PLAN = """# Change: demo
 

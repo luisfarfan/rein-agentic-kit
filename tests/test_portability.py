@@ -50,8 +50,7 @@ class Repo(unittest.TestCase):
         self.root = os.path.realpath(os.path.join(self.tmp, "proj"))
         os.makedirs(self.root)
         self.env = dict(GIT_ENV, REIN_GATE_LOG_DIR=os.path.join(self.tmp, "logs"),
-                        REIN_CACHE_DIR=os.path.join(self.tmp, "cache"),
-                        REIN_STATE_DIR=os.path.join(self.tmp, "state"))
+                        REIN_CACHE_DIR=os.path.join(self.tmp, "cache"))
         self.git("init", "-q", "-b", "main")
 
     def git(self, *args):
@@ -445,7 +444,6 @@ class TestHelpNeverActs(Repo):
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
         self.env["HOME"] = self.home
-        self.env["REIN_STATE_DIR"] = os.path.join(self.tmp, "state")
 
     def snap(self):
         out = self.snapshot()

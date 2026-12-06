@@ -33,12 +33,7 @@ QUESTION_DETAIL = 1200   # how much of a failure an owner question quotes (Orca 
 _BUSY = ("running", "gating", "gated")  # statuses that hold a maxConcurrentWorkers slot
 # A task waiting for execution capacity keeps its repo's worktree but no worker slot: nothing runs.
 WAITING = "waiting"
-# A lane task whose gate passed and whose commits wait to be merged into the repo's trunk worktree
-# (ship.lanesPerRepo > 1). It is not done: its dependents wait until the merge has happened.
-LANDING = "landing"
-_HOLDS_REPO = _BUSY + (WAITING, LANDING)
-# The most worktrees one repo may work in at once (its trunk and its lanes).
-MAX_LANES = 8
+_HOLDS_REPO = _BUSY + (WAITING,)
 # A gate the project's execution engine did not admit in time is re-run on its own: first after
 # WAIT_FIRST_SECONDS, doubling up to WAIT_MAX_SECONDS, within ship.admissionWaitMinutes.
 WAIT_FIRST_SECONDS = 30.0
@@ -74,9 +69,6 @@ class ShipConfig:
     # How long a gate the execution engine did not admit is re-run automatically before the owner is
     # asked (with the diagnostic); 0 = ask at once.
     admission_wait_minutes: float = 120
-    # Live agent workers on this host across every ship run (worker_leases.py); 0 = unlimited.
-    # REIN_HOST_MAX_WORKERS overrides it.
-    host_max_workers: int = 4
     risky_paths: list = field(default_factory=list)  # `review.riskyPaths`: ADDED to risk.py's path classes
     # Provider ids ("claude", "codex", "antigravity") never picked to audit: a project that allows only
     # some providers. Permanent, unlike the run's `audit_excluded` (Orca refusals), which a retry clears.
@@ -91,10 +83,6 @@ class ShipConfig:
     # `ship.requireReportedModel`: refuse a launch whose model Orca does not report, or is not the one
     # asked for (or listed). Off by default: Orca often names no model.
     require_reported_model: bool = False
-    # `ship.lanesPerRepo`: how many worktrees of one repo may hold work at once -- its trunk (where
-    # the change is integrated, gated and audited) plus lanes for tasks that declare disjoint
-    # `Paths:`. 1 (the default) = one task at a time per repo, exactly as before.
-    lanes_per_repo: int = 1
     override: tuple | None = None
 
     @classmethod
@@ -112,9 +100,7 @@ class ShipConfig:
             "taskTimeoutMinutes": "task_timeout_minutes",
             "largeChangeFiles": "large_change_files",
             "admissionWaitMinutes": "admission_wait_minutes",
-            "hostMaxWorkers": "host_max_workers",
             "auditExclude": "audit_exclude",
-            "lanesPerRepo": "lanes_per_repo",
         }
         kwargs = {}
         kwargs["models"], kwargs["models_errors"] = quota.parse_models(block.get("models"))
@@ -132,12 +118,6 @@ class ShipConfig:
             if attr == "admission_wait_minutes" and not (
                     (value == 0 and not isinstance(value, bool)) or _positive_number(value)):
                 continue
-            if attr == "host_max_workers" and not (isinstance(value, int) and not isinstance(value, bool)
-                                                   and value >= 0):
-                continue
-            if attr == "lanes_per_repo" and not (isinstance(value, int) and not isinstance(value, bool)
-                                                 and 1 <= value <= MAX_LANES):
-                continue  # a bad value keeps one task per repo: never more parallelism than was meant
             if attr == "audit_exclude":
                 value, kwargs["audit_exclude_ignored"] = parse_audit_exclude(value)
             kwargs[attr] = value
@@ -173,10 +153,6 @@ def parse_audit_exclude(value) -> tuple:
 class Tick:
     now: float
     limits: dict
-    # Host worker slots free for this run (worker_leases.py); None = no host cap. `host_note` says
-    # who holds them, for the status line of the tasks held back.
-    host_free: object = None
-    host_note: str = ""
 
 
 @dataclass
@@ -292,20 +268,6 @@ class ChangesFailed:
 
 
 @dataclass
-class Landed:
-    """The driver tried to merge a lane task's commits into its repo's trunk worktree.
-
-    `outcome`: "merged" (the lane head is now an ancestor of the trunk HEAD), "overlap" (work merged
-    since the lane started changed the same files: not merged), "conflict" (git could not merge it:
-    aborted, trunk untouched) or "blocked" (it could not be tried or verified: the owner decides).
-    `ref` keeps the lane's commits whatever happens."""
-    task_id: str
-    outcome: str
-    detail: str = ""
-    ref: str = ""
-
-
-@dataclass
 class AuditVerdict:
     verdict: str
     blocking: int
@@ -328,10 +290,6 @@ class Dispatch:
     # The [agent, model] choices this launch was chosen from ([] = no restriction). The driver saves
     # them with the launch: an earlier start still to be adopted keeps its own.
     allowed: list = field(default_factory=list)
-    # ship.lanesPerRepo > 1: the lane ("L1", ...) the task works in, "" = the repo's trunk worktree.
-    # The driver creates the lane from the trunk's HEAD, or reuses it (reset to that HEAD unless the
-    # task continues its own earlier attempt there).
-    lane: str = ""
 
 
 @dataclass
@@ -394,12 +352,6 @@ class AbandonWorker:
 class Relay:
     message_id: str
     body: str
-
-
-@dataclass
-class Land:
-    """Merge the lane task's commits into its repo's trunk worktree and answer with `Landed`."""
-    task_id: str
 
 
 @dataclass
@@ -513,12 +465,6 @@ def _worktree(state: ShipState, repo: str) -> str:
     return "id:%s" % wt if wt else "new-top-level"
 
 
-def _lane_worktree(state: ShipState, repo: str, lane: str) -> str:
-    """A lane's Orca worktree, or "new-lane": the driver creates it from the trunk's HEAD."""
-    wt = ((state.lanes or {}).get(repo) or {}).get(lane, {}).get("id")
-    return "id:%s" % wt if wt else "new-lane"
-
-
 def _holder(state: ShipState, dispatch_id: str):
     if not dispatch_id:
         return None
@@ -556,204 +502,11 @@ def _ready(state: ShipState, task: TaskState) -> bool:
     return task.status == "pending" and _deps_done(state, task)
 
 
-# --- lanes: independent tasks of one repo in parallel worktrees ---------------
-
-_WILD = re.compile(r"[*?\[\]{}!]")
-
-
-def _scope_prefix(glob: str) -> tuple:
-    """The literal leading segments of a `Paths:` glob: everything it can match lies below them.
-    Compared without case (a case-insensitive filesystem names one file two ways); anything but a
-    plain name (a wildcard, braces, `..`) ends the literal part."""
-    parts = []
-    for seg in glob.strip().strip("/").split("/"):
-        if seg == ".":
-            continue
-        if seg == "..":
-            if parts:
-                parts.pop()  # `src/a/../b` names `src/b`
-                continue
-            break  # above the repo root: nothing literal is known
-        if not seg or _WILD.search(seg):
-            break
-        parts.append(seg.lower())
-    return tuple(parts)
-
-
-def paths_overlap(a: list, b: list) -> bool:
-    """Whether two `Paths:` declarations may name a common file. Conservative: any wildcard makes
-    its glob cover the whole folder it starts in, and an empty declaration overlaps everything."""
-    if not a or not b:
-        return True
-    for x in a:
-        px = _scope_prefix(x)
-        for y in b:
-            py = _scope_prefix(y)
-            n = min(len(px), len(py))
-            if px[:n] == py[:n]:
-                return True
-    return False
-
-
-def lane_eligible(task: TaskState) -> bool:
-    """A task that may share its repo with other work in flight: it declares where it writes, and
-    nothing about it needs the whole change (a verification, a person's review, the gate's own
-    config, a fix of the integrated change, a re-do after its lane could not be merged)."""
-    return bool(task.paths) and not (task.type == "verification" or task.human_review or task.gate_config
-                                     or _is_synthetic(task) or task.serial)
-
-
-def _lane_held(task: TaskState) -> bool:
-    """The task keeps its lane: work may be there (in flight, waiting to merge, or left by an attempt
-    a retry continues). A failed task gives it back; its commits survive in their backup ref."""
-    return bool(task.lane) and task.status not in ("done", "failed")
-
-
-def _in_flight(state: ShipState, repo: str, exclude: str = "") -> list:
-    """The tasks of `repo` whose work is in one of its worktrees and not yet in the trunk's history."""
-    return [t for t in state.tasks.values() if t.repo == repo and t.id != exclude and not _direct_review(t) and (
-        t.status in _HOLDS_REPO or _lane_held(t))]
-
-
-def _trunk_work(task: TaskState) -> bool:
-    """A task whose unfinished work is in its repo's trunk worktree: in flight there, held by an
-    owner's question (its worker or gate may still be there), or red and waiting for a retry that
-    continues it. Nothing else may be merged into, or started from, a trunk in that state."""
-    if task.lane or _direct_review(task) or task.status in ("done", "failed", LANDING):
-        return False
-    if task.status == "pending":
-        # Only an attempt that ran in the trunk left work there (not one in a lane, nor a start that
-        # never happened): its retry continues it.
-        return task.trunk_attempt and bool(task.attempts or task.gate_base or task.dispatch_id)
-    return True
-
-
-def trunk_quiet(state: ShipState, repo: str) -> bool:
-    """Nothing is unfinished in `repo`'s trunk worktree: no worker, no gate (running, waiting to run
-    again, or held by a question), no red attempt waiting for its retry."""
-    return not any(t.repo == repo and (_trunk_work(t) or (not t.lane and holds_live_agent(state, t)))
-                   for t in state.tasks.values())
-
-
-def _placement(state: ShipState, task: TaskState, cfg: ShipConfig, planned: list):
-    """Where `task` may start now: "" (the repo's trunk), a lane name, or None (not now).
-    `planned` holds the `(task, lane)` already placed in this tick.
-
-    With one worktree per repo (the default) a task starts only when nothing else of its repo is in
-    flight, exactly as before lanes existed. With lanes, every task in flight in the repo and this
-    one must be lane-eligible with disjoint `Paths:`; the trunk is used when it is free, else a lane."""
-    mine = [(t, lane) for t, lane in planned if t.repo == task.repo]
-    if cfg.lanes_per_repo <= 1:
-        busy = [t for t in state.tasks.values() if t.repo == task.repo and t.status in _BUSY + (WAITING,)
-                and not _direct_review(t)]
-        if busy or mine:
-            return None
-        # lanesPerRepo lowered across a restart: a retry still continues the work in its own lane.
-        return task.lane if _lane_held(task) else ""
-    if not _lane_held(task) and any(t.repo == task.repo and t.id != task.id and t.status in ("pending", "gated")
-                                    and _trunk_work(t) for t in state.tasks.values()):
-        # Unfinished work in the trunk resumes before anything new starts in the repo. A retry that
-        # continues in its own lane is not new: it touches no trunk, and waiting for it could deadlock.
-        return None
-    others = _in_flight(state, task.repo, exclude=task.id) + [t for t, _lane in mine]
-    if _trunk_work(task):
-        # Its red attempt is in the trunk: the retry continues there. Work waiting to be merged is
-        # no obstacle (it merges after this task, and a merge that meets its files is redone).
-        active = [t for t in others if t.status not in (LANDING, "pending")]  # not lane retries waiting either
-        if any(not t.lane for t in active) or any(lane == "" for _t, lane in mine):
-            return None
-        if active and (not lane_eligible(task) or any(not lane_eligible(t) or paths_overlap(t.paths, task.paths)
-                                                      for t in active)):
-            return None
-        return ""
-    if not others:
-        return task.lane or ""  # alone in its repo: a retry still continues in its own lane
-    if not lane_eligible(task) or any(not lane_eligible(t) or paths_overlap(t.paths, task.paths) for t in others):
-        return None
-    used = {t.lane for t in others if t.lane} | {lane for _t, lane in mine if lane}
-    if task.lane and task.lane not in used:  # a retry continues the work its earlier attempt left there
-        return task.lane
-    trunk_taken = (not trunk_quiet(state, task.repo)
-                   or any(t.repo == task.repo and not t.lane and t.status == "gated" and not _direct_review(t)
-                          for t in state.tasks.values())
-                   or any(lane == "" for _t, lane in mine))
-    if not trunk_taken:
-        return ""
-    if len(used) >= cfg.lanes_per_repo - 1:
-        return None
-    known = list((state.lanes or {}).get(task.repo) or {})
-    free = [name for name in known if name not in used]
-    if free:
-        return free[0]
-    n = 1
-    while "L%d" % n in used or "L%d" % n in known:
-        n += 1
-    return "L%d" % n
-
-
-def _schedule_landings(state: ShipState, actions: list) -> None:
-    """Merge every lane task waiting to land into its repo's trunk, once that trunk is quiet. The
-    driver's merge is idempotent (an already merged lane head is reported merged), so a Land the
-    driver never got to is simply asked again later."""
-    asked = {a.task_id for a in actions if isinstance(a, Land)}
-    for task in state.tasks.values():
-        if task.status != LANDING or (task.landing or {}).get("blocked") or task.id in asked:
-            continue
-        if trunk_quiet(state, task.repo):
-            actions.append(Land(task.id))
-
-
 def _complete(state: ShipState, task: TaskState, actions: list) -> None:
-    """The task's work is accepted. A trunk task is done now; a lane task once it is merged."""
-    if task.lane:
-        task.status = LANDING
-        task.landing = {}
-        return
+    """The task's work is accepted."""
     if not _is_synthetic(task):  # synthetic fix tasks have no checkbox in the plan
         actions.append(CloseTask(task.id))
     task.status = "done"
-
-
-def _on_landed(state: ShipState, event: Landed, cfg: ShipConfig, actions: list) -> None:
-    task = state.tasks.get(event.task_id)
-    if task is None or task.status != LANDING:
-        return
-    if event.outcome == "merged":
-        if not _is_synthetic(task):
-            actions.append(CloseTask(task.id))
-        task.status, task.landing = "done", {}
-        task.lane_ref = event.ref or task.lane_ref
-        actions.append(Say("%s merged into the %s trunk" % (task.id, task.repo)))
-        _settle(state, actions)
-        return
-    if event.outcome in ("overlap", "conflict"):
-        # Not a defect of the task: another task's work reached the same code first. One worker
-        # re-applies it on the trunk, alone, with the lane's commits to start from (no retry spent).
-        task.status, task.landing, task.serial = "pending", {}, True
-        task.lane, task.lane_ref, task.trunk_attempt = "", event.ref, False
-        task.lane_base = task.gate_base = ""  # its trunk launch sets them again
-        task.started_at = 0.0
-        task.last_failure = ("Your earlier attempt was done in a parallel lane and could not be merged into the "
-                             "change (%s): %s. Its commits are kept at %s: re-apply them on this worktree "
-                             "(`git cherry-pick` them, or redo the change), keeping what is already here."
-                             % (event.outcome, event.detail[:QUESTION_DETAIL], event.ref or "(no ref)"))
-        actions.append(Say("%s could not be merged (%s); it runs again on the trunk, alone" % (task.id, event.outcome)))
-        _settle(state, actions)
-        return
-    if event.outcome == "uncommitted":
-        # The gate judged edits the worker never committed: only commits are merged, so that work
-        # would be lost. A red like any other: a worker continues in the same lane and commits.
-        task.landing = {}
-        task.status = "gating"  # what `_red` judges
-        _red(state, task, "%s Commit all of your work." % event.detail, cfg, actions)
-        _settle(state, actions)
-        return
-    task.landing = {"blocked": event.detail[:QUESTION_DETAIL] or "no reason given"}
-    _open(state, actions, task.id,
-          "Task %s passed its gate in lane %s, but Rein could not merge it into the %s trunk: %s. Its commits "
-          "are kept at %s. retry = try the merge again (fix what blocks it first); skip = fail the task."
-          % (task.id, task.lane, task.repo, event.detail[:QUESTION_DETAIL], event.ref or "(no ref)"),
-          ["retry", "skip"], "landing")
 
 
 def _all_done(state: ShipState) -> bool:
@@ -816,16 +569,6 @@ def _live_workers(state: ShipState) -> bool:
     return False
 
 
-def holds_live_agent(state: ShipState, task: TaskState) -> bool:
-    """The task has an agent worker that may still be alive: launched and running, or held on a
-    question, a timeout or a stall the owner has not answered. A task gating or waiting for capacity
-    has none (its worker finished)."""
-    if task.status == "running":
-        return True
-    return bool(task.status == "gated" and task.dispatch_id and any(
-        _task_gate_open(state, task.id, kind) for kind in ("question", "timeout", "stalled")))
-
-
 def _release_held(task: TaskState, actions: list) -> None:
     if task.dispatch_id:
         actions.append(Release(task.dispatch_id))
@@ -840,7 +583,6 @@ def _settle(state: ShipState, actions: list) -> None:
     """
     if state.phase not in ("running", "fixing"):
         return
-    _schedule_landings(state, actions)
     if _all_done(state):
         if state.paused:
             return  # the owner paused the run; the audit starts on the next one
@@ -1061,8 +803,6 @@ def decide(state: ShipState, event, cfg: ShipConfig) -> tuple:
         _on_worker_activity(state, event, cfg, actions)
     elif isinstance(event, WaitCancelled):
         _on_wait_cancelled(state, event, cfg, actions)
-    elif isinstance(event, Landed):
-        _on_landed(state, event, cfg, actions)
     return state, actions
 
 
@@ -1292,33 +1032,19 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         return
 
     active = [t for t in state.tasks.values() if t.status in _BUSY and not _direct_review(t)]
-    # A task waiting for capacity (or to be merged) has no live agent and no worker slot, but keeps
-    # its worktree: `_placement` decides what else may start in that repo.
+    # One task per repo worktree at a time (a task waiting for capacity keeps it), at most
+    # ship.maxConcurrentWorkers across the run.
     slots = cfg.max_concurrent_workers - len(active)
-    planned = []  # (task, lane) placed in this tick
+    taken = {t.repo for t in state.tasks.values() if t.status in _HOLDS_REPO and not _direct_review(t)}
+    batch = []
     for task in state.tasks.values():
         if slots <= 0:
             break
-        if _direct_review(task) or not _ready(state, task):
+        if _direct_review(task) or not _ready(state, task) or task.repo in taken:
             continue
-        lane = _placement(state, task, cfg, planned)
-        if lane is None:
-            continue
-        planned.append((task, lane))
+        batch.append(task)
+        taken.add(task.repo)
         slots -= 1
-    batch = [t for t, _lane in planned]
-    lanes = {t.id: lane for t, lane in planned}
-    host_wait = ""
-    if event.host_free is not None and len(batch) > max(int(event.host_free), 0):
-        held = batch[max(int(event.host_free), 0):]
-        batch = batch[:max(int(event.host_free), 0)]
-        # Not a question and no attempt spent: they stay pending until a host slot frees up.
-        host_wait = "%s waiting for a host worker slot (%s)" % (
-            ", ".join(t.id for t in held), event.host_note or "every slot is in use")
-    if host_wait != state.host_wait:
-        state.host_wait = host_wait
-        if host_wait:
-            actions.append(Say(host_wait))
     if not batch:
         return
 
@@ -1345,10 +1071,7 @@ def _on_tick(state: ShipState, event: Tick, cfg: ShipConfig, actions: list) -> N
         agent, model = chosen
         free = cfg.override is not None  # the owner's own choice
         allowed = [list(m) for m in cfg.models.get("implement") or () if not free]
-        lane = lanes.get(task.id, "")
-        actions.append(Dispatch(task.id, task.repo, _lane_worktree(state, task.repo, lane) if lane
-                                else _worktree(state, task.repo), agent, model, allowed, lane))
-        task.lane, task.trunk_attempt = lane, not lane
+        actions.append(Dispatch(task.id, task.repo, _worktree(state, task.repo), agent, model, allowed))
         task.status = "running"
         task.agent, task.model = agent, model
         task.started_at = now
@@ -1517,7 +1240,6 @@ _RESOLUTIONS = {
     "repo_gate_red": ("retry", "skip"),
     "repo_gate_inconclusive": ("retry", "fix", "skip"),
     "stalled": tuple(STALL_OPTIONS),
-    "host_registry": ("continue", "stop"),
     "landing": ("retry", "skip"),
 }
 
@@ -1647,20 +1369,6 @@ def _on_gate_resolved(state: ShipState, event: GateResolved, cfg: ShipConfig, ac
             else:
                 task.status = "failed"
         _settle(state, actions)
-    elif kind == "landing":
-        if task is not None and task.status == LANDING:
-            task.landing = {}
-            if resolution != "retry":
-                task.status = "failed"  # its commits stay at their backup ref
-        _settle(state, actions)
-    elif kind == "host_registry":
-        if resolution == "continue":
-            state.host_cap_off = True  # the owner's choice: this run goes on without the host cap
-        else:
-            state.paused = True  # nothing new starts; the run ends once running workers settle
-            if not _live_workers(state):
-                state.paused = False
-                actions.append(Finish())
     elif kind == "brake":
         state.phase = "running"
         if resolution == "pause":

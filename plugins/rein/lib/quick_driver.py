@@ -217,7 +217,7 @@ def _lock_path(workspace: str) -> str:
 @contextlib.contextmanager
 def record_lock(workspace: str):
     """Hold the record's lock across processes (the agent's `ask`, the orchestrator's `watch`,
-    `answer`, `resend`, and `done`'s audit) for a whole read-modify-write."""
+    `answer`, and `done`'s audit) for a whole read-modify-write."""
     fh = None
     if fcntl is not None:
         try:

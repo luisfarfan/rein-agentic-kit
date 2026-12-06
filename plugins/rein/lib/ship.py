@@ -37,7 +37,6 @@ import gate_log as _gate_log
 import gate_run as _gate_run
 import integration_ready as _ready
 import guard as _guard
-import lanes as _lanes
 import orca_client as oc
 import plan as _plan
 import plan_check as _plan_check
@@ -48,7 +47,6 @@ import ship_state as ss
 import ship_watch as _watch
 import verification_scope as _vscope
 import verify as _verify
-import worker_leases as _leases
 from orca_client import OrcaClient, OrcaError
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -377,64 +375,6 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
     lines += GUARDRAILS
     lines.append("Never read or print .env* files or credentials.")
     return "\n".join(lines)
-
-
-# Untracked folders of agent tools: what a session or its subagents leave in a worktree, never the task's.
-AGENT_TOOL_DIRS = (".claude/", ".codex/", ".agents/", ".gemini/", ".orca/", ".rein/")
-
-
-def _leftover(path: str, name: str) -> bool:
-    """An untracked entry that is not the worker's change: an agent tool's folder, or a nested git
-    repository or worktree (a subagent's isolated checkout)."""
-    if name.startswith(AGENT_TOOL_DIRS) or name.rstrip("/") + "/" in AGENT_TOOL_DIRS:
-        return True
-    full = os.path.join(path, name.rstrip("/"))
-    return os.path.isdir(full) and os.path.exists(os.path.join(full, ".git"))
-
-
-def _uncommitted(path: str) -> dict:
-    """`{file: content id}` of every uncommitted file of a worktree the worker could have made: tracked
-    files with changes and untracked files, without git-ignored ones and leftovers (`_leftover`).
-    Raises LaneError when git cannot tell."""
-    names = _lanes.tracked_dirty(path) + [n for n in _lanes.untracked(path) if not _leftover(path, n)]
-    names = list(dict.fromkeys(names))[:2000]
-    present = [n for n in names if os.path.isfile(os.path.join(path, n))]
-    ids = {}
-    if present:
-        proc = subprocess.run(["git", "-C", path, "hash-object", "--no-filters", "--stdin-paths"],
-                              input="\n".join(present) + "\n", capture_output=True, text=True, timeout=120)
-        if proc.returncode != 0:
-            raise _lanes.LaneError("git hash-object in %s failed: %s" % (path, proc.stderr.strip()[:300]))
-        ids = dict(zip(present, proc.stdout.split()))
-    return {n: ids.get(n, "deleted") for n in names}
-
-
-def uncommitted_snapshot(path: str) -> dict:
-    """What `_uncommitted` finds when a worker starts; {} when git cannot say."""
-    try:
-        return _uncommitted(path)
-    except (_lanes.LaneError, OSError, subprocess.SubprocessError):
-        return {}
-
-
-def uncommitted_work(path: str, before=None) -> tuple:
-    """`(0, "")` when every change of the worker in the worktree is committed; `(1, why)` when it left
-    changed tracked files, or new files (with lanes only commits are integrated, so a gate judges
-    committed work only); `(126, why)` when git could not tell. Not counted: git-ignored files,
-    agent tools' folders, nested repositories, and files that were already uncommitted, with the
-    same content, when the worktree was given to the task (`before`: an earlier gate's output,
-    someone else's file)."""
-    before = before or {}
-    try:
-        now = _uncommitted(path)
-    except (_lanes.LaneError, OSError, subprocess.SubprocessError) as exc:
-        return 126, "the worktree's state could not be read: %s" % exc
-    loose = [n for n, ident in now.items() if n not in before or (before[n] is not None and before[n] != ident)]
-    if not loose:
-        return 0, ""
-    return 1, ("uncommitted work in %s: %s. Commit all of your work (or delete what is not part of it): with "
-               "parallel lanes only commits are integrated, so the gate judges committed work only."
-               % (path, ", ".join(loose[:10])))
 
 
 def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_base: str = "") -> str:
@@ -1315,10 +1255,6 @@ class _Driver:
         self.changed_by_wt: dict = {}
         self.ignored: set = set()
         self.noted: set = set()
-        # The host-wide cap on live agent workers (worker_leases.py); none in a dry run or at 0.
-        self.host_max = _leases.host_cap(getattr(self.cfg, "host_max_workers", _leases.DEFAULT_CAP))
-        self.leases = None if dry_run or self.host_max == 0 else _leases.Registry()
-        self.audit_host_wait = False
         self.warn_audit_exclude()
 
     def warn_audit_exclude(self) -> None:
@@ -1373,91 +1309,6 @@ class _Driver:
             self.state.quota_before = {p: dict(w) for p, w in limits.items()}
             self.save()
 
-    def lease_key(self, task_id: str) -> str:
-        return "%s/%s" % (self.change, task_id)
-
-    def active_leases(self):
-        """The registry, unless there is no cap or the owner chose to go on without it."""
-        leases = getattr(self, "leases", None)
-        if leases is None or getattr(self.state, "host_cap_off", False):
-            return None
-        return leases
-
-    def registry_unusable(self, exc) -> str:
-        """Ask the owner once whether the run goes on without the host cap; the status line meanwhile."""
-        leases = getattr(self, "leases", None)
-        where = getattr(leases, "directory", "?")
-        why = "the host worker registry is unusable at %s (%s)" % (where, exc)
-        if not any(g.get("kind") == "host_registry" for g in list(self.state.gates.values()) + self.state.pending_gates):
-            self.state.pending_gates.append({
-                "task_id": None, "kind": "host_registry", "message_id": "", "options": ["continue", "stop"],
-                "question": "The worker registry is unusable at %s (%s): continue without the host cap "
-                            "(ship.hostMaxWorkers is not enforced for this run), or stop (nothing new starts; "
-                            "the run ends once running workers settle)?" % (where, exc)})
-            self.save()
-            if hasattr(self, "open_pending") and getattr(self, "client", None) is not None:
-                self.open_pending()
-        return why
-
-    def host_slots(self) -> tuple:
-        """`(free, note)` for the next Tick: host worker slots this run may still fill, and who holds
-        them; `(None, "")` without a cap. A registry Rein cannot read vouches for no slot: the owner
-        is asked whether to go on without the cap."""
-        leases = self.active_leases()
-        if leases is None:
-            return None, ""
-        if getattr(self.state, "paused", False):
-            # Nothing new starts while paused (the owner's `stop` to a broken registry among others):
-            # the registry is not read, so its question is not asked again on every tick.
-            return 0, "the run is paused"
-        try:
-            live = leases.live()
-        except _leases.LeaseError as exc:
-            return 0, self.registry_unusable(exc)
-        return max(self.host_max - len(live), 0), _leases.describe(live, self.host_max)
-
-    def take_host_slot(self, key: str, repo: str, task: str) -> str:
-        """"" when this run now holds a host worker slot for `key`, else why not (a status line)."""
-        leases = self.active_leases()
-        if leases is None:
-            return ""
-        try:
-            ok, holders = leases.acquire(key, self.host_max, change=self.change, repo=repo, task=task,
-                                         plan=getattr(self.state, "plan_path", ""))
-        except _leases.LeaseError as exc:
-            return self.registry_unusable(exc)
-        return "" if ok else _leases.describe(holders, self.host_max)
-
-    def sync_leases(self) -> None:
-        """Hold a lease for exactly the live agents of this run: release the others' (finished,
-        stopped, gating), and record any live one without a lease (adopted after a restart)."""
-        leases = self.active_leases()
-        if leases is None:
-            return
-        want = {self.lease_key(t.id): t for t in self.state.tasks.values() if sd.holds_live_agent(self.state, t)}
-        if self.state.audit_dispatch or self.state.audit_starting:
-            want[self.lease_key("audit")] = None
-        try:
-            mine = set(leases.mine())
-            for key in mine - set(want):
-                leases.release(key)
-            for key in set(want) - mine:
-                t = want[key]
-                leases.register(key, change=self.change, repo=t.repo if t else "", task=t.id if t else "audit")
-        except _leases.LeaseError as exc:
-            self.note_once(("leases", str(exc)[:80]), "host worker registry: %s" % exc)
-
-    def release_leases(self) -> None:
-        leases = getattr(self, "leases", None)
-        if leases is None:
-            return
-        try:
-            for key in leases.mine():
-                leases.release(key)
-        except _leases.LeaseError:
-            pass  # the driver is ending: its owner lock going away frees them anyway
-        leases.close()
-
     def feed(self, event):
         queue = [event]
         while queue:
@@ -1472,7 +1323,6 @@ class _Driver:
                     queue.append(follow)
             self.open_pending()
         self.cancel_stale_gates()
-        self.sync_leases()
 
     # -- actions
     def execute(self, a):
@@ -1482,8 +1332,6 @@ class _Driver:
             task = self.state.tasks[a.task_id]
             self.tidy_setup_tabs(task.repo, self.task_path(task))
             return self.submit_gate(("task", a.task_id, task.dispatch_id), self.task_gate_job(a))
-        elif isinstance(a, sd.Land):
-            return self.land(a)
         elif isinstance(a, sd.RunRepoGate):
             self.tidy_setup_tabs(a.repo)
             return self.submit_gate(("repo", a.repo), self.repo_gate_job(a))
@@ -1540,8 +1388,7 @@ class _Driver:
                     t.launch_head = head  # first look: this is the baseline
                     if not t.gate_base:
                         t.gate_base = head
-                    if not getattr(t, "lane", ""):
-                        self._record_change_base(t.repo, head)
+                    self._record_change_base(t.repo, head)
                     self.save()
                 active = bool(head and head != t.launch_head) or _worktree_dirty(path)
             waiting = ""
@@ -1710,11 +1557,7 @@ class _Driver:
         return frozen
 
     def task_path(self, task) -> str:
-        """The worktree `task` works in: its lane's (ship.lanesPerRepo > 1), else its repo's trunk."""
-        lane = getattr(task, "lane", "")
-        if lane:
-            return str((((getattr(self.state, "lanes", None) or {}).get(task.repo) or {}).get(lane) or {})
-                       .get("path") or "")
+        """The worktree `task` works in: its repo's."""
         return (getattr(self.state, "worktree_paths", None) or {}).get(task.repo, "")
 
     def tidy_setup_tabs(self, repo: str, path: str = "") -> None:
@@ -1751,11 +1594,8 @@ class _Driver:
         """What the worker's brief exports: the literal values once the worktree exists, else a
         `rein env` the worker evaluates in its new worktree; [] when nothing is declared."""
         path = self.state.worktree_paths.get(repo, "")
-        if path and getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) <= 1 \
-                and not (getattr(self.state, "lanes", None) or {}).get(repo):
+        if path:
             return _gate_env.export_lines(self.worktree_env(repo, path))
-        # With lanes the brief may run in any worktree of the repo: each must use its own values
-        # (its own test database), so the worker evaluates them where it runs.
         repo_path = str((self.ctx.get("repos", {}).get(repo) or {}).get("path") or "")
         declared = _gate_env.for_worktree(repo_path or self.root, repo=repo, env_root=self.root)
         if not declared:
@@ -1838,16 +1678,6 @@ class _Driver:
         if bases is not None and repo and head and repo not in bases:
             bases[repo] = head
 
-    def _record_lane(self, task, wt: str) -> None:
-        """Keep the worktree a lane task runs in, and that this task was the last to use it."""
-        lanes = self.state.lanes.setdefault(task.repo, {})
-        rec = dict(lanes.get(task.lane) or {})
-        if wt:
-            rec.update(id=wt, path=oc.worktree_path_of(wt))
-        if rec.get("id"):
-            rec["task"] = task.id
-            lanes[task.lane] = rec
-
     def _record_worktree(self, repo: str, wt: str) -> None:
         if wt and repo not in self.state.worktrees:
             self.state.worktrees[repo] = wt
@@ -1873,10 +1703,7 @@ class _Driver:
         # Judged before anything is saved, and `starting` is cleared in that same save: a kill at
         # any point leaves either the start still to be judged or the judged worker.
         task.starting, task.dispatch_id, task.status = "", str(row["dispatchId"]), "running"
-        if getattr(task, "lane", ""):
-            self._record_lane(task, self._row_worktree(row))
-        else:
-            self._record_worktree(task.repo, self._row_worktree(row))
+        self._record_worktree(task.repo, self._row_worktree(row))
         if agent:  # what runs, not what a later request asked for
             task.agent, task.model = agent, model  # "" when Orca does not say which model
         elif task.requested:
@@ -1968,61 +1795,6 @@ class _Driver:
             self.noted.add(key)
             self.say(text)
 
-    def lane_target(self, task, a) -> tuple:
-        """`(worktree selector, base commit, fresh)` for a lane dispatch (ship.lanesPerRepo > 1).
-
-        A task continuing its own earlier attempt keeps its lane as it is. Otherwise the lane starts at
-        the trunk's exact HEAD: an existing clean lane is reset to it (its unmerged commits kept under a
-        ref first), one whose dependency manifests changed is recreated, and one holding uncommitted files
-        is retired (left on disk, untouched, reported at the end). Raises LaneError when there is no
-        trunk to start from."""
-        trunk = self.state.worktree_paths.get(a.repo, "")
-        if getattr(self, "dry_run", False):
-            return ("id:%s" % self.state.lanes[a.repo][a.lane]["id"]
-                    if (self.state.lanes.get(a.repo) or {}).get(a.lane) else "new-top-level"), "", True
-        if not trunk or not os.path.isdir(trunk):
-            raise _lanes.LaneError("the %s trunk worktree does not exist yet" % a.repo)
-        trunk_head = _lanes.head(trunk)
-        lanes = self.state.lanes.setdefault(a.repo, {})
-        rec = lanes.get(a.lane) or {}
-        path = rec.get("path", "")
-        if rec and rec.get("task") == task.id and task.lane_base and path and os.path.isdir(path) \
-                and _lanes.ancestor(path, task.lane_base, _lanes.head(path)):
-            return "id:%s" % rec["id"], task.lane_base, False  # its own earlier attempt: continue there
-        if rec:
-            action, why = _lanes.reuse_plan(path, trunk_head)
-            if action == "reset":
-                kept = _lanes.reset(path, self.change, a.lane, trunk_head)
-                if kept:
-                    self.say("%s lane %s: its unmerged commits are kept at %s" % (a.repo, a.lane, kept))
-                return "id:%s" % rec["id"], trunk_head, False
-            self.retire_lane(a.repo, a.lane, why, remove=action == "recreate")
-        return "new-top-level", trunk_head, True
-
-    def lane_worktree_name(self, repo: str, lane: str, base: str) -> str:
-        """The Orca name of a new lane worktree: `<change>-<lane>`, plus its start commit when a retired
-        worktree of that lane is still on disk under the plain name."""
-        name = "%s-%s" % (self.change, lane)
-        if any(r.get("repo") == repo and r.get("lane") == lane for r in getattr(self.state, "retired_lanes", ())):
-            name += "-%s" % (base[:7] or "x")
-        return name
-
-    def retire_lane(self, repo: str, lane: str, why: str, remove: bool) -> None:
-        """Stop using a lane worktree. `remove`: ask Orca to delete it (never forced: a dirty one stays)."""
-        rec = (self.state.lanes.get(repo) or {}).pop(lane, None) or {}
-        path = rec.get("path", "")
-        if remove and rec.get("id"):
-            try:
-                self.client.worktree_rm("id:%s" % rec["id"])
-                self.say("%s lane %s removed: %s" % (repo, lane, why))
-                self.save()
-                return
-            except OrcaError as exc:
-                why = "%s; Orca did not remove it (%s)" % (why, exc)
-        self.state.retired_lanes.append({"repo": repo, "lane": lane, "path": path, "why": why[:300]})
-        self.say("%s lane %s retired, left as it is at %s: %s" % (repo, lane, path or "?", why))
-        self.save()
-
     def dispatch(self, a):
         task = self.state.tasks[a.task_id]
         if task.starting:  # an earlier start's answer was lost: never start a second worker blind
@@ -2035,43 +1807,7 @@ class _Driver:
                 self._setup_gate(task, "Rein cannot tell whether Orca started the earlier worker for %s (%s). "
                                        "Check Orca, then retry or skip." % (task.id, exc))
                 return
-        busy = self.take_host_slot(self.lease_key(task.id), a.repo, task.id)
-        if busy:
-            # Another run took the last host slot since the Tick looked: back to pending, nothing spent.
-            task.status, task.started_at, task.launched_at = "pending", 0.0, 0.0
-            self.state.host_wait = "%s waiting for a host worker slot (%s)" % (task.id, busy)
-            self.save()
-            self.say(self.state.host_wait)
-            return
-        lane = getattr(a, "lane", "")
-        worktree, lane_base, fresh = a.worktree, "", a.worktree == "new-top-level"
-        base_moved = False
-        if lane:
-            # Resolved before an Orca task is created: a lane that cannot be prepared spends nothing.
-            try:
-                worktree, lane_base, fresh = self.lane_target(task, a)
-                self.__dict__.setdefault("lane_failures", {}).pop(task.id, None)
-            except (_lanes.LaneError, OSError) as exc:
-                counts = self.__dict__.setdefault("lane_failures", {})  # this process only: a restart starts over
-                failures = counts[task.id] = counts.get(task.id, 0) + 1
-                task.status, task.started_at, task.launched_at = "pending", 0.0, 0.0
-                # Whatever it starts next starts fresh: its lane's commits stay kept under their ref.
-                task.lane, task.trunk_attempt, task.lane_base, task.gate_base = "", False, "", ""
-                if failures >= LANE_FAILURES:
-                    task.serial = True  # it runs alone on the trunk instead
-                    counts.pop(task.id, None)
-                    self.say("%s: no lane could be prepared %d times (%s); it runs alone on the trunk"
-                             % (task.id, failures, exc))
-                else:
-                    self.say("%s: not started in a lane (%s); it waits" % (task.id, exc))
-                self.save()  # its host lease is released by sync_leases: no live agent
-                return
-            if lane_base:
-                # Saved with `starting`: a start adopted after a lost answer or a kill knows its base.
-                base_moved = lane_base != task.lane_base
-                if lane_base != task.lane_base:
-                    task.gate_base = ""  # a fresh start from the trunk: its own change starts there
-                task.lane_base = lane_base
+        worktree, fresh = a.worktree, a.worktree == "new-top-level"
         try:
             # Every worker start consumes an Orca task, so each dispatch gets a fresh one; so does a
             # task created against a dependency id that has since been replaced by a retry.
@@ -2092,8 +1828,7 @@ class _Driver:
             res = self.client.worker_start(
                 task.orca_task_id, worktree=worktree, agent=a.agent, model=a.model,
                 repo="id:%s" % repo["id"] if fresh and repo.get("id") else "",
-                name=(self.lane_worktree_name(a.repo, lane, lane_base) if lane else self.change) if fresh else "",
-                setup="run" if fresh else "", base_branch=lane_base if lane and fresh else "",
+                name=self.change if fresh else "", setup="run" if fresh else "",
                 timeout=START_TIMEOUT_SECONDS)
         except OrcaError as exc:
             failed = None
@@ -2130,45 +1865,16 @@ class _Driver:
         task.starting = ""
         task.dispatch_id = oc.dispatch_id_of(res)
         wt = oc.worktree_of(res)
-        if lane:
-            self._record_lane(task, wt)
-        elif wt and a.repo not in self.state.worktrees:
+        if wt and a.repo not in self.state.worktrees:
             self.state.worktrees[a.repo] = wt
             self.state.worktree_paths[a.repo] = oc.worktree_path_of(wt)
         # The stall window starts now, not when decide dispatched: a fresh worktree's setup ran first.
         path = self.task_path(task)
         task.launched_at = 0.0
         task.launch_head = head_sha(path) if path and os.path.isdir(path) and not getattr(self, "dry_run", False) else ""
-        lanes_on = getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1 or bool(self.state.lanes)
-        # Taken when the worktree is given to the task; a retry continuing there keeps it, so what an
-        # earlier attempt left uncommitted is still the task's own.
-        # Whatever reset its attempts (the owner's retry too): the same worktree and base is the same work.
-        continuing = bool(path) and getattr(task, "untracked_where", "") == path and not base_moved
-        if lanes_on and path and os.path.isdir(path) and not getattr(self, "dry_run", False) and not continuing:
-            task.untracked_at_launch, task.untracked_where = uncommitted_snapshot(path), path
-        if lane and lane_base and task.launch_head and not _lanes.ancestor(path, lane_base, task.launch_head):
-            # Orca did not start the lane at the trunk's HEAD: its work would miss its dependencies and
-            # never merge. Stopped at once; the owner decides (retry starts it again, skip fails it).
-            try:
-                self.client.worker_stop(task.dispatch_id)
-            except OrcaError as exc:
-                self.say("could not stop %s: %s" % (task.dispatch_id, exc))
-            self.retire_lane(a.repo, lane, "it did not start at the trunk's HEAD", remove=False)
-            # It keeps its lane name (it holds no trunk); a retry starts a new lane worktree. The
-            # timeout path makes sure the worker has exited before anything starts again.
-            task.lane_base, task.gate_base, task.status = "", "", "gated"
-            self.state.pending_gates.append({
-                "task_id": task.id, "kind": "timeout", "message_id": "", "options": ["retry", "skip"],
-                "question": "Orca started %s's lane %s at %s, not at the trunk's HEAD %s (is --base-branch "
-                            "supported?). retry = stop its worker and start a fresh one in a new lane; skip = "
-                            "fail the task." % (task.id, lane, task.launch_head[:12], lane_base[:12])})
-            self.save()
-            self.open_pending()
-            return
         if not task.gate_base:
             task.gate_base = task.launch_head  # the task's own change starts here, whatever its retries
-        if not lane:
-            self._record_change_base(a.repo, task.launch_head)
+        self._record_change_base(a.repo, task.launch_head)
         launch = oc.effective_launch_of(res)
         agent, model = str(launch.get("agent") or ""), str(launch.get("model") or "")
         identity = quota.identity(task.requested, agent, model)
@@ -2433,7 +2139,6 @@ class _Driver:
         it may run on a background thread while the driver keeps handling events."""
         task = self.state.tasks[a.task_id]
         task_id, repo, dispatch_id = task.id, task.repo, getattr(task, "dispatch_id", "")
-        lane = getattr(task, "lane", "")
         verification, task_type = task.verification, task.type
         task_lines = list(getattr(task, "verifications", None) or [])
         path = self.task_path(task)
@@ -2458,11 +2163,6 @@ class _Driver:
         launch_head = getattr(task, "launch_head", "")
         inherited = self.root_protected()
         wait_inputs = dict((getattr(task, "admission_wait", None) or {}).get("inputs") or {})
-        # With lanes only commits move between worktrees: a lane is merged by its commits, and lanes
-        # start from the trunk's HEAD. So the gate judges committed work only.
-        untracked_before = getattr(task, "untracked_at_launch", None) or {}
-        commits_only = (bool(lane) or getattr(getattr(self, "cfg", None), "lanes_per_repo", 1) > 1
-                        or bool(getattr(self.state, "lanes", None)))
 
         def job(cancel=None):
             held, flagged, vchecks, policy = [], False, [], []
@@ -2470,10 +2170,6 @@ class _Driver:
                 return sd.GateVerdict(task_id, 126, "no worktree is recorded for %s" % repo, dispatch_id)
             if no_base:
                 return sd.GateVerdict(task_id, 126, no_base, dispatch_id)
-            if commits_only and not getattr(self, "dry_run", False):
-                code, reason = uncommitted_work(path, untracked_before)
-                if code:
-                    return sd.GateVerdict(task_id, code, reason, dispatch_id, checks=["code"] if code == 1 else None)
             revalidated = revalidate_wait(path, wait_inputs)
             if revalidated:
                 say("%s gate: %s" % (task_id, revalidated))
@@ -2489,8 +2185,6 @@ class _Driver:
             detail = failure_detail(out)
             entry = dict(_gate_log.summarize(out), kind="task", change=change, task=task_id, repo=repo,
                          dispatch=dispatch_id, worktree=path, gateExit=code)
-            if lane:
-                entry["lane"] = lane
             entry.setdefault("tier", tier.get("tier") or "default")
             if tier.get("base"):
                 entry["base"], entry["baseReason"] = tier["base"], base_why
@@ -2758,19 +2452,6 @@ class _Driver:
                 self.save()
                 self.open_pending()
                 return
-        busy = self.take_host_slot(self.lease_key("audit"), "", "audit")
-        if busy:
-            # The auditor is an agent worker too: it starts once a host slot frees up (the loop retries).
-            if not self.audit_host_wait:
-                self.say("the audit is waiting for a host worker slot (%s)" % busy)
-            self.audit_host_wait = True
-            self.state.audit_host_wait = "the audit is waiting for a host worker slot (%s)" % busy
-            self.save()
-            return
-        self.audit_host_wait = False
-        if self.state.audit_host_wait:
-            self.state.audit_host_wait = ""
-            self.save()
         repo, first = next(iter(self.state.worktrees.items()))
         audit_root = self.state.worktree_paths.get(repo) or oc.worktree_path_of(first)
         fix_commits = {}
@@ -3161,11 +2842,6 @@ class _Driver:
                     question = "Task %s was waiting on a decision that was lost. Retry it, or skip it?" % t.id
                 self.state.pending_gates.append({
                     "task_id": t.id, "kind": kind, "message_id": "", "options": options, "question": question})
-            if t.status == sd.LANDING and (t.landing or {}).get("blocked") and t.id not in covered:
-                # Its question about a merge that could not be done was lost: the merge is tried again
-                # (idempotent), and asks again if it still cannot be done.
-                t.landing = {k: v for k, v in t.landing.items() if k != "blocked"}
-                self.say("%s: its merge into the trunk is tried again (its question was lost)" % t.id)
         for repo, status in list(self.state.repo_gates.items()):
             if status == "admission" and not any(g.get("kind") == "admission" and g.get("repo") == repo
                                                  for g in list(self.state.gates.values()) + self.state.pending_gates):
@@ -3240,16 +2916,9 @@ class _Driver:
             self.open_pending()
             limits = self.limits()
             self.note_quota_before(limits)
-            free, note = self.host_slots()
-            self.feed(sd.Tick(self.clock(), limits, free, note))
+            self.feed(sd.Tick(self.clock(), limits))
             if self.finished:
                 break
-            if (getattr(self, "audit_host_wait", False) and self.state.phase == "auditing"
-                    and not self.state.audit_dispatch and not self.state.audit_starting):
-                self.audit_host_wait = False
-                self.feed_changes()  # the audit was held for a host slot: ask again
-                if self.finished:
-                    break
             self.apply_answers()
             if self.poll_gates() and not self.finished:
                 continue  # the owner's answer may free work: Tick before waiting for the next message
@@ -3274,65 +2943,7 @@ class _Driver:
                     idle = 0
                     self.idle_poll()
 
-    def land(self, a):
-        """Merge a lane task's commits into its repo's trunk (lanes.land) and answer with `Landed`."""
-        task = self.state.tasks.get(a.task_id)
-        if task is None or task.status != sd.LANDING:
-            return None
-        if getattr(self, "dry_run", False):
-            return sd.Landed(task.id, "merged", "dry run")
-        trunk = self.state.worktree_paths.get(task.repo, "")
-        lane = self.task_path(task)
-        began = time.monotonic()
-        known_head = (task.landing or {}).get("head", "")  # an interrupted merge's lane head: no lane needed
-        if not trunk or not os.path.isdir(trunk) or not known_head and (not lane or not os.path.isdir(lane)):
-            outcome, detail, ref = "blocked", "the trunk or the lane worktree of %s is missing" % task.repo, ""
-        else:
-            def record(journal):
-                task.landing = journal
-                self.save()  # before the trunk is touched: a resume can tell what happened
-            outcome, detail, ref = _lanes.land(trunk, lane, task.lane_base, self.change, task.id,
-                                               dict(task.landing or {}), record)
-        self.say("%s lane %s -> %s trunk: %s%s" % (task.id, task.lane, task.repo, outcome,
-                                                   " (%s)" % detail[:200] if detail else ""))
-        log = self.gate_log_path()
-        if log:
-            _gate_log.append(log, {"kind": "landing", "change": self.change, "task": task.id, "repo": task.repo,
-                                   "lane": task.lane, "outcome": outcome, "detail": detail[:600], "ref": ref,
-                                   "seconds": round(time.monotonic() - began, 3)})
-        return sd.Landed(task.id, outcome, detail, ref)
-
-    def cleanup_lanes(self) -> None:
-        """At the end of a run: remove each lane worktree no task holds any more. Commits not in the
-        trunk's history are kept under a ref first; a lane with uncommitted files is left as it is."""
-        trunk_heads = {}
-        for repo, lanes in list((self.state.lanes or {}).items()):
-            trunk = self.state.worktree_paths.get(repo, "")
-            for name, rec in list(lanes.items()):
-                if any(t.repo == repo and t.lane == name and t.status not in ("done", "failed")
-                       for t in self.state.tasks.values()):
-                    continue
-                path = rec.get("path", "")
-                try:
-                    if path and os.path.isdir(path):
-                        if _lanes.tracked_dirty(path) or _lanes.untracked(path):
-                            self.retire_lane(repo, name, "it holds uncommitted files", remove=False)
-                            continue
-                        head = _lanes.head(path)
-                        if trunk and os.path.isdir(trunk):
-                            trunk_heads.setdefault(repo, _lanes.head(trunk))
-                        if not _lanes.ancestor(path, head, trunk_heads.get(repo, "")):
-                            self.say("%s lane %s: its unmerged commits are kept at %s"
-                                     % (repo, name, _lanes.keep(path, self.change, name, head)))
-                except _lanes.LaneError as exc:
-                    self.retire_lane(repo, name, str(exc), remove=False)
-                    continue
-                self.retire_lane(repo, name, "the run is over", remove=True)
-
     def finish(self):
-        self.release_leases()
-        if self.state.phase == "done" and not getattr(self, "dry_run", False):
-            self.cleanup_lanes()
         skipped = {t.id for t in sd.skipped_fix_tasks(self.state)}
         # A fix task the owner skipped is not a failure once a later audit approves the change.
         tasks = [t for t in self.state.tasks.values() if t.id not in skipped]
@@ -3582,7 +3193,6 @@ def detach_ship(root: str, change: str, client: OrcaClient, *, override: tuple |
     return 0
 
 
-LANE_FAILURES = 3  # lanes that could not be prepared for one task before it runs on the trunk instead
 START_TIMEOUT_SECONDS = 1800  # one worker-start, `--setup run` included; a hung CLI must not hang the driver
 RESUME_POLL_SECONDS = 5
 RESUME_WAIT_SECONDS = 600
@@ -3649,7 +3259,6 @@ def _run_ship_loop(ctx, change, client, gate_runner, clock, dry_run, spath, plan
         driver = _Driver(ctx, state, client, gate_runner, clock, spath, dry_run, pool)
         try:
             driver.setup()
-            driver.sync_leases()  # live workers a resumed run already has are counted at once
             if dry_run:
                 driver.feed(sd.Tick(clock(), driver.limits()))
                 driver.say("dry run: stopped after the first dispatch round; nothing was saved or gated")
@@ -3672,5 +3281,3 @@ def _run_ship_loop(ctx, change, client, gate_runner, clock, dry_run, spath, plan
                     continue
             print("ship: Orca failed (%s); state saved, re-run `rein ship %s` to resume" % (exc, change))
             return 126
-        finally:
-            driver.release_leases()  # a resume re-records the live ones (sync_leases after setup)

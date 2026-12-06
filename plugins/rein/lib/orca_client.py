@@ -284,7 +284,7 @@ class OrcaClient:
             "worktree", "create", "--repo", repo, "--name", name, "--base-branch", base,
             "--agent", agent, "--model", model, "--prompt", prompt,
             # A chat surface has no terminal handle, so the owner's answers,
-            # the "listo" and `rein quick resend` could never reach the agent.
+            # the "listo" and `rein quick answer` could never reach the agent.
             "--surface", "terminal",
             "--setup", "run", "--activate", "--no-parent",  # a quick task is not the caller's child
         ]
