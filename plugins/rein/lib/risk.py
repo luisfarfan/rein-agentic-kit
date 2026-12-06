@@ -7,7 +7,8 @@ file names as well as directories, case-insensitively, by word: `src/authz/polic
 are not. The project's `review.riskyPaths` globs ADD to the classes; an empty list removes nothing.
 
 `review.required` (`risk` | `always` | `never`) says whether `rein status` demands a review. Policy is
-read from the base, never from the change that asks for the waiver (`base_config`, `policy_changes`).
+read from the base, never from the change that asks for the waiver (`base_config`); any difference in
+flow.config.json between the base and the working tree (`config_changes`) makes the review required.
 A malformed value is a configuration error, never an ignored key: callers turn it into exit 126.
 Pure except `base_config`, which asks git.
 """
@@ -24,8 +25,6 @@ import plan as _plan
 MODES = ("risk", "always", "never")
 DEFAULT = "risk"
 VOCABULARY = ("money", "persistence", "permissions", "concurrency", "contract", "irreversible")
-POLICY_KEYS = (("review", "required"), ("review", "riskyPaths"), ("plan", "path"), ("gate", "integrationBranch"),
-               ("gate", "certifier"))
 
 # class -> (words a path part must equal (or equal in the plural), stems it may start with)
 _CLASSES = {
@@ -139,16 +138,21 @@ def work_config(root: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _at(cfg: dict, path: tuple):
-    for key in path:
-        cfg = cfg.get(key) if isinstance(cfg, dict) else None
-    return cfg
-
-
-def policy_changes(base_cfg: dict, work_cfg: dict) -> list:
-    """The policy keys (`review.required`, `review.riskyPaths`, `plan.path`, `gate.integrationBranch`, `gate.certifier`) the
-    working tree's config sets differently from the base's."""
-    return [".".join(p) for p in POLICY_KEYS if _at(base_cfg or {}, p) != _at(work_cfg or {}, p)]
+def config_changes(base_cfg: dict, work_cfg: dict) -> list:
+    """The keys (`commands.test`, `gate.alwaysRun`, `review.required`...) the working tree's flow.config.json
+    sets differently from the base's: every one of them is policy the change would be judged by."""
+    base_cfg, work_cfg = base_cfg or {}, work_cfg or {}
+    out = []
+    for key in sorted(set(base_cfg) | set(work_cfg)):
+        old, new = base_cfg.get(key), work_cfg.get(key)
+        if old == new:
+            continue
+        if isinstance(old or {}, dict) and isinstance(new or {}, dict):
+            old, new = old or {}, new or {}
+            out += ["%s.%s" % (key, sub) for sub in sorted(set(old) | set(new)) if old.get(sub) != new.get(sub)]
+        else:
+            out.append(key)
+    return out
 
 
 # -------------------------------------------------------------------- plan --

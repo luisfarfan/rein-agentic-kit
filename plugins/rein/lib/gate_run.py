@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
 import re
 import time
 from typing import Callable
@@ -33,6 +34,7 @@ import gate as _gate
 import gate_cache as _cache
 import gate_declared as _declared
 import gate_execution as _execution
+import gitcmd as _gitcmd
 import integration_ready as _ready
 import plan as _plan
 import risk as _risk
@@ -106,15 +108,43 @@ def changed_since(root: str, base: str = ""):
         return None, "the changes since the base are not known (%s)" % exc
 
 
-def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None) -> dict:
-    """The change's plan. Where it is (`plan.path`) comes from the base's config when there is one: a change
-    does not get to point the requirement at a plan of its own choosing."""
+def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None, base: str = "") -> dict:
+    """The change's plan, as the requirement reads it. Where it is (`plan.path`) comes from the base's config
+    when there is one: a change does not get to point the requirement at a plan of its own choosing. Nor to
+    thin it: when the file exists at the commit `base`, each task's `Risk` and `Verification` lines there
+    still count (`with_base_plan`)."""
     configured = ((resolved or {}).get("plan") or {}).get("path", "")
     if isinstance(base_cfg, dict):
         configured = ((base_cfg.get("plan") or {}).get("path") or "") if isinstance(base_cfg.get("plan"), dict) else ""
     if _config_keys.problem(resolved):
         return _plan.no_plan(change, "", _config_keys.problem(resolved))
-    return _plan.read_plan(root, change=change, configured=configured)
+    doc = _plan.read_plan(root, change=change, configured=configured)
+    return with_base_plan(root, doc, base) if base and doc["path"] else doc
+
+
+def with_base_plan(root: str, doc: dict, base: str) -> dict:
+    """`doc` with the plan file as commit `base` has it merged in: a task keeps the union of its `Risk` tokens
+    and of its `Verification` lines, and a task only the base has stays (marked `fromBase`). Deleting a
+    `Risk:` or a `Verification [full]:` in the change removes nothing from what the change is judged by."""
+    rel = os.path.relpath(doc["path"], os.path.abspath(root))
+    if rel.startswith(".."):
+        return doc
+    code, text = _gitcmd.run(root, "show", "%s:./%s" % (base, rel.replace(os.sep, "/")))
+    if code != 0:
+        return doc  # the base has no such file
+    mine = {t["id"]: t for t in doc["tasks"]}
+    tasks = list(doc["tasks"])
+    for old in _plan.parse_tasks_md(text):
+        task = mine.get(old["id"])
+        if task is None:
+            tasks.append(dict(old, fromBase=True))
+            continue
+        merged = dict(task, risk=sorted(set(task.get("risk") or []) | set(old.get("risk") or [])))
+        have = {(v["tier"], normalized(v["raw"])) for v in task.get("verifications") or []}
+        merged["verifications"] = list(task.get("verifications") or []) + [
+            v for v in old.get("verifications") or [] if (v["tier"], normalized(v["raw"])) not in have]
+        tasks[tasks.index(task)] = merged
+    return dict(doc, tasks=tasks)
 
 
 def digest(value) -> str:

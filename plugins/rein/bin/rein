@@ -276,7 +276,7 @@ def cmd_gate(argv: list[str]) -> int:
             return _gate_setup(argv, resolved, str(exc), [])
         base_sha = ""
     base_cfg = _risk.base_config(resolved["root"], base_sha) if base_sha else None
-    doc = _gate_run.read_plan(resolved["root"], resolved, change, base_cfg)
+    doc = _gate_run.read_plan(resolved["root"], resolved, change, base_cfg, base_sha)
     certifier = _ready.certifier(base_cfg if isinstance(base_cfg, dict) else resolved)
     # The checks, cheap first, stopping at the first that does not pass (gate_run): everything the
     # certification requires, or with --tier task the declared subset.

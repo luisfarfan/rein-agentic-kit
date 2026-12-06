@@ -131,6 +131,20 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
     return {"name": name, "source": source, "reason": "", "ref": ref}
 
 
+def candidates(root, git=None):
+    """The branches that can be the integration branch without anyone's declaration: the remote's default and
+    `develop` when the remote has it, else the only local branch of a repo with no remote."""
+    git = git or (lambda root, *args: _gitcmd.run(root, *args, timeout=10))
+    found = resolve_branch(root, {}, git, with_ref=False)["name"]
+    names = {found} if found else set()
+    head = git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")[1].strip()
+    if head:
+        names.add(head[len("origin/"):] if head.startswith("origin/") else head)
+    if _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS):
+        names.add(AMBIGUITY_WITNESS)
+    return names
+
+
 def remote_tip(root, branch):
     """The integration branch's tip on origin as git ls-remote says, or ""."""
     if not str(branch or "").strip():

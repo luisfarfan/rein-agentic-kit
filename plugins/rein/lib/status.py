@@ -163,15 +163,16 @@ def _review_required(root: str, cfg: dict, base_sha: str, base_cfg, changed, doc
     if problems:
         return {"undeterminable": "invalid configuration: " + "; ".join(problems)}
     out = {"requirement": policy["mode"], "policyFrom": "base" if base_sha else "working tree (no base)"}
-    changes = _risk.policy_changes(base_cfg, _risk.work_config(root)) if base_sha and isinstance(base_cfg, dict) else []
+    if policy["mode"] == "never" and base_sha:  # only the base waives, and it waives everything
+        return dict(out, required=False, why="review.required: never")
+    changes = _risk.config_changes(base_cfg, _risk.work_config(root)) if base_sha and isinstance(base_cfg, dict) else []
     if changes:
-        return dict(out, required=True, why="the change modifies %s: a change does not waive its own review"
-                    % ", ".join(changes))
+        return dict(out, required=True, why="the change modifies flow.config.json (%s): a change does not write "
+                    "the policy or the checks it is judged by" % ", ".join(changes[:8]))
     if policy["mode"] == "always":
         return dict(out, required=True, why="review.required: always")
     if policy["mode"] == "never":
-        return dict(out, required=bool(not base_sha), why="review.required: never" if base_sha else
-                    "no base: review.required: never is read from the change itself")
+        return dict(out, required=True, why="no base: review.required: never is read from the change itself")
     plan_text = ""
     if doc.get("exists"):
         try:
@@ -284,7 +285,7 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         base_sha, base_why = "", str(exc)
     base_cfg = _risk.base_config(root, base_sha) if base_sha else None
     changed = _gate_run.changed_since(root, base_sha)[0] if base_sha else None
-    doc = plan_doc if plan_doc else _gate_run.read_plan(root, cfg, change, base_cfg)
+    doc = plan_doc if plan_doc else _gate_run.read_plan(root, cfg, change, base_cfg, base_sha)
     if not plan_doc:
         plan_doc.update(doc)
     try:

@@ -28,6 +28,7 @@ import detect as _detect
 import gitcmd as _gitcmd
 import integration_ready as _ready
 import plan as _plan
+import risk as _risk
 from version import VERSION
 
 EPISODE_DIR = ".rein/reviews"
@@ -221,23 +222,55 @@ def _has_work(root: str) -> bool:
     return False
 
 
+def _declared_at(root: str, sha: str):
+    """The `gate.integrationBranch` flow.config.json declares at commit `sha`: a name, "" when it declares
+    none, None when that config cannot be parsed."""
+    cfg = _risk.base_config(root, sha)
+    if cfg is None:
+        return None
+    name = (cfg.get("gate") or {}).get("integrationBranch") if isinstance(cfg.get("gate"), dict) else None
+    return name.strip() if isinstance(name, str) else ""
+
+
 def _own_base(root: str) -> tuple:
     """`(sha, branch, why, fatal)`: the base REIN computes by itself, "" with the reason when it cannot.
-    `fatal` marks a reason no working-tree state can cure (exit 126), as opposed to "no branch is known"."""
-    decided = _ready.resolve_branch(root)
+    `fatal` marks a reason no `rein gate` can cure (exit 126), as opposed to "no branch is known".
+
+    The integration branch is the BASE's to name, never the change's: the remote's default (or the only local
+    branch) gives a first base, and what flow.config.json declares AT that base wins, recomputed once. The
+    working tree's own `gate.integrationBranch` is used only where nothing else can say, and then only when
+    the base it leads to declares the same branch (or it picks between the remote's own candidates)."""
+    independent = _ready.resolve_branch(root, {})
+    decided = independent if independent["name"] else _ready.resolve_branch(root)
     if not decided["name"]:
         return "", "", decided["reason"] or "no integration branch is known", decided["source"] == _ready.UNDECLARED
+    name = decided["name"]
     try:
         sha, head = merge_base(root, decided["ref"])
+        at_base = _declared_at(root, sha)
+        if at_base and at_base != name:
+            name, decided = at_base, _ready.resolve_branch(root, {"gate": {"integrationBranch": at_base}})
+            sha, head = merge_base(root, decided["ref"])
+            if _declared_at(root, sha) != at_base:
+                return "", name, ("gate.integrationBranch is declared inconsistently: the base of %s (%s) does "
+                                  "not declare %s" % (at_base, sha[:12], at_base)), True
     except Undeterminable as exc:
-        return "", decided["name"], str(exc), False
+        return "", name, str(exc), False
+    if at_base is None:
+        return "", name, "flow.config.json at the base %s does not parse" % sha[:12], True
+    trusted = bool(independent["name"]) or name in _ready.candidates(root)
+    if not trusted and not at_base:
+        return "", name, ("gate.integrationBranch (%s) is declared by the change itself, not by the base it "
+                          "leads to (%s)" % (name, sha[:12])), False
     upstream = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", "refs/remotes/" + decided["ref"])[0] == 0
+    if sha == head and not trusted:
+        return "", name, ("gate.integrationBranch names %s, the branch HEAD is the tip of, and nothing but this "
+                          "tree says so" % name), True
     if sha == head and not upstream and not _has_work(root):
         # HEAD is the tip of the local integration branch and nothing upstream says what was already there:
         # the commits that are the change cannot be told from the history they sit on.
-        return "", decided["name"], ("HEAD is the tip of %s and no upstream reference exists to compare with"
-                                     % decided["name"]), True
-    return sha, decided["name"], "", False
+        return "", name, "HEAD is the tip of %s and no upstream reference exists to compare with" % name, True
+    return sha, name, "", False
 
 
 CANNOT_TELL = "cannot determine the change (%s): pass --base <sha> or declare gate.integrationBranch"

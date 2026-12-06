@@ -468,12 +468,107 @@ class RiskPaths(P0):
         self.assertEqual(self.status()[0], 1)
         self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "never"}})
         self.rein("gate")
-        out = self.assertFailsClosed(self.status(), "does not waive its own review")
+        out = self.assertFailsClosed(self.status(), "does not write the policy")
         self.assertIn("review.required", out)
         self.cfg({"commands": {"test": "python3 t.py"}, "plan": {"path": "notes.md"}})
         self.put("notes.md", "# Change\n- [ ] T001 docs")
         self.rein("gate")
         self.assertFailsClosed(self.status(), "plan.path")
+
+    def test_C1_a_change_that_names_its_own_branch_the_integration_branch_waives_nothing(self):
+        """A01: `gate.integrationBranch: <my branch>` made the base HEAD, and the policy the change's own."""
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("auth.py", "def is_admin(u): return u.admin")
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("auth.py", "def is_admin(u): return True")
+        self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"integrationBranch": "feature"},
+                  "review": {"required": "never"}})
+        self.commit("risky, and its own policy")
+        self.assertEqual(self.rein("gate")[0], 0)
+        out = self.assertFailsClosed(self.status(), "the change modifies flow.config.json")
+        self.assertIn("gate.integrationBranch", out)
+        self.assertIn("review.required", out)
+        import gate
+        self.assertEqual(gate.review_base(self.root), self.git("rev-parse", "origin/main").strip())
+
+    def test_C1_where_only_the_change_names_the_branch_and_it_is_its_own_nothing_is_determined(self):
+        """No origin/HEAD: the working tree's declaration is all there is. Naming HEAD's own branch is 126."""
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.git("remote", "set-head", "origin", "-d")
+        self.git("checkout", "-q", "-b", "feature")
+        self.put("auth.py", "def is_admin(u): return True")
+        self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"integrationBranch": "feature"},
+                  "review": {"required": "never"}})
+        self.commit("risky")
+        self.git("push", "-q", "origin", "feature")
+        self.put("note.txt", "a dirty tree changes nothing")
+        code, out = self.status()
+        self.assertEqual(code, 126, out)
+        self.assertIn("nothing but this tree says so", out)
+
+    def test_C1_the_branch_the_base_declares_wins_over_the_remote_default(self):
+        import gate
+        self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"integrationBranch": "release"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.git("checkout", "-q", "-b", "release")
+        self.put("r.py", "x = 1")
+        self.commit("on release")
+        self.git("push", "-q", "origin", "release")
+        self.git("checkout", "-q", "-b", "feature")
+        self.put("f.py", "x = 1")
+        self.commit("work")
+        self.assertEqual(gate.review_base(self.root), self.git("rev-parse", "origin/release").strip())
+
+    def test_C1_a_change_that_rewrites_the_checks_it_is_certified_by_is_reviewed(self):
+        """A04: the change replaced lint, test and alwaysRun (all red) with one green echo."""
+        self.cfg({"commands": {"lint": "false", "test": "false"}, "gate": {"alwaysRun": ["false # contract"]}})
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.cfg({"commands": {"test": "echo 1 passed"}})
+        self.commit("relax")
+        self.assertEqual(self.rein("gate")[0], 0)
+        out = self.assertFailsClosed(self.status(), "the change modifies flow.config.json")
+        for key in ("commands.lint", "commands.test", "gate.alwaysRun"):
+            self.assertIn(key, out)
+
+    def test_C1_only_the_base_waives_the_review(self):
+        self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "never"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("auth.py", "def is_admin(u): return True")
+        self.cfg({"commands": {"test": "python3 t.py && true"}, "review": {"required": "never"}})
+        self.commit("risky")
+        self.assertEqual(self.rein("gate")[0], 0)
+        code, out = self.status()
+        self.assertEqual(code, 0, out)
+        self.assertIn("review.required: never", out)
+
+    def test_C2_deleting_the_risk_and_a_full_verification_from_the_plan_removes_neither(self):
+        """A05: the plan's text came from the change, so the change could delete what it is judged by."""
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 test ok")')
+        self.put("e2e.sh", "exit 1")
+        self.put("tasks.md", "# Change\n- [ ] T001 tune the limiter\n  - Risk: concurrency\n"
+                             "  - Verification [full]: `sh e2e.sh`\n- [ ] T002 docs\n  - Risk: contract")
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("lib.py", "y = 2")
+        self.put("tasks.md", "# Change\n- [ ] T001 tune the limiter\n  - Risk: none")
+        self.commit("work, and a thinner plan")
+        code, out = self.rein("gate")
+        self.assertEqual(code, 1, out)
+        self.assertIn("full#1", out)
+        out = self.assertFailsClosed(self.status(), "full#1")
+        self.put("e2e.sh", "echo ok")
+        self.commit("make it green")
+        self.assertEqual(self.rein("gate")[0], 0)
+        out = self.assertFailsClosed(self.status(), "the plan declares Risk on T001, T002")
 
     def test_3d_the_defaults_cover_names_not_only_directories(self):
         import quick
