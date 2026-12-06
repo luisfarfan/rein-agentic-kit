@@ -213,7 +213,7 @@ def merge_base(root: str, base: str) -> tuple:
     return bases[0], head
 
 
-def _has_work(root: str) -> bool:
+def has_work(root: str) -> bool:
     """Whether the working tree holds anything that is not committed (REIN's and the agent tools' own aside)."""
     for entry in _names(_git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")):
         name = entry[3:]
@@ -266,7 +266,7 @@ def _own_base(root: str) -> tuple:
     if sha == head and not trusted:
         return "", name, ("gate.integrationBranch names %s, the branch HEAD is the tip of, and nothing but this "
                           "tree says so" % name), True
-    if sha == head and not upstream and not _has_work(root):
+    if sha == head and not upstream and not has_work(root):
         # HEAD is the tip of the local integration branch and nothing upstream says what was already there:
         # the commits that are the change cannot be told from the history they sit on.
         return "", name, "HEAD is the tip of %s and no upstream reference exists to compare with" % name, True
@@ -294,7 +294,7 @@ def change_base(root: str, override: str = "", strict: bool = False) -> dict:
                 "REIN cannot compute the base (%s): pass --base <the ref the change started from>" % why)
         return {"sha": mine, "given": False, "branch": branch}
     chosen = resolve_commit(root, override)
-    if chosen == resolve_commit(root, "HEAD") and (strict or not _has_work(root)):
+    if chosen == resolve_commit(root, "HEAD") and (strict or not has_work(root)):
         raise CannotTell(CANNOT_TELL % ("--base %s names HEAD, so every commit of the change would count as "
                                         "history" % override))
     if mine and chosen != mine and _gitcmd.run(root, "merge-base", "--is-ancestor", chosen, mine)[0] != 0:

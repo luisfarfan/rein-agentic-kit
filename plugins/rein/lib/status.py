@@ -133,16 +133,25 @@ def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> d
     return {"state": state, "checks": checks, "reason": "; ".join(problems[:8])}
 
 
-def _certify(root: str, change: str, base_sha: str, verification: dict) -> dict:
-    """The checks the declared certifier covers are not required to run here: it is asked, with its own
-    `status` verb, and only `integrated`/`published` counts. Anything else (pending, queued, unknown, not
-    reachable) is `certifier: <state>`, not observed, and the change is not yet certified."""
+def _certify(root: str, change: str, base_sha: str, head: str, verification: dict) -> dict:
+    """The checks the declared certifier covers are not required to run here: it is asked about THIS commit
+    (`status <change> --head <sha>`), and its answer counts only when it says `integrated`/`published` and
+    echoes the same `head`. Anything else (pending, unknown, another commit, a working tree with uncommitted
+    work, not reachable) is `certifier: <state>`, not observed, and the change is not yet certified."""
     covered = [c for c in verification["checks"] if c["state"] == "covered"]
     if not covered:
         return verification
-    payload, _branch, why = _ready.status(root, base_sha, change) if base_sha else (None, "", "no base is known")
+    if not base_sha or not head:
+        payload, why = None, "no base is known" if head else "no commit is checked out"
+    elif _gate.has_work(root):
+        payload, why = None, "the working tree has changes no certifier has seen"
+    else:
+        payload, _branch, why = _ready.status(root, base_sha, change, head)
     said = (payload or {}).get("state") or ""
-    ok = said in ("integrated", "published")
+    ok = _ready.certifies(payload, head)
+    if said and not ok and said in ("integrated", "published"):
+        said += " for %s, not for this head %s" % (
+            str(payload["head"])[:12] if payload.get("head") else "a change by name (it echoed no head)", head[:12])
     for c in covered:
         c.update(state="certified" if ok else "not_observed",
                  reason="certifier: %s" % (said if said else "unreachable (%s)" % (why or "no state")))
@@ -297,7 +306,8 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
             raise _declared.ConfigError("invalid gate configuration: " + "; ".join(certifier["errors"]))
         reqs = _gate_run.requirements(root, cfg, base_sha, changed, doc, repo, certifier["covers"])
         verification = _verification(root, tree, reqs, cfg, _gate_run.policy_digest(cfg, base_cfg))
-        verification = _certify(root, change, base_sha, verification)
+        verification = _certify(root, change, base_sha, snap["head"] if snap and snap["head"] != "unborn" else "",
+                                verification)
     except _declared.ConfigError as exc:  # a malformed gate.* key is a setup problem, not a verdict
         verification = {"state": "undeterminable", "checks": [], "reason": str(exc)}
     review = _review(root, change, base_arg, cfg=cfg, base_sha=base_sha, base_cfg=base_cfg, changed=changed,

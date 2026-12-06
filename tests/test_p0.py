@@ -712,8 +712,41 @@ class Reviewer(P0):
         self.assertEqual([c["state"] for c in data["verification"]["checks"] if c["id"] == "testIntegration"],
                          ["not_observed"])
 
+    def certified_repo(self, script):
+        self.put("scripts/q.py", script)
+        self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false"},
+                  "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
+        self.put("t.py", 'print("1 test ok")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("a.py", "x = 1")
+        self.commit("a")
+        self.assertEqual(self.rein("gate")[0], 0)
+
+    ECHO = ('import json, sys\nargs = sys.argv[1:]\n'
+            'print(json.dumps({"state": "integrated", "head": args[args.index("--head") + 1]}))\n')
+
+    def test_C5_a_certifier_answer_counts_only_for_the_head_it_echoes(self):
+        """A07: the certifier was asked by change NAME, so naming a merged change certified any tree."""
+        self.certified_repo('import json\nprint(json.dumps({"state": "integrated"}))\n')
+        out = self.assertFailsClosed(self.status("--change", "old-merged"), "not for this head")
+        self.assertIn("not observed", out)
+
+    def test_C5_a_certifier_that_names_another_commit_certifies_nothing(self):
+        self.certified_repo('import json\nprint(json.dumps({"state": "integrated", "head": "0" * 40}))\n')
+        self.assertFailsClosed(self.status(), "not for this head")
+
+    def test_C5_a_certifier_that_echoes_this_head_certifies_it_and_not_a_dirty_tree(self):
+        self.certified_repo(self.ECHO)
+        code, out = self.status()
+        self.assertEqual(code, 0, out)
+        self.assertIn("certified", out)
+        self.put("a.py", "x = 2")
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertFailsClosed(self.status(), "no certifier has seen")
+
     def test_D12_a_certifier_that_integrated_the_change_counts_and_unlisted_checks_stay_local(self):
-        self.put("scripts/q.py", 'import json\nprint(json.dumps({"state": "integrated"}))\n')
+        self.put("scripts/q.py", self.ECHO)
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false", "lint": "false"},
                   "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
         self.put("t.py", 'print("1 test ok")')

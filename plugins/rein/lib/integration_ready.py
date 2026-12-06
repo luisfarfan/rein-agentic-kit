@@ -241,16 +241,18 @@ def resolve(root, base):
         return (), "the handoff check failed: %s: %s" % (type(error).__name__, _tail(error))
 
 
-def status(root, base, change):
-    """`(payload, branch, reason)`: what `<prefix> status <change>` says of a handed-off change (one
-    JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
+def status(root, base, change, head=""):
+    """`(payload, branch, reason)`: what `<prefix> status <change> [--head <sha>]` says of a handed-off change
+    (one JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
     `(None, branch, why not)`; exit 78 is "unsupported", for the caller's fallback. `branch` is the
-    integration branch the base's config names, "" when it could not be read."""
+    integration branch the base's config names, "" when it could not be read. With `head`, the certifier is
+    asked about that commit, and `certifies` says whether its answer is about it."""
     try:
         command, branch, _sha, why = _handoff(root, base)
         if not command:
             return None, branch, why
-        result = subprocess.run([*command, "status", change], cwd=Path(root).resolve(), timeout=30,
+        result = subprocess.run([*command, "status", change, *(("--head", head) if head else ())],
+                                cwd=Path(root).resolve(), timeout=30,
                                 capture_output=True, text=True)
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
         return None, "", "the status check failed: %s: %s" % (type(error).__name__, _tail(error))
@@ -266,6 +268,13 @@ def status(root, base, change):
     if not isinstance(payload, dict) or payload.get("state") not in STATUS_STATES + ("published",):
         return None, branch, "`status` printed an unknown state: %s" % _tail(json.dumps(payload)[:300])
     return payload, branch, ""
+
+
+def certifies(payload, head):
+    """Whether a certifier's `status` answer certifies the commit `head`: it says `integrated` or `published`
+    AND echoes that same commit in `head`. An answer about a change by name alone is about some other tree."""
+    return (isinstance(payload, dict) and payload.get("state") in ("integrated", "published")
+            and bool(head) and payload.get("head") == head)
 
 
 def fetch(root, branch):

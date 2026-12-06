@@ -118,6 +118,11 @@ the execution engine); repos migrate one by one.
   errors now, so a repo that is not migrated stops with exit 126 and a message naming the fix.
 - `gate.certifier`, `gate.integrationBranch` and `review.*` are read from the base commit: a
   migration takes effect once it is merged to the integration branch.
+- Certifier hook: `rein status` calls `<gate.certifier.command> status <change> --head <sha>` and counts
+  a covered check only when the JSON answer says `integrated`/`published` and carries `"head": "<that
+  sha>"`. Engineering's hook must accept `--head` and report the state of that commit (is it contained in
+  what the queue integrated or published), echoing it in `head`; until it does, a covered check reads
+  `certifier: integrated for a change by name`, not observed, exit 1.
 - Execution engine: 3.0 sets only `REIN_EXEC_REPORT`, `REIN_EXEC_FRESH`, `REIN_EXEC_QUEUE_TIMEOUT`
   and `REIN_EXEC_RUN_TIMEOUT` (no `PROXIMA_EXEC_*` mirror). The engine must read `REIN_EXEC_*`.
 - Review episodes are schema 3 (sha256 and git mode per file, deleted files). The queue on
