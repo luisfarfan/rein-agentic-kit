@@ -234,6 +234,16 @@ class ConfigShape(P0):
                 for args in (("gate",), ("status",), ("env",), ("plan",)):
                     self.refuses(args, key)
 
+    def test_J06_a_wrong_type_is_refused_before_any_base_is_looked_for(self):
+        """No commit, no base: the integration branch is read from the raw file first. A `gate` that is a
+        string must reach the refusal, not a traceback."""
+        for cfg, key in (({"gate": "x"}, "gate"), ({"gate": ["a"]}, "gate"), ({"gate": {"integrationBranch": 5}},
+                                                                             "gate.integrationBranch")):
+            with self.subTest(cfg=cfg):
+                self.cfg(dict(self.GOOD, **cfg))
+                for args in (("status", "--json"), ("status",), ("gate",), ("review", "check")):
+                    self.refuses(args, key)
+
     def test_J06_a_valid_config_of_every_shape_still_runs(self):
         with open(EXAMPLE, encoding="utf-8") as fh:
             example = json.load(fh)

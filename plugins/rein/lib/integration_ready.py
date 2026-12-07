@@ -115,7 +115,8 @@ def resolve_branch(root, config=None, git=None, with_ref=True):
     git = git or (lambda root, *args: _gitcmd.run(root, *args, timeout=10))
     if config is None:
         config = _risk.work_config(str(root or ""))
-    declared = ((config or {}).get("gate") or {}).get("integrationBranch") if isinstance(config, dict) else None
+    gate = config.get("gate") if isinstance(config, dict) else None
+    declared = gate.get("integrationBranch") if isinstance(gate, dict) else None
     name, source = "", ""
     if declared is not None:
         if not isinstance(declared, str) or not declared.strip() or "\0" in declared or ".." in declared:
