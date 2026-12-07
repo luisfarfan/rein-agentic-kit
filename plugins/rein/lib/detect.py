@@ -714,6 +714,22 @@ def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
     branch = result["integrationBranch"]
     if not branch["name"]:
         add("integration branch", branch.get("reason") or "no integration branch could be decided")
+    else:
+        import gate as _gate  # gate imports this module
+        try:
+            _gate.change_base(root)
+        except _gate.CannotTell as exc:  # e.g. one branch and no upstream: the branch is known, the change is not
+            add("base of the change", "rein gate and rein status exit 126: %s" % exc)
+        except _gate.Undeterminable:
+            pass
+    if (commands.get("test") or "").strip():
+        import gate_log as _gate_log
+        last = [slot for entry in _gate_log.read(_gate_log.root_log_path(root))[-1:]
+                for slot in entry.get("slots") or [] if isinstance(slot, dict)]
+        unseen = [slot.get("slot") for slot in last if slot.get("outcome") == "not_observed"]
+        if unseen:
+            add("test evidence", "the last gate could not tell that `%s` ran any test (unrecognised runner): "
+                "rein gate and rein status exit 126 until gate.testEvidence is declared" % ", ".join(unseen))
     manifest, nested = _uncovered(root, result["stack"], commands, result["commandSources"])
     if nested:
         add("nested %s" % manifest, "%d nested %s are not run by `%s`: %s%s" % (

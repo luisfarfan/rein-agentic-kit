@@ -272,7 +272,12 @@ def cmd_gate(argv: list[str]) -> int:
     try:  # where the plan is comes from the base's config: the change does not choose its own requirement
         if base:
             _gate.resolve_commit(resolved["root"], base)
-        base_sha = _gate.review_base(resolved["root"], base)
+        found = _gate.change_base(resolved["root"], base, strict=tier != "task")
+        base_sha = found["sha"]
+        if found.get("recordable") and tier != "task" and _gate.record_start(resolved["root"], base_sha):
+            # No upstream and one branch: the commit the owner names is where this work started, kept so
+            # that no later command has to be told again (and none can be told a later one).
+            print("gate: start of work recorded at %s (%s)" % (base_sha[:12], _gate.START_REF), file=sys.stderr)
     except _gate.BaseRefused:  # a driver's task base may sit on other tasks' work: the checks still run
         base_sha = ""
     except _gate.Undeterminable as exc:
@@ -374,6 +379,8 @@ def cmd_gate(argv: list[str]) -> int:
         _gate_log.summarize({"decision": checks, "report": report}), kind="gate", repo=history_repo,
         base=base, exit=checks["exit"]))
 
+    if decision["exit"] == 0 and not tier:
+        _status.settle_start(resolved["root"], change)
     if "--json" in argv:
         print(json.dumps({"decision": decision, "report": report}, indent=2))
         return decision["exit"]
@@ -555,6 +562,8 @@ def cmd_review(argv: list[str]) -> int:
         except (ValueError, OSError) as exc:
             print(f"refused to record: {exc}")
             return 1
+        if episode["verdict"] == "APPROVED":
+            _status.settle_start(root, change)
         print(f"recorded {episode['verdict']} for {episode['change'] or '(change)'} -> {episode['path']}")
         print(f"  reviewed {len(episode['reviewed_files'])} file(s), state hash {episode['reviewed_state_hash'][:16]}...")
         print(f"  base {episode['base'][:12]}, head {episode['head'][:12]}"

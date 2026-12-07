@@ -64,6 +64,7 @@ KEYS = {
     "gate.affectedMax": None,
     "gate.areas": FREE,
     "gate.alwaysRun": None,
+    "gate.testEvidence": None,
     "gate.fullVerify": None,
     "gate.prepare": None,
     "gate.protected": None,

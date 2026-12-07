@@ -37,8 +37,7 @@ EXIT_STANDS = 0
 EXIT_MISSING = 1
 EXIT_UNDETERMINABLE = 126
 
-BASE_IS_HEAD = ("The base is HEAD: only the uncommitted work is judged. Commits already on this branch count as "
-                "history here -- REIN did not judge them (work on a branch, or pass --base <sha>).")
+BASE_IS_HEAD = ("The base is HEAD, the recorded start of work: only the uncommitted work is judged.")
 LIMITS = (
     "Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline "
     "certified it. Git-ignored files, the process environment, installed toolchains and external services are "
@@ -58,10 +57,12 @@ def _check_state(results: list) -> dict:
     """The state of one check from its results on this tree, oldest first."""
     last = results[-1]
     out = {"at": last["at"]}
-    if last["outcome"] == "ok":
+    if last["outcome"] == "not_observed" or (last["outcome"] == "ok" and last.get("testsObserved") == "unrecognised"):
+        out["state"] = "unobserved"  # exit 0 from a runner nothing accounts for: neither passed nor failed
+    elif last["outcome"] == "ok":
         out["state"] = "no_tests" if last.get("zeroTests") else "passed"
-        if out["state"] == "passed" and last.get("testsObserved") == "unrecognised":
-            out["testsObserved"] = "unrecognised runner"
+        if last.get("testsObserved") == "declared":
+            out["testsObserved"] = "by gate.testEvidence"
         if any(r["outcome"] != "ok" for r in results[:-1]):
             out["rerunAfterRed"] = True
     else:
@@ -119,7 +120,8 @@ def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> d
                            **_check_state(found), "reason": "ran on this tree and is not green"})
     states = {c["state"] for c in checks}
     reasons = {"failed": "failed (%s)", "setup": "could not run (%s)", "no_tests": "ran no test",
-               "missing": "no result on this tree", "owed": "not a runnable command: owed, nothing can stand for it"}
+               "missing": "no result on this tree", "owed": "not a runnable command: owed, nothing can stand for it",
+               "unobserved": "exited 0 but nothing says a test ran (unrecognised runner): declare gate.testEvidence"}
     problems = ["%s: %s" % (c["id"], reasons[c["state"]] % c.get("outcome") if "%s" in reasons[c["state"]]
                             else reasons[c["state"]]) for c in checks if c["state"] in reasons]
     if last_unexplained is not None and float(last_unexplained.get("at") or 0) >= last_green:
@@ -130,7 +132,7 @@ def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> d
         problems.insert(0, ("%d gate(s) on this tree ran under another policy (review, risky paths, certifier, "
                             "alwaysRun or areas changed since): not attributable" % len(other_policy)) if other_policy
                         else "no gate evidence is recorded for this tree")
-    state = ("undeterminable" if "setup" in states else "failed" if states & {"failed", "no_tests"}
+    state = ("undeterminable" if states & {"setup", "unobserved"} else "failed" if states & {"failed", "no_tests"}
              else "missing" if states & {"missing", "owed", "not_observed"} else "passed")
     return {"state": state, "checks": checks, "reason": "; ".join(problems[:8])}
 
@@ -287,10 +289,10 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     tree = snap["state"] if snap else ""
     cfg = _detect.resolve(root, facts=False)
     repo = _gate_env.repo_name_of(root)
-    base_why, base_given, no_change = "", False, ""
+    base_why, base_given, base_start, no_change = "", False, False, ""
     try:
-        found = _gate.change_base(root, base_arg, strict=True)
-        base_sha, base_given = found["sha"], found["given"]
+        found = _gate.change_base(root, base_arg)
+        base_sha, base_given, base_start = found["sha"], found["given"], bool(found.get("start"))
     except _gate.CannotTell as exc:
         base_sha, no_change = "", str(exc)
     except _gate.Undeterminable as exc:
@@ -322,6 +324,9 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         review["baseNote"] = base_why
     if base_given:
         review["baseNote"] = "base: given by --base (%s), not computed by REIN" % base_sha[:12]
+    if base_start:
+        review["baseNote"] = ("base: the start of work recorded in %s (%s) -- no upstream reference exists, so "
+                              "REIN did not compute it" % (_gate.START_REF, base_sha[:12]))
     review_ok = review["state"] == "approved" or (review["state"] == "missing" and not review["required"])
     if "undeterminable" in (verification["state"], review["state"]):
         code = EXIT_UNDETERMINABLE
@@ -333,12 +338,27 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     return {
         "root": root, "change": change, "repo": repo,
         "tree": {"state": tree, "head": snap["head"] if snap and snap["head"] != "unborn" else ""},
-        "base": {"sha": base_sha, "given": base_given, "isHead": base_is_head},
+        "base": {"sha": base_sha, "given": base_given, "isHead": base_is_head, "start": base_start},
         "verification": verification, "review": review,
         "guarantee": "attested locally",
         "limits": ([BASE_IS_HEAD] if base_is_head else []) + list(LIMITS),
         "stands": code == EXIT_STANDS, "exit": code,
     }
+
+
+def settle_start(root: str, change: str = "") -> str:
+    """Where the base is the recorded start of work: once the evidence stands for a clean commit, that commit
+    is history, and becomes the start the next work is judged from. The new start, or "" when nothing moved."""
+    root = os.path.abspath(root)
+    try:
+        if not _gate.change_base(root).get("start") or _gate.has_work(root):
+            return ""
+        head = _gate.resolve_commit(root, "HEAD")
+    except _gate.Undeterminable:
+        return ""
+    if head == _gate.start_of_work(root) or collect(root, change)["exit"] != EXIT_STANDS:
+        return ""
+    return head if _gate.record_start(root, head) else ""
 
 
 def render(result: dict) -> str:
@@ -365,6 +385,7 @@ def _render_root(result: dict, head: str = "status") -> list:
     for c in v.get("checks") or []:
         line = "    %-18s %s" % (c["id"], {"passed": "passed", "failed": "FAILED", "setup": "could not run",
                                            "no_tests": "ran no test", "missing": "no result on this tree",
+                                           "unobserved": "TESTS NOT OBSERVED",
                                            "owed": "OWED (not a runnable command)", "certified": "certified",
                                            "covered": "covered by the certifier", "not_observed": "not observed"}.get(c["state"], c["state"]))
         if c.get("rerunAfterRed"):

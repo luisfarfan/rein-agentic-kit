@@ -1,7 +1,10 @@
 """Verification a project declares in `gate.*`, beyond the slots it already has.
 
-Two optional keys (and the shape of `gate.certifier`, which integration_ready reads), both inert when absent:
+Three optional keys (and the shape of `gate.certifier`, which integration_ready reads), all inert when absent:
 
+- `gate.testEvidence`: a regular expression the output of the project's test command matches when tests ran,
+  for a runner REIN does not recognise. A first group, when it has one, is the number of tests and must be
+  greater than zero.
 - `gate.alwaysRun`: commands (invariant tests) that run in every gate, whatever the change.
 - `gate.areas`: `{path glob: command(s)}`. An area's commands run, and are required, when a changed
   file (base..tree) matches its glob; when the changed files are not known, every area is.
@@ -11,6 +14,8 @@ the callers turn it into a setup result (exit 126) that names the key. Pure: rea
 """
 
 from __future__ import annotations
+
+import re
 
 import integration_ready as _ready
 import plan as _plan
@@ -36,13 +41,45 @@ def _commands(value, key: str, errors: list) -> list:
     return out
 
 
+def _evidence(value, errors: list):
+    """`gate.testEvidence` compiled, or None with the reason in `errors`. A pattern that matches the empty
+    string would accredit any output, so it is refused."""
+    if not isinstance(value, str) or not value.strip():
+        errors.append("gate.testEvidence must be a regular expression (a non-empty string), got %r" % (value,))
+        return None
+    try:
+        pattern = re.compile(value, re.MULTILINE)
+    except re.error as exc:
+        errors.append("gate.testEvidence is not a regular expression: %s" % exc)
+        return None
+    if pattern.search(""):
+        errors.append("gate.testEvidence matches empty output, so it would accredit anything")
+        return None
+    return pattern
+
+
+def tests_evidenced(pattern, output: str) -> bool:
+    """Whether `output` carries the project's declared evidence that tests ran: a match of `pattern`, with a
+    first group (the number of tests), when the pattern has one, greater than zero."""
+    for found in pattern.finditer(output or "") if pattern is not None else ():
+        if not pattern.groups:
+            return True
+        digits = re.sub(r"\D", "", found.group(1) or "")
+        if digits and int(digits) > 0:
+            return True
+    return False
+
+
 def read(resolved: dict) -> dict:
-    """`{"alwaysRun": [...], "areas": {glob: [...]}, "errors": [...]}` of a resolved config. Absent keys read as empty."""
+    """`{"alwaysRun": [...], "areas": {glob: [...]}, "testEvidence": pattern or None, "errors": [...]}` of a
+    resolved config. Absent keys read as empty."""
     gate = (resolved or {}).get("gate")
     gate = gate if isinstance(gate, dict) else {}
     errors: list = []
-    out = {"alwaysRun": [], "areas": {}, "errors": errors}
+    out = {"alwaysRun": [], "areas": {}, "testEvidence": None, "errors": errors}
     errors.extend(_ready.certifier(resolved)["errors"])
+    if "testEvidence" in gate:
+        out["testEvidence"] = _evidence(gate["testEvidence"], errors)
     if "alwaysRun" in gate:
         out["alwaysRun"] = _commands(gate["alwaysRun"], "gate.alwaysRun", errors)
     if "areas" in gate:

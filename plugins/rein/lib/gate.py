@@ -232,18 +232,41 @@ def _declared_at(root: str, sha: str):
     return name.strip() if isinstance(name, str) else ""
 
 
+START_REF = "refs/rein/start"
+
+
+def start_of_work(root: str) -> str:
+    """The commit `refs/rein/start` records, when it is HEAD or an ancestor of HEAD; "" otherwise."""
+    code, out = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", START_REF + "^{commit}")
+    sha = out.strip() if code == 0 else ""
+    if sha and _gitcmd.run(root, "merge-base", "--is-ancestor", sha, "HEAD")[0] == 0:
+        return sha
+    return ""
+
+
+def record_start(root: str, sha: str) -> bool:
+    """Point `refs/rein/start` at `sha`: the commit the work in a repository with no upstream started from."""
+    return _gitcmd.run(root, "update-ref", "-m", "rein: start of work", START_REF, sha)[0] == 0
+
+
 def _own_base(root: str) -> tuple:
-    """`(sha, branch, why, fatal)`: the base REIN computes by itself, "" with the reason when it cannot.
-    `fatal` marks a reason no `rein gate` can cure (exit 126), as opposed to "no branch is known".
+    """`(sha, branch, why, fatal, source)`: the base REIN computes by itself, "" with the reason when it
+    cannot. `fatal` marks a reason no `rein gate` can cure (exit 126), as opposed to "no branch is known".
+    `source` is "start" when the base is the recorded start of work, "no-start" when only one is missing.
 
     The integration branch is the BASE's to name, never the change's: the remote's default (or the only local
     branch) gives a first base, and what flow.config.json declares AT that base wins, recomputed once. The
     working tree's own `gate.integrationBranch` is used only where nothing else can say, and then only when
-    the base it leads to declares the same branch (or it picks between the remote's own candidates)."""
+    the base it leads to declares the same branch (or it picks between the remote's own candidates).
+
+    HEAD on the tip of a local integration branch with nothing upstream: the commits that are the change
+    cannot be told from the history they sit on, whatever the working tree holds. The base is then the
+    recorded start of work (`refs/rein/start`), and with none recorded there is no base at all."""
     independent = _ready.resolve_branch(root, {})
     decided = independent if independent["name"] else _ready.resolve_branch(root)
     if not decided["name"]:
-        return "", "", decided["reason"] or "no integration branch is known", decided["source"] == _ready.UNDECLARED
+        return ("", "", decided["reason"] or "no integration branch is known",
+                decided["source"] == _ready.UNDECLARED, "")
     name = decided["name"]
     try:
         sha, head = merge_base(root, decided["ref"])
@@ -253,58 +276,66 @@ def _own_base(root: str) -> tuple:
             sha, head = merge_base(root, decided["ref"])
             if _declared_at(root, sha) != at_base:
                 return "", name, ("gate.integrationBranch is declared inconsistently: the base of %s (%s) does "
-                                  "not declare %s" % (at_base, sha[:12], at_base)), True
+                                  "not declare %s" % (at_base, sha[:12], at_base)), True, ""
     except Undeterminable as exc:
-        return "", name, str(exc), False
+        return "", name, str(exc), False, ""
     if at_base is None:
-        return "", name, "flow.config.json at the base %s does not parse" % sha[:12], True
+        return "", name, "flow.config.json at the base %s does not parse" % sha[:12], True, ""
     trusted = bool(independent["name"]) or name in _ready.candidates(root)
     if not trusted and not at_base:
         return "", name, ("gate.integrationBranch (%s) is declared by the change itself, not by the base it "
-                          "leads to (%s)" % (name, sha[:12])), False
+                          "leads to (%s)" % (name, sha[:12])), False, ""
     upstream = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", "refs/remotes/" + decided["ref"])[0] == 0
     if sha == head and not trusted:
         return "", name, ("gate.integrationBranch names %s, the branch HEAD is the tip of, and nothing but this "
-                          "tree says so" % name), True
-    if sha == head and not upstream and not has_work(root):
-        # HEAD is the tip of the local integration branch and nothing upstream says what was already there:
-        # the commits that are the change cannot be told from the history they sit on. With uncommitted work
-        # that work is the change, and `rein status` says that the commits under it were not judged.
-        return "", name, "HEAD is the tip of %s and no upstream reference exists to compare with" % name, True
-    return sha, name, "", False
+                          "tree says so" % name), True, ""
+    if sha == head and not upstream:
+        start = start_of_work(root)
+        if not start:
+            return "", name, ("HEAD is the tip of %s, no upstream reference exists to compare with and no start "
+                              "of work is recorded" % name), True, "no-start"
+        return start, name, "", False, "start"
+    return sha, name, "", False, ""
 
 
 CANNOT_TELL = "cannot determine the change (%s): pass --base <sha> or declare gate.integrationBranch"
+NO_START = ("cannot determine the change (%s): name the commit this work started from once, with "
+            "`rein gate --base <sha>` (REIN records it), or work on a branch")
 
 
-def change_base(root: str, override: str = "", strict: bool = False) -> dict:
+def change_base(root: str, override: str = "", strict: bool = True) -> dict:
     """`{"sha", "given", "branch"}`: the commit the change is judged from. REIN's own is the merge base of
-    the integration branch and HEAD; when that is HEAD itself, with no upstream reference, only uncommitted
-    work can be the change, and a clean tree is CannotTell.
+    the integration branch and HEAD; when that is HEAD itself, with no upstream reference, it is the recorded
+    start of work (`"start": True`), and CannotTell when none is recorded: uncommitted work on top never
+    turns the commits under it into history.
 
     `override` (`--base`) is accepted when REIN cannot compute its own, or when it is that base or older (a
-    later one would hide the changes between them); `given` says the caller chose it. An override that names
-    HEAD, where that is not REIN's own base, is refused when the tree is clean, and always when `strict`
-    (`rein status`): it would call everything committed "history". Raises Undeterminable; CannotTell is its
-    exit-126 kind."""
+    later one would hide the changes between them); `given` says the caller chose it, and `recordable` that
+    it is the start of work a full gate records. An override that names HEAD, where that is not REIN's own
+    base, is refused: it would call everything committed "history". Only a task gate (`strict=False`, which
+    certifies nothing) takes it, for the uncommitted work of a dirty tree. Raises Undeterminable; CannotTell
+    is its exit-126 kind."""
     root = os.path.abspath(root)
-    mine, branch, why, fatal = _own_base(root)
+    mine, branch, why, fatal, source = _own_base(root)
     if not override:
         if not mine:
+            if source == "no-start":
+                raise CannotTell(NO_START % why)
             raise (CannotTell if fatal else Undeterminable)(
                 CANNOT_TELL % why.replace("; declare gate.integrationBranch", "") if fatal else
                 "REIN cannot compute the base (%s): pass --base <the ref the change started from>" % why)
-        return {"sha": mine, "given": False, "branch": branch}
+        return {"sha": mine, "given": False, "branch": branch, "start": source == "start"}
     chosen = resolve_commit(root, override)
     if chosen == mine:  # REIN's own base, named: nothing is hidden
-        return {"sha": mine, "given": False, "branch": branch}
+        return {"sha": mine, "given": False, "branch": branch, "start": source == "start"}
     if mine and chosen != mine and _gitcmd.run(root, "merge-base", "--is-ancestor", chosen, mine)[0] != 0:
         raise BaseRefused("--base %s is newer than the base REIN computes from %s (%s): a later base hides "
                           "what changed in between" % (override, branch, mine[:12]))
     if chosen == resolve_commit(root, "HEAD") and (strict or not has_work(root)):
         raise CannotTell(CANNOT_TELL % ("--base %s names HEAD, so every commit of the change would count as "
                                         "history" % override))
-    return {"sha": chosen, "given": True, "branch": branch}
+    return {"sha": chosen, "given": True, "branch": branch, "start": False,
+            "recordable": source == "no-start"}
 
 
 def review_base(root: str, override: str = "") -> str:
@@ -648,7 +679,7 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
     """
     results = (report or {}).get("results") or {}
 
-    setup, failed, passed, ignored = [], [], [], []
+    setup, failed, passed, ignored, unobserved = [], [], [], [], []
     causes = {}  # slot -> why it could not be invoked (gate_run's `cause`), when the run said
     for slot in sorted(results):
         res = results[slot] or {}
@@ -660,6 +691,8 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
             setup.append(f"{slot} [{outcome or 'unknown'}]")
             if res.get("cause"):
                 causes[setup[-1]] = str(res["cause"])
+        elif outcome == "not_observed":
+            unobserved.append(slot)
         elif outcome in _PASS_OUTCOMES:
             passed.append(slot)
         elif outcome == "skipped":
@@ -680,6 +713,14 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
 
     if failed:
         return _verdict(GATE_RED, EXIT_RED, "failed: " + ", ".join(failed),
+                        setup, failed, passed, ignored)
+
+    if unobserved:
+        # Exit 0 from a runner nothing here can read: not a pass, and not a failure of the code either.
+        return _verdict(GATE_SETUP, EXIT_SETUP,
+                        "tests not observed: %s exited 0 and nothing in its output says a test ran -- declare "
+                        "gate.testEvidence (a regular expression the runner's summary of the tests it ran "
+                        "matches)" % ", ".join(unobserved),
                         setup, failed, passed, ignored)
 
     if (report or {}).get("treeChanged"):

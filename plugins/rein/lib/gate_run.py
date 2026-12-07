@@ -161,7 +161,8 @@ def policy(resolved: dict, base_cfg) -> dict:
     gate = (resolved or {}).get("gate") if isinstance((resolved or {}).get("gate"), dict) else {}
     return {"review": {"required": review["mode"], "riskyPaths": review["extra"]},
             "certifier": {"command": cert["command"], "covers": cert["covers"]},
-            "alwaysRun": gate.get("alwaysRun"), "areas": gate.get("areas")}
+            "alwaysRun": gate.get("alwaysRun"), "areas": gate.get("areas"),
+            "testEvidence": gate.get("testEvidence")}
 
 
 def policy_digest(resolved: dict, base_cfg) -> str:
@@ -357,7 +358,8 @@ def _skipped(slot: str, command: str, why: str) -> dict:
 
 
 # What a recognised runner prints when tests ran: unittest, pytest, jest, vitest, mocha, cargo, go, phpunit,
-# rspec, node --test. Anything else that printed something counts as ran, and is shown as "unrecognised runner".
+# rspec, node --test. For any other runner the project declares its own evidence (`gate.testEvidence`); output
+# that is neither is "unrecognised": the run exited 0 and nothing says a test ran, so it certifies no test.
 _COUNTED = (
     re.compile(r"^Ran [1-9]\d* tests?\b", re.MULTILINE),
     re.compile(r"\b[1-9]\d* passed\b"),
@@ -370,10 +372,19 @@ _COUNTED = (
 )
 
 
-def tests_observed(output) -> str:
-    """`counted` when a recognised runner's summary says tests ran, else `unrecognised`."""
+OUTCOME_NOT_OBSERVED = "not_observed"
+NOT_OBSERVED = ("the test command exited 0, but nothing in its output says a test ran (REIN does not recognise "
+                "this runner): declare gate.testEvidence, a regular expression its summary of the tests it ran "
+                "matches")
+
+
+def tests_observed(output, evidence=None) -> str:
+    """`counted` when a recognised runner's summary says tests ran, `declared` when the project's own
+    `gate.testEvidence` matches, else `unrecognised`."""
     text = output if isinstance(output, str) else ""
-    return "counted" if any(p.search(text) for p in _COUNTED) else "unrecognised"
+    if any(p.search(text) for p in _COUNTED):
+        return "counted"
+    return "declared" if _declared.tests_evidenced(evidence, text) else "unrecognised"
 
 
 CAUSE_TAIL_LINES = 4
@@ -410,6 +421,7 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
     stopped_by = ""
     unprepared = ""  # why gate.prepare failed, once it did
     execution = _execution.settings(resolved)
+    evidence = _declared.read(resolved)["testEvidence"]
 
     def invoke(slot, command, configured, budget):
         extra = {}
@@ -450,6 +462,8 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             # never says it), are not a pass either; the phrases of jest, vitest and pytest keep the gate's
             # exit of a test SLOT as it always was (`--passWithNoTests` stays green here, and does not stand
             # in `rein status`). A plan's Verification line that selects no test proves nothing, whoever ran it.
+            # A test slot whose output neither a known runner nor the project's `gate.testEvidence` accounts
+            # for is not observed: neither a pass nor a failure, and the checks after it do not run.
             zero = _verify.zero_test_runner(res.output, res.output_head)
             if slot in TEST_SLOTS and not (res.output or "").strip():
                 zero = "silent"
@@ -457,7 +471,10 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             if zero:
                 entry["zeroRunner"] = zero
             elif slot in TEST_SLOTS:
-                entry["testsObserved"] = tests_observed(res.output)
+                entry["testsObserved"] = tests_observed(res.output, evidence)
+                if entry["testsObserved"] == "unrecognised":
+                    entry["outcome"] = OUTCOME_NOT_OBSERVED
+                    entry["error"] = NOT_OBSERVED
             if zero and (zero != "other" or slot not in TEST_SLOTS):
                 entry["outcome"] = _verify.OUTCOME_PROVES_NOTHING
                 entry["error"] = ("the test command printed nothing: it proves no test ran" if zero == "silent"

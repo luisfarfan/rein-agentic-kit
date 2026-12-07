@@ -242,6 +242,7 @@ autodetection. A project that already declares how it is built is never second-g
 | `review.required` | `risk` | `risk`, `always` or `never`: whether `rein status` demands a review. `risk`: when the plan declares `Risk` on any task, or any file changed since the base (or a plan `Paths:` glob) falls in a risk class (see "Risk"); with no plan read, the changed paths alone decide. `always`: every change. `never`: none, but a review that exists must be current. Read from `flow.config.json` at the BASE of the change, like `review.riskyPaths`, `plan.path`, `gate.integrationBranch` and `gate.certifier`: a change that makes any difference to `flow.config.json` needs a review whatever the new value says (only a `never` already in the base waives it). Any other value is a configuration error (`rein status` exits 126, `rein context` shows `CONFIG ERROR`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.alwaysRun` | unset | Command or list of commands (invariant tests) that `rein gate` runs and `rein status` requires every time, as `alwaysRun#1`, `alwaysRun#2`... A red one is a red gate, named by that id. A command the gate already runs is not run twice |
+| `gate.testEvidence` | unset | A regular expression (searched line by line) that the output of the project's test command matches when tests ran, for a runner REIN does not recognise (see "Tests" under `rein status`). A first group, when the expression has one, is the number of tests and must be greater than zero: `"suite finished: (\\d+) specs executed"`. Without it, exit 0 from an unrecognised runner is `not observed` (exit 126), never a pass. An expression that does not compile, or that matches empty output, is a configuration error (exit 126) |
 | `gate.areas` | unset | Object `{path glob: command or list of commands}`. The commands of every area a changed file (base..working tree) matches run, and are required, as `areas:<glob>#<n>`; with the changed files unknown every area is. The glob is a plan's `Paths:` glob |
 | `gate.affected` · `gate.affectedMax` | detected · `40` | Which tests a task's gate runs (below) |
 | `gate.prepare` | unset | Command run in the worktree before the first check of a gate (`rein gate`, ship's task and repo gates, `rein quick done`): e.g. generated API clients before typecheck. `{worktree}`, `{repo}`, `{path}`. Its failure is a setup problem (exit 126), not a red gate |
@@ -965,16 +966,27 @@ the run is `treeChanged`, evidence for neither tree, and the gate exits 1 naming
 
 **Context kept with every run.** REIN version, the base ref and resolved sha, the plan path and sha256 when a
 plan was read, the exact command per check, a digest of the effective policy (`review.required`,
-`review.riskyPaths`, `gate.certifier` as the base has them; `gate.alwaysRun`, `gate.areas` as they ran) and a
+`review.riskyPaths`, `gate.certifier` as the base has them; `gate.alwaysRun`, `gate.areas`, `gate.testEvidence` as they ran) and a
 digest of the expanded `gate.env`. A run whose policy digest differs from the current policy is not
 attributable (exit 1: policy changed since the run).
 
 **Tests.** Every check that is a test run (the `test` and `testIntegration` slots, the task tier's selected
 tests, and the plan's `Verification` lines) is read for a zero-test summary: cargo (`running 0 tests`), go
 (`[no test files]`, `no tests to run`), `node --test` (`# tests 0`), Python unittest (`Ran 0 tests`, `NO TESTS
-RAN`), pytest, jest and vitest. Such a run is red. A test slot that exits 0 with no output is red too. A
-non-empty output of a runner REIN does not recognise counts as ran and status says `tests observed:
-unrecognised runner` (see the limits below).
+RAN`), pytest, jest and vitest. Such a run is red. A test slot that exits 0 with no output is red too.
+
+A test slot (`test`, `testIntegration`, the task tier's selected tests) has three outcomes, never two:
+
+- **passed**: it exited 0 and its output says tests ran. Either a runner REIN recognises printed its summary
+  (unittest `Ran N tests`, pytest/jest/vitest `N passed`, mocha `N passing`, phpunit `OK (N tests`, rspec `N
+  examples, 0 failures`, cargo `test result: ok. N passed`, a go `ok <package> <time>` line, `node --test`
+  `# tests N`), or the output matches the project's own `gate.testEvidence` (status then says `tests observed:
+  by gate.testEvidence`);
+- **failed**: it exited non-zero, or ran zero tests;
+- **not observed**: it exited 0 and nothing says a test ran. `rein gate` exits 126 (`tests not observed`), the
+  checks after it do not run, and `rein status` exits 126 (`TESTS NOT OBSERVED`). The cure is one line of
+  configuration, `gate.testEvidence`, reviewed like every other change to `flow.config.json`. REIN does not
+  try to know every runner; it refuses to certify the ones it cannot read.
 
 **Review.** Required per `review.required` read from the base (see "Risk"): `approved`, `stale`,
 `not_approved`, `missing`, `undeterminable` (exit 126). A review that exists must be current whether or not
@@ -982,6 +994,18 @@ it was required. A change that edits the policy keys needs a review whatever the
 
 **Several repos.** `rein status --change X` on a plan that names other repos exits 1 naming the repos it did not
 judge, unless each is given as a root (`rein status <root> <root>...`); the weakest result wins.
+
+**A repository with no upstream reference.** With no remote, HEAD on the tip of the only branch (or of the
+declared integration branch), git cannot tell the commits that are the change from the history they sit on, and
+uncommitted work on top does not change that. REIN does not guess: `rein gate`, `rein status` and `rein review`
+exit 126 (`no start of work is recorded`) until the commit the work started from is named once, with
+`rein gate --base <sha>`. REIN records it in `refs/rein/start` and judges everything since it, committed or
+not; `rein status` says `base: the start of work recorded in refs/rein/start`. A later `--base` (HEAD included)
+is refused, because it would hide what lies in between. The start moves forward only when the evidence stands:
+after a full `rein gate` passes, or an APPROVED review is recorded, on a clean commit whose `rein status` is
+0, that commit becomes the start (it is history now, the way a merged commit is). `rein gate --tier task
+--base HEAD` on a dirty tree is still taken: a task gate certifies nothing. Working on a branch off the
+integration branch needs none of this.
 
 ### What an attestation does not cover
 
@@ -995,15 +1019,6 @@ outside the plan `Paths` is covered only by the certification of the composed ca
 
 Not attested either, and stated so nobody reads more into an exit 0:
 
-- **Commits already on the integration branch when nothing upstream says otherwise.** In a repository with no
-  remote (or whose base resolves to HEAD), a commit made directly on the integration branch is history: with a
-  clean tree `rein status` exits 126 (it cannot tell the change), and with uncommitted work on top it judges
-  only that work and prints "The base is HEAD: only the uncommitted work is judged" (`base.isHead` in
-  `--json`). Work on a branch, or pass `--base <sha>`.
-
-- **An unrecognised runner.** A test command whose non-empty output matches no runner REIN knows counts as
-  ran, even if it ran no test (`echo done`). `rein status` says `tests observed: unrecognised runner`; only
-  the runners listed under "Tests" are checked for zero tests.
 - **REIN's own untracked `.rein/`.** State REIN writes under `<root>/.rein/` (reviews, ship state) is left out
   of the tree identity and REIN does not ignore it for you: until `.rein/` is in the project's `.gitignore` (or
   `.git/info/exclude`) `git status` shows `?? .rein/`. A file under `.rein/` that the project TRACKS is code

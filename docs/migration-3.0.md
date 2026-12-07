@@ -82,8 +82,16 @@ judges the tree against the same list (reference, "Evidence status").
   that makes any difference to `flow.config.json` needs a review. The plan's `Verification:` lines of
   the base still count when the change edits the plan.
 - A change REIN cannot compare against anything is exit 126, never "no change": a repo with no remote
-  and several local branches, or committed work on the integration branch itself, needs
-  `gate.integrationBranch` in the base or `--base <ref>`. `rein status --base HEAD` is refused.
+  and several local branches needs `gate.integrationBranch` in the base or `--base <ref>`.
+  `--base HEAD` is refused.
+- A repo with no remote and one branch has no base REIN can compute, with or without uncommitted
+  work: name the commit the work started from once, `rein gate --base <sha>`. REIN records it
+  (`refs/rein/start`), judges everything since it, and moves it forward only to a clean commit whose
+  `rein status` is 0. 2.5.2 judged such a repo from HEAD.
+- A test command that exits 0 must show that tests ran. REIN reads unittest, pytest, jest, vitest,
+  mocha, phpunit, rspec, cargo, go and `node --test`; for any other runner declare
+  `gate.testEvidence` (a regular expression its summary matches; a first group is the number of
+  tests). Without it the check is `not observed` and `rein gate` / `rein status` exit 126.
 - `plan.path` with `{change}` needs `--change <name>` on `rein gate`, `rein status`, `rein review` and
   `rein plan` (exit 126 without it; `rein gate --tier task` is exempt).
 - A task gate runs the whole test command when a changed source file has no test mapped to it, and is
