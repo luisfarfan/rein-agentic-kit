@@ -1028,16 +1028,31 @@ A test slot (`test`, `testIntegration`, the task tier's selected tests) has thre
   instead of asking for it. The cure is one line of configuration, `gate.testEvidence`, reviewed like every other change to `flow.config.json`. REIN does not
   try to know every runner; it refuses to certify the ones it cannot read. A unittest run that skipped
   every test (`OK (skipped=N)` for `Ran N tests`) and a `node --test` run with no passed test are not
-  observed either.
+  observed either. Nor is a `cargo test` run where a test binary announced its tests (`running N tests`) and
+  ended without its `test result:` line (a test that calls `process::exit(0)`): what the rest of that binary
+  would have said is not known. The built-in recognisers read lines of at most 400 characters: no runner's
+  summary is longer, and `gate.testEvidence` still reads the whole output.
 
 What this reads is the runner's own count, so it is exactly as good as what the runner prints. These are
 indistinguishable from real runs and are certified: a go package whose tests call `t.Skip` or skip under
 `-short`, whose `TestMain` exits without `m.Run()`, or that is run with `-list` or with benchmarks only (go
 prints the same `ok` line and no count); a `node --test` run where a name or skip pattern, `--test-only`, an
 empty file or an early `process.exit(0)` leaves no test to run (node counts the file as one passing test);
-a failure a swallowed exit code hides in words not listed above; and a script that deliberately prints a
-runner's summary line. A project that needs more than the runner's word declares `gate.testEvidence` on
+a unittest run where every test is an `expectedFailure`, or where an `async def` test in a plain `TestCase`
+is counted as passed without its body running (unittest only warns); a chain of suites (`a && b`) where one
+ran nothing and another printed a real summary; nested go modules or cargo crates the declared command does
+not reach (`rein context` lists nested manifests it can see); a failure a swallowed exit code hides in words
+not listed above (`could not compile`, a pipe through `grep`); and a script that deliberately prints a
+runner's summary line. A change to what the test command runs (a `package.json` script, a `Makefile` target,
+a deleted test) is a change to the code like any other: it demands a review only when it falls in a risk
+class or the plan declares one, unlike a change to `flow.config.json`. A project that needs more than the runner's word declares `gate.testEvidence` on
 output that carries a real count (`go test -v`, `-json`) and keeps its exit code.
+
+A full gate run with `--no-render` on a project that asks for a rendered verification is recorded as such, and
+`rein status` on that tree says `ran with --no-render: nothing was rendered`. A gate that cannot write its log
+says `this run could not be recorded` and `rein status` finds no evidence of it. A tracked file hidden from git
+(`update-index --assume-unchanged` or `--skip-worktree`) is still part of the tree's identity and of the change:
+an edit to it is classified for risk and must be reviewed like any other.
 
 **Review.** Required per `review.required` read from the base (see "Risk"): `approved`, `stale`,
 `not_approved`, `missing`, `undeterminable` (exit 126). A review that exists must be current whether or not

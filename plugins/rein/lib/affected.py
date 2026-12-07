@@ -656,4 +656,20 @@ def changed_files(root: str, base: str) -> list:
     found = set(_git_lines(root, "diff", "--no-renames", "--name-only", "%s...HEAD" % base))
     found.update(_git_lines(root, "diff", "--no-renames", "--name-only", "HEAD"))
     found.update(_git_lines(root, "ls-files", "--others", "--exclude-standard"))
+    found.update(hidden_edits(root))
     return sorted(f for f in found if not f.startswith(".rein/"))
+
+
+def hidden_edits(root: str) -> list:
+    """Tracked files git was told not to look at (`update-index --assume-unchanged`, `--skip-worktree`) whose
+    content is not what the index holds: no diff shows such an edit, so it is read here."""
+    out = []
+    for entry in _git_lines(root, "ls-files", "-v"):
+        tag, name = entry[:1], entry[2:]
+        if not (tag.islower() or tag == "S"):
+            continue
+        code, held = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", ":./" + name)
+        if not os.path.lexists(os.path.join(root, name)) or code != 0 or (
+                _gitcmd.run(root, "hash-object", "--", name)[1].strip() != held.strip()):
+            out.append(name)
+    return out

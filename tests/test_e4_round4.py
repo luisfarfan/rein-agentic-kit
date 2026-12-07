@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import unittest
 
@@ -143,6 +144,80 @@ class Audit4(unittest.TestCase):
         self.assertFalse(ready.certifies(answer, "a" * 40, "mine"))
         self.assertTrue(ready.certifies(dict(answer, change="mine"), "a" * 40, "mine"))
         self.assertTrue(ready.certifies({"state": "integrated", "head": "a" * 40}, "a" * 40, "mine"))
+
+
+CARGO_CUT = """     Running unittests src/lib.rs (target/debug/deps/demo-1)
+
+running 3 tests
+test a ... ok
+test b ... ok
+test c ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/api.rs (target/debug/deps/api-2)
+
+running 2 tests
+"""
+
+
+class Round5(test_p0.P0):
+    def local(self):
+        root = self.repo("local")
+        self.cfg({"commands": {"test": "python3 t.py"}}, root)
+        self.put("t.py", 'print("Ran 1 test in 0.001s")', root)
+        self.put("auth.py", "def is_admin(u): return u.admin", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "init", cwd=root)
+        self.start = self.git("rev-parse", "HEAD", cwd=root).strip()
+        self.put("notes.txt", "work", root)  # the change: one commit after the start that is named
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "notes", cwd=root)
+        return root
+
+    def test_N01_a_cargo_binary_that_ends_before_its_result_is_not_counted(self):
+        self.assertEqual(gate_run.tests_observed(CARGO_CUT), "unrecognised")
+        whole = CARGO_CUT + "test a ... ok\ntest b ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored\n"
+        self.assertEqual(gate_run.tests_observed(whole), "counted")
+
+    def test_N04_an_edit_git_was_told_not_to_look_at_is_part_of_the_change(self):
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                root = self.local()
+                start = self.start
+                self.git("update-index", flag, "auth.py", cwd=root)
+                self.put("auth.py", "def is_admin(u): return True", root)
+                self.assertEqual(self.git("status", "--porcelain", cwd=root), "")
+                self.assertEqual(self.rein("gate", "--base", start, cwd=root)[0], 0)
+                self.assertFailsClosed(self.rein("status", cwd=root), "auth.py (permissions)")
+                shutil.rmtree(root)
+
+    def test_N05_a_render_the_gate_was_told_not_to_demand_is_said_by_status(self):
+        root = self.local()
+        start = self.start
+        self.cfg({"commands": {"test": "python3 t.py"}, "verify": {"mode": "rendered"}}, root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "ui", cwd=root)
+        code, out = self.rein("gate", "--base", start, "--no-render", cwd=root)
+        self.assertEqual(code, 0, out)
+        out = self.rein("status", cwd=root)[1]
+        self.assertIn("ran with --no-render: nothing was rendered", out)
+
+    def test_N09_a_gate_that_cannot_record_its_run_says_so(self):
+        root = self.local()
+        start = self.start
+        blocked = os.path.join(self.work, "blocked")
+        with open(blocked, "w") as fh:  # a file where the log directory should be
+            fh.write("")
+        code, out = self.rein("gate", "--base", start, cwd=root, env=dict(self.env, REIN_GATE_LOG_DIR=blocked))
+        self.assertIn("could not be recorded", out)
+
+    def test_N12_an_untracked_link_to_a_device_is_not_read(self):
+        root = self.local()
+        start = self.start
+        os.symlink("/dev/zero", os.path.join(root, "zero.link"))
+        self.assertEqual(self.rein("gate", "--base", start, cwd=root)[0], 0)  # rein() times out at 300 s
+        self.assertEqual(self.rein("status", cwd=root)[0], 0)
 
 
 if __name__ == "__main__":

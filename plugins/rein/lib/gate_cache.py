@@ -127,10 +127,16 @@ def snapshot(root: str):
         if _ours(name):
             continue
         h.update(b"untracked:" + rel + b"\0")
+        path = os.path.join(root, name)
         try:
-            with open(os.path.join(root, name), "rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 16), b""):
-                    h.update(chunk)
+            if os.path.islink(path):  # the link itself, as git stores it: its target may be a device
+                h.update(b"link:" + os.fsencode(os.readlink(path)))
+            elif not os.path.isfile(path):
+                h.update(b"<special>")
+            else:
+                with open(path, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 16), b""):
+                        h.update(chunk)
         except OSError:
             h.update(b"<unreadable>")
         files[name] = _file_digest(os.path.join(root, name))

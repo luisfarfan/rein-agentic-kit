@@ -72,6 +72,10 @@ def _check_state(results: list) -> dict:
     return out
 
 
+RENDER_WAIVED = ("The project asks for a rendered verification (a real browser) and the gate on this tree ran "
+                 "with --no-render: nothing was rendered.")
+
+
 def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> dict:
     if not tree:
         return {"state": "undeterminable", "checks": [], "reason": "git cannot give the tree state here (not a git checkout?)"}
@@ -137,7 +141,9 @@ def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> d
                         else "no gate evidence is recorded for this tree")
     state = ("undeterminable" if states & {"setup", "unobserved"} else "failed" if states & {"failed", "no_tests"}
              else "missing" if states & {"missing", "owed", "not_observed"} else "passed")
-    return {"state": state, "checks": checks, "reason": "; ".join(problems[:8])}
+    greens = [e for e in on_tree if e["exit"] == 0]
+    return {"state": state, "checks": checks, "reason": "; ".join(problems[:8]),
+            "renderWaived": bool(greens and greens[-1].get("renderWaived"))}
 
 
 def _certify(root: str, change: str, base_sha: str, head: str, verification: dict) -> dict:
@@ -348,6 +354,7 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         "verification": verification, "review": review,
         "guarantee": "attested locally",
         "limits": ([BASE_IS_HEAD % (BASE_IS_START if base_start else BASE_IS_INTEGRATED)] if base_is_head else [])
+        + ([RENDER_WAIVED] if verification.get("renderWaived") else [])
         + list(LIMITS),
         "stands": code == EXIT_STANDS, "exit": code,
     }

@@ -401,9 +401,14 @@ def cmd_gate(argv: list[str]) -> int:
     if unprepared and decision["decision"] == _gate.GATE_SETUP:
         decision["reason"] = "%s -- %s" % (unprepared, decision["reason"])
     # Kept per checkout, under ~/.claude/rein/verify/log.
-    _gate_log.append(_gate_log.root_log_path(resolved["root"]), dict(
+    if not _gate_log.append(_gate_log.root_log_path(resolved["root"]), dict(
         _gate_log.summarize({"decision": checks, "report": report}), kind="gate", repo=history_repo,
-        base=base, exit=checks["exit"]))
+        base=base, exit=checks["exit"],
+        # The project asks for a rendered verification and this run was told not to demand it.
+        renderWaived=bool("--no-render" in argv and not tier and "--keep-policy" not in argv
+                          and (resolved.get("verifyPolicy") or {}).get("mode") not in (None, "", "unit")))):
+        print("gate: this run could not be recorded (%s is not writable): rein status will find no evidence of it"
+              % _gate_log.root_log_path(resolved["root"]), file=sys.stderr)
 
     if decision["exit"] == 0 and not tier and not named_now:
         _status.settle_start(resolved["root"], change)

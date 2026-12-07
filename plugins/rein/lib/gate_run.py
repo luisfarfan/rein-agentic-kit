@@ -433,13 +433,23 @@ def _all_skipped(text: str) -> bool:
     return bool(ran) and len(ran) == len(skipped) and all(int(a) == int(b) for a, b in zip(ran, skipped))
 
 
+_CARGO_RUNNING = re.compile(r"^running \d+ tests?$", re.MULTILINE)
+_CARGO_RESULT = re.compile(r"^test result: ", re.MULTILINE)
+
+
+def _cargo_cut_short(text: str) -> bool:
+    """A cargo test binary announced its tests and never printed their result: it ended early (a test that
+    calls `process::exit(0)`), and what its other tests would have said is not known."""
+    return len(_CARGO_RUNNING.findall(text)) > len(_CARGO_RESULT.findall(text))
+
+
 def tests_observed(output, evidence=None) -> str:
     """`counted` when a recognised runner's summary says tests ran, `declared` when the project's own
     `gate.testEvidence` matches, else `unrecognised`."""
     text = _summaries(output)
     counted = any(p.search(text) for p in _COUNTED) or any(  # rspec: examples that ran, not pending ones
         int(m.group(1)) > int(m.group(2) or 0) for m in _RSPEC.finditer(text))
-    if counted and not _all_skipped(text):
+    if counted and not _all_skipped(text) and not _cargo_cut_short(text):
         return "counted"
     return "declared" if _declared.tests_evidenced(evidence, _plain(output)) else "unrecognised"
 

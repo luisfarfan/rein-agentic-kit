@@ -75,8 +75,9 @@ def summarize(report) -> dict:
     return out
 
 
-def append(path: str, entry: dict) -> None:
-    """Add one line; a log that cannot be written never fails the gate it describes."""
+def append(path: str, entry: dict) -> bool:
+    """Add one line; a log that cannot be written never fails the gate it describes. False when it was not
+    written: the caller says so, because `rein status` will find no evidence of the run."""
     line = json.dumps(dict(entry, at=entry.get("at") or time.time(),
                            reinVersion=entry.get("reinVersion") or VERSION), sort_keys=True)
     try:
@@ -85,7 +86,8 @@ def append(path: str, entry: dict) -> None:
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
     except OSError:
-        pass
+        return False
+    return True
 
 
 def read(path: str) -> list:

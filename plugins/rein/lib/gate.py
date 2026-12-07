@@ -394,6 +394,14 @@ def required_changes(root: str, base: str) -> dict:
     for name in _names(_git(root, "ls-files", "--others", "--exclude-standard", "-z")):
         if not name.startswith(_NOT_THE_CHANGE):
             changed.add(name)
+    # `git update-index --assume-unchanged` / `--skip-worktree` tell git not to look at a file, so the diff
+    # above does not show an edit to it: its content is compared here instead.
+    import affected as _affected  # affected is the heavier module; only this listing needs it
+    for name in _affected.hidden_edits(root):
+        if not _is_ours(name):
+            changed.add(name)
+            if not os.path.lexists(os.path.join(root, name)):
+                deleted.add(name)
     return {"base": base_sha, "head": head, "merge_base": merge,
             "files": sorted(changed), "deleted": sorted(deleted)}
 
