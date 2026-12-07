@@ -158,7 +158,11 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # every `gate.areas` entry a file changed since the base matches (all of them when the
                  # changes are not known), and every `Verification [full]:` command of this repo's tasks.
                  # `rein status` judges against the same list. A check the declared `gate.certifier`
-                 # covers is not run here. Nothing is replayed: every run runs. Each slot's timeout is 2x its
+                 # covers is not run here; when it covers every check, nothing runs, `rein gate` says so and
+                 # exits 0 (it certifies nothing locally: `rein status` asks the certifier). A base REIN
+                 # cannot compute in a git checkout (`--base` naming no commit, a `gate.integrationBranch` that
+                 # exists nowhere or that only the change declares) is exit 126, as in `rein status`; the
+                 # task tier, which certifies nothing, still runs its checks. Nothing is replayed: every run runs. Each slot's timeout is 2x its
                  # slowest recent pass (2-30 min); before it ever passed, --timeout or 900 s.
                  # --tier task --base <ref>: the only other tier: lint, typecheck, only the tests the change
                  # since <ref> reaches (see gate.affected), alwaysRun and the matched areas. A partial run:
@@ -175,7 +179,9 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # rein gate [root] [--only id,id] [--timeout <seconds>] [--json] [--no-render]
                  #           [--repo <name>] [--env-root <plan repo>] [--change <name>] [--base <ref>]
                  #           [--render <evidence.json>] [--browser-tools <t1,t2>] [--url <dev-server url>]
-                 # A malformed gate.alwaysRun / gate.areas / gate.certifier is exit 126 naming the key; nothing runs
+                 # A malformed gate.alwaysRun / gate.areas / gate.certifier / gate.testEvidence, or a value of
+                 # the wrong type anywhere in flow.config.json, is exit 126 naming the key (in every command
+                 # that reads the file: context prints it and exits 0); nothing runs
 rein env [root]  # `export` lines of the worktree's gate.env with its placeholders filled:
                  # `eval "$(rein env)"` gives a shell the env Rein's gates use there
                  # [--repo <name>] [--env-root <plan repo>]
@@ -236,12 +242,12 @@ autodetection. A project that already declares how it is built is never second-g
 | `ship.taskTimeoutMinutes` | `45` | Wall time per task (its gating included) before a `timeout` gate opens |
 | `ship.largeChangeFiles` | `25` | A ship change touching more files than this gets an Opus audit |
 | `review.riskyPaths` | `[]` | Globs ADDED to REIN's built-in risk path classes (see "Risk"): a changed file matching one is risky. They route the audit to Opus and make `rein quick done` run the full suite and an audit; an empty list removes nothing |
-| `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list keeps the default |
+| `ship.auditExclude` | `[]` | Provider ids (`claude`, `codex`, `antigravity`) never picked to audit a ship change, for a project that allows only some providers. Excluding `claude` also rules out Opus. Without it the audit prefers a provider that did not implement; with `["codex", "antigravity"]` Claude/Sonnet audits even Claude's own work. Ids are case-insensitive; an entry that names no provider (`claude-code`) excludes nothing and the driver warns about it. It adds to the reviewers Orca refused in this run, and unlike those a `retry` never clears it. When every provider is excluded, a `setup` gate asks the owner (`retry` · `skip`); a `retry` of an audit gate reads `ship.auditExclude` from flow.config.json again. An auditor Orca swaps for an excluded provider is stopped, its verdict never read, and the same gate opens. A value that is not a list of strings is a configuration error |
 | `ship.models` | `{}` | Authorized `"agent/model"` choices per responsibility, in order of preference: `ship.models.implement`, `ship.models.audit`, `ship.models.auditRisky` (see "Model policy") |
 | `ship.requireReportedModel` | `false` | Refuse a launch whose model Orca does not report, or is not an authorized one (see "Model policy") |
 | `gate.env` | `{}` | Per-worktree environment (below) |
 | `gate.execution` | unset | Optional host admission runner for selected commands (below): `gate.execution.runner` (argument list), `gate.execution.slots` (`{slot: profile}`), `gate.execution.queueTimeoutSeconds` |
-| `gate.certifier` · `gate.integrationBranch` | unset · the remote's default branch; with no remote, the repo's only local branch (several local branches is `undeclared`, a remote without a default is `unresolved`: declare it or pass `--base`) | `certifier: {"command": [<prefix words>], "covers": [<check>...]}` (`gate.certifier.command`, `gate.certifier.covers`): the project's own certification (see "Integration handoff"). `covers` names the checks it certifies instead of this machine: a slot (`test`, `testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one id (`full#2`). A covered check is not run or owed here; `rein status` asks `<command> status <change> --head <sha of HEAD>` and counts the answer only when it says `integrated`/`published` AND echoes that same commit in its JSON field `head`; pending, queued, unknown, unreachable, an answer with no `head` or another one, or a working tree with uncommitted changes is `certifier: <state>`, not observed, exit 1. Checks not listed stay local. Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
+| `gate.certifier` · `gate.integrationBranch` | unset · the remote's default branch; with no remote, the repo's only local branch (several local branches is `undeclared`, a remote without a default is `unresolved`: declare it or pass `--base`) | `certifier: {"command": [<prefix words>], "covers": [<check>...]}` (`gate.certifier.command`, `gate.certifier.covers`): the project's own certification (see "Integration handoff"). `covers` names the checks it certifies instead of this machine, and at least one is required (a certifier that covers nothing certifies nothing): a slot (`lint`, `typecheck`, `build`, `test`, `testIntegration`), a group (`alwaysRun`, `areas`, `full`, `verify`) or one id (`alwaysRun#1`, `full#2`, `verify#3`, `areas:<glob>#1`). A name that can never select a check is a configuration error. A covered check is not run or owed here; `rein status` asks `<command> status <change> --head <sha of HEAD>` and counts the answer only when it says `integrated`/`published` AND echoes that same commit in its JSON field `head` (the full 40-character sha: an abbreviation is not accepted and the message says so); pending, queued, unknown, unreachable, an answer with no `head` or another one, or a working tree with uncommitted changes is `certifier: <state>`, not observed, exit 1. Checks not listed stay local. Declare `integrationBranch` when the project integrates somewhere other than the host's default: with `origin/develop` present and a different default, Rein refuses to guess and says so |
 | `review.required` | `risk` | `risk`, `always` or `never`: whether `rein status` demands a review. `risk`: when the plan declares `Risk` on any task, or any file changed since the base (or a plan `Paths:` glob) falls in a risk class (see "Risk"); with no plan read, the changed paths alone decide. `always`: every change. `never`: none, but a review that exists must be current. Read from `flow.config.json` at the BASE of the change, like `review.riskyPaths`, `plan.path`, `gate.integrationBranch` and `gate.certifier`: a change that makes any difference to `flow.config.json` needs a review whatever the new value says (only a `never` already in the base waives it). Any other value is a configuration error (`rein status` exits 126, `rein context` shows `CONFIG ERROR`) |
 | `gate.fullVerify` | unset | The repo's full verify command(s): a Verification that is one of them is candidate-level: deferred to one run per repo (see "Deferred verification") |
 | `gate.alwaysRun` | unset | Command or list of commands (invariant tests) that `rein gate` runs and `rein status` requires every time, as `alwaysRun#1`, `alwaysRun#2`... A red one is a red gate, named by that id. A command the gate already runs is not run twice |
@@ -268,6 +274,20 @@ integer 0..100000; `taskTimeoutMinutes` a number 1..1440; `claudeWeeklyThreshold
 a number 1..100; `requireReportedModel` `true` or `false`. A value of another type or outside its bounds is a
 configuration error like an unknown key: every command that reads the file exits 126 naming it, and nothing is
 launched. There is no silent default.
+
+**The type of every value.** Each key has the JSON type the table above says: a string (`stack`, `subproject`,
+`plan.path`, `worktree.baseBranch`, `verify.mode`, `verify.url`, `gate.prepare`, `gate.integrationBranch`, each
+`commands.<slot>`, each `gate.affected.<language>`, each `gate.execution.slots.<slot>`), a list of strings
+(`subtypes`, `gate.protected`, `gate.outsideIgnore`, `gate.regenerable`, `gate.execution.runner`,
+`ship.auditExclude`, each `ship.models.<responsibility>`), a command or a list of commands (`gate.fullVerify`,
+`gate.alwaysRun`), a string or a number (each `gate.env.<VAR>`), an integer (`gate.affectedMax`), a number
+(`gate.execution.queueTimeoutSeconds`), or an object (every block, `gate.env`, `gate.areas`...; `gate.affected`
+may also be one string). The root of the file is an object. A value of another type, `null` included, is a
+configuration error that names the key and the shape it expects, never a traceback, and every command that
+reads the file refuses with it (exit 126; `rein context` prints `CONFIG ERROR` and exits 0). The same goes for a
+malformed `gate.alwaysRun`, `gate.areas`, `gate.testEvidence`, `gate.certifier` or `review.*` value: it is
+folded into the same list, so no command exits 0 or 1 where another exits 126. `lib/config_keys.py` holds
+the table (`SHAPES`, `ENTRY_SHAPES`).
 
 **What the plan root passes on.** In a ship run the `ship` block is read from the plan root. Of the `gate`
 block, a repo being judged also takes from the plan root: `gate.env` (the repo's own value wins),
@@ -839,8 +859,9 @@ integration's certification. So Ship splits each backticked Verification (`verif
 Two optional `gate` keys let a project say what its gates must run, and `gate.certifier` says what it
 certifies elsewhere. Each is inert when absent. A value of the wrong type (or the removed
 `gate.integrationReady`) is a configuration error, not an ignored key: `rein gate` prints `gate: SETUP --
-invalid gate configuration: ...` (JSON: `report.configErrors`) and exits 126 before running anything,
-`rein status` exits 126, `rein context` shows `CONFIG ERROR`, and `rein quick done` stops with 126.
+<path>/flow.config.json: <key> ...` (JSON: `report.configErrors`) and exits 126 before running anything;
+so do `rein status`, `env`, `plan`, `review` and `rein quick done`, all with the same exit, and `rein context` shows
+each problem once as `CONFIG ERROR`.
 
 - **`gate.alwaysRun`**: required in every gate. **`gate.areas`**: required for the areas a changed file matches
   (base..working tree; every area when the changes are not known; `report.declared.areas.matched`). Both add
@@ -930,7 +951,7 @@ adds an entry to `reviewed_files`.
 **The base is REIN's:** the merge-base of the integration branch (`gate.integrationBranch`, else the
 remote's default branch) and HEAD, to the working tree. `--base <ref>` is only an override for a repo where
 REIN cannot compute its own (a linked worktree with no remote; then it is required, and without it the
-command exits 126). An override that is REIN's base or older is accepted; one newer, or equal to HEAD,
+command exits 126; `rein status` and `rein gate` too exit 126 on a `--base` that names no commit or a base REIN cannot compute). An override that is REIN's base or older is accepted; one newer, or equal to HEAD,
 would hide the change and is refused (exit 1). There is no episode without a base.
 
 `rein review record` refuses an `APPROVED` that leaves a changed file out, naming it, and one with nothing
@@ -997,8 +1018,9 @@ A test slot (`test`, `testIntegration`, the task tier's selected tests) has thre
 - **failed**: it exited non-zero, or ran zero tests, or a recognised runner's summary reports failed tests
   while the command exited 0 (`cmd || true`, a Makefile `-cmd`: the runner's word stands, not the shell's);
 - **not observed**: it exited 0 and nothing says a test ran. `rein gate` exits 126 (`tests not observed`), the
-  checks after it do not run, and `rein status` exits 126 (`TESTS NOT OBSERVED`). The cure is one line of
-  configuration, `gate.testEvidence`, reviewed like every other change to `flow.config.json`. REIN does not
+  checks after it do not run, and `rein status` exits 126 (`TESTS NOT OBSERVED`). Where `gate.testEvidence` is
+  already declared, the message says that the declared expression did not match (or counted zero tests)
+  instead of asking for it. The cure is one line of configuration, `gate.testEvidence`, reviewed like every other change to `flow.config.json`. REIN does not
   try to know every runner; it refuses to certify the ones it cannot read. A unittest run that skipped
   every test (`OK (skipped=N)` for `Ran N tests`) and a `node --test` run with no passed test are not
   observed either.

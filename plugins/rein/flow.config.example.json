@@ -65,7 +65,7 @@
     "$testEvidence": "Only for a test runner REIN does not recognise (it reads unittest, pytest, jest, vitest, mocha, phpunit, rspec, cargo, go and node --test by itself): a regular expression the runner's output matches when tests ran; a first group is the number of tests and must be greater than zero. Without it, exit 0 from such a runner is `not observed` (exit 126), never a pass. Delete the key when your runner is one of the above.",
     "testEvidence": "suite finished: (\\d+) specs executed",
     "areas": {},
-    "$certifier": "Delete this key unless a pipeline outside this machine certifies part of the change.",
+    "$certifier": "Delete this key unless a pipeline outside this machine certifies part of the change. `covers` must name at least one check (lint, typecheck, build, test, testIntegration; the groups alwaysRun, areas, full, verify; or one id such as full#2): a certifier that covers nothing, or names a check that cannot exist, is a configuration error.",
     "certifier": {"command": ["scripts/integration-queue"], "covers": ["testIntegration"]}
   },
 
