@@ -1,0 +1,41 @@
+# 17:50:47 $ orca terminal send --terminal term_fd5e3de5-055a-443d-8877-7838822f7acd --text Visto bueno: haz el commit y envia el informe con rein quick report. --enter --json
+{
+  "id": "360a5283-1e73-4958-8c53-d5e87c3d5138",
+  "ok": true,
+  "result": {
+    "send": {
+      "handle": "term_fd5e3de5-055a-443d-8877-7838822f7acd",
+      "accepted": true,
+      "bytesWritten": 81,
+      "prompt": {
+        "requestId": "e6e8de75-8d89-4d5c-9eaa-7b6667cc3a32",
+        "stages": [
+          "input_accepted"
+        ],
+        "provider": "claude",
+        "observation": "supported",
+        "processIncarnation": "9d090efc-435a-49a8-b80d-7c97729aebd2",
+        "generation": 152,
+        "baselineWorkingSequence": 1,
+        "baselineExplicitWorkingStartedAt": null,
+        "baselinePermissionSequence": 0,
+        "submit": {
+          "pastedAt": 1796683847177,
+          "renderWait": "draft",
+          "enteredAt": 1796683847497
+        }
+      }
+    },
+    "mutation": {
+      "requestId": "e6e8de75-8d89-4d5c-9eaa-7b6667cc3a32",
+      "replayed": false
+    },
+    "warnings": [
+      "input was accepted, but no turn start was observed yet (a send without --wait-submit does not wait for one). Confirm delivery by reissuing the exact command with --retry-request e6e8de75-8d89-4d5c-9eaa-7b6667cc3a32 --wait-submit <seconds>; the same request ID observes this prompt instead of sending it again."
+    ]
+  },
+  "_meta": {
+    "runtimeId": "d75818b5-f497-46ee-98f1-7eb52008f49b"
+  }
+}
+# 17:50:47 rc=0

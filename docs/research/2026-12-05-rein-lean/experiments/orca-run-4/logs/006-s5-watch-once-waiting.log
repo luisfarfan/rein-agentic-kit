@@ -1,0 +1,10 @@
+# 17:43:34 $ rein watch s5p-ask --once
+PENDING gate_62142dee453e (question) task T001
+question: product: Must display_name(first, last) show the name as "First Last" or "Last, First" (surname first)?
+options: (free text)
+# worktree status: []
+# 17:44:05 $ rein watch s5p-ask --once
+PENDING gate_62142dee453e (question) task T001
+question: product: Must display_name(first, last) show the name as "First Last" or "Last, First" (surname first)?
+options: (free text)
+# worktree status: []

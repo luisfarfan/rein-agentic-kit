@@ -1,0 +1,69 @@
+# 17:46:05 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein status ~/orca/workspaces/rein3-ship-canary/s5p-ask --change s5p-ask --json
+{
+  "root": "~/orca/workspaces/rein3-ship-canary/s5p-ask",
+  "change": "s5p-ask",
+  "repo": "rein3-ship-canary",
+  "tree": {
+    "state": "4bba727f9cefa8b5f225b004e16613923c791fa5c8e5c5bd60f7799d98449682",
+    "head": "31f4ba4eb6898f051519186497c2b1a75ddec13f"
+  },
+  "base": {
+    "sha": "d954a38bf0497466980bc055325674fa4795f331",
+    "given": false,
+    "isHead": false,
+    "start": false
+  },
+  "verification": {
+    "state": "passed",
+    "checks": [
+      {
+        "id": "lint",
+        "command": "python3 -B -m compileall -q calc tests",
+        "kind": "slot",
+        "at": 1796683511.31285,
+        "state": "passed"
+      },
+      {
+        "id": "test",
+        "command": "python3 -m unittest discover -s tests -v",
+        "kind": "slot",
+        "at": 1796683511.31285,
+        "state": "passed"
+      },
+      {
+        "id": "verify#1",
+        "command": "python3 -m unittest tests.test_names",
+        "kind": "verify",
+        "at": 1796683511.31285,
+        "state": "passed"
+      }
+    ],
+    "reason": "",
+    "renderWaived": false
+  },
+  "review": {
+    "state": "approved",
+    "coverage": "covered",
+    "reviewer": "audit-c4681351cfd04f25",
+    "base": "d954a38bf0497466980bc055325674fa4795f331",
+    "uncovered": [],
+    "changed": [],
+    "base_moved": false,
+    "note": "",
+    "reason": "",
+    "requirement": "risk",
+    "policyFrom": "base",
+    "waived": [],
+    "required": false,
+    "planRead": true,
+    "why": "no declared risk and no risky path"
+  },
+  "guarantee": "attested locally",
+  "limits": [
+    "Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline certified it. Git-ignored files, the process environment, installed toolchains and external services are not part of a tree's identity. A declared certifier is asked, never assumed.",
+    "A review binds the files it declares and the changed files; an interaction with code the reviewer did not declare as context and that lies outside the plan Paths is covered only by the certification of the composed candidate. This is not a guarantee of semantic validity."
+  ],
+  "stands": true,
+  "exit": 0
+}
+# 17:46:06 rc=0

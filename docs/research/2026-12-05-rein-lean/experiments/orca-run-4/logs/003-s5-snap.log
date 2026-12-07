@@ -1,0 +1,15 @@
+# 17:42:03 $ ./snap.sh
+== rein driver/watch processes
+11533 11337    00:19 ~/.local/share/mise/installs/python/3.13/bin/python3 ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein ship s5p-ask --root /Users/lu
+== orca-launched claude processes NOT in baseline (workers)
+13644 00:18 --model sonnet claude --plugin-dir ~/Library/Application Su
+== orca terminals NOT in baseline
+term_0acdd246-a814-46fa-81b4-24128c048faa | rein ship s5p-ask | ~/Developer/sandbox/rein3-ship-canary | None
+term_9db4aeb2-4f33-4e3f-b778-fd9128c53f84 | Rein T001 display_name helper in calc/names.py | ~/orca/workspaces/rein3-ship-canary/s5p-ask | claude
+== git worktrees
+-- rein3-ship-canary
+~/Developer/sandbox/rein3-ship-canary       d954a38 [main]
+~/orca/workspaces/rein3-ship-canary/s5p-ask d954a38 [s5p-ask]
+-- rein3-quick-canary
+~/Developer/sandbox/rein3-quick-canary 10c7747 [main]
+# 17:42:04 rc=0

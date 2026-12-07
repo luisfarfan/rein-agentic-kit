@@ -1,0 +1,22 @@
+Add a pure function percent(part, whole) to calc/mathx.py returning 100 * part / whole as a float, or None when whole == 0, with unit tests in tests/test_mathx.py. Commit when the tests pass and report.
+Iteramos juntos: propón, aplica, y espera mi visto bueno antes de seguir.
+Project brief (what this project declares; binding. Do not ask the owner for what is here):
+Integration branch: main
+Commands:
+- test: `python3 -m unittest discover -s tests -v` [flow.config.json]
+- testOne: `python3 -m unittest {target}` (runs one test: put it where {target} is) [flow.config.json]
+- lint: `python3 -B -m compileall -q calc tests` [flow.config.json]
+Rule files (binding; read them before editing): AGENTS.md
+Corre solo los tests afectados, no la suite completa.
+Si tienes una duda para mí, no la dejes solo en esta terminal: ejecuta `REIN_WORKER=quick ~/.local/share/mise/installs/python/3.13/bin/python3 ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein quick ask "<clase>: <pregunta>"` (clase: operational = entorno/herramientas, scope = alcance, product = decisión mía) y espera; mi respuesta llegará aquí.
+Tu informe final viaja como texto, no por la pantalla: cuando termines, ejecuta `REIN_WORKER=quick ~/.local/share/mise/installs/python/3.13/bin/python3 ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein quick report "<texto o ruta de un archivo>"` con lo que cambiaste y el resultado de los tests; el orquestador lo lee de ahí.
+Cuando tus tests pasen, haz commit de tu trabajo y avísame con ese informe. La verificación final (`quick done`: gate completo y, si toca, auditoría) no es tuya: la corre el orquestador desde fuera cuando yo diga *listo*; en tu terminal se rehúsa.
+No hagas push, merge ni PR salvo que yo lo pida; si la rama destino es main, pide confirmación antes.
+Commit convencional sin ID de issue: no inventes uno ni lo preguntes.
+No incluyas `.rein/` en ningún commit.
+Solo dentro de este worktree: no ejecutes tú scripts de fuera (repo hermano, harness, update) ni escribas fuera.
+Los git hooks del repo SÍ deben correr al commitear, aunque llamen scripts de otros repos: déjalos correr, sin preguntar.
+No te saltes hooks: nada de `--no-verify`, LEFTHOOK=0, LEFTHOOK_EXCLUDE, SKIP ni HUSKY=0; si uno falla, arréglalo o pregúntame.
+No toques la config de los gates (flow.config.json, mise.toml, Makefile) salvo que la tarea lo autorice con --allow-config.
+`quick close` tampoco es tuyo: lo corre el orquestador desde fuera.
+No leas `.env*` ni credenciales.

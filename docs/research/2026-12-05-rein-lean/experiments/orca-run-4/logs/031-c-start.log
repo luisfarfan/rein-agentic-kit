@@ -1,0 +1,4 @@
+# 17:51:13 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein ship c-cancel --root ~/Developer/sandbox/rein3-ship-canary --detach
+terminal: term_b9afc283-f2bb-4d1c-bf56-a392dc6d3234
+rein ship is running in the Orca tab 'rein ship c-cancel'; it needs no supervising agent. `rein watch c-cancel --root ~/Developer/sandbox/rein3-ship-canary` waits without model turns and exits on a question or the end; questions stay pending until answered.
+# 17:51:13 rc=0

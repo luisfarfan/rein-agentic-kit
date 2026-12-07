@@ -1,0 +1,19 @@
+# 17:52:10 $ orca worktree rm --worktree id:1ff7749d-ddcb-434d-9644-aa53d9448ab2::~/orca/workspaces/rein3-ship-canary/c-cancel --force --json
+{
+  "id": "7b9f725a-3179-4d19-bce9-d19a45c6dc4e",
+  "ok": true,
+  "result": {
+    "removed": true,
+    "catalogVersion": {
+      "epoch": "d257f23c-e1ec-4225-b667-1ac9f5412590",
+      "sequence": 645
+    }
+  },
+  "_meta": {
+    "runtimeId": "d75818b5-f497-46ee-98f1-7eb52008f49b"
+  }
+}
+# 17:52:10 rc=0
+Eliminada la rama c-cancel (era 31f4ba4).
+Eliminada la rama s5p-ask (era 31f4ba4).
+Eliminada la rama quick-add-a-pure-function-percent-pa (era 9053a08).

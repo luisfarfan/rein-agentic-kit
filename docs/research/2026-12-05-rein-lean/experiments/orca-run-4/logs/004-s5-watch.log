@@ -1,0 +1,5 @@
+# 17:42:06 $ timeout 300 rein watch s5p-ask
+PENDING gate_62142dee453e (question) task T001
+question: product: Must display_name(first, last) show the name as "First Last" or "Last, First" (surname first)?
+options: (free text)
+# 17:42:06 rc=0

@@ -1,0 +1,10 @@
+# 17:46:12 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein done s5p-ask --root ~/Developer/sandbox/rein3-ship-canary
+execution finished; Ship audit: approved; cleanup does not grant approval
+rein done: s5p-ask is NOT ready to close; nothing was removed:
+  blocker: rein3-ship-canary (~/orca/workspaces/rein3-ship-canary/s5p-ask): not integrated: content differs from origin/main: merging HEAD would change it; verify by hand: if that work already landed another way (a squash edited later), remove the worktree yourself
+       calc/names.py       |  6 ++++++
+       tests/test_names.py | 18 ++++++++++++++++++
+       2 files changed, 24 insertions(+)
+rein3-ship-canary: delivery reviewed (not integrated yet): 31f4ba4eb689 is not in origin/main (d954a38bf049)
+  evidence: rein status ~/orca/workspaces/rein3-ship-canary/s5p-ask --change s5p-ask
+# 17:46:13 rc=1

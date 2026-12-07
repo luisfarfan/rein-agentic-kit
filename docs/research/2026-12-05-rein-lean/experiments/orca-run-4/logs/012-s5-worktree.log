@@ -1,0 +1,30 @@
+# 17:46:06 $ bash -c git -C ~/orca/workspaces/rein3-ship-canary/s5p-ask status -sb; git -C ~/orca/workspaces/rein3-ship-canary/s5p-ask log --oneline | head -3; cat ~/orca/workspaces/rein3-ship-canary/s5p-ask/calc/names.py; cat ~/orca/workspaces/rein3-ship-canary/s5p-ask/tests/test_names.py
+## s5p-ask
+31f4ba4 Add display_name helper to calc/names (Last, First)
+d954a38 chore: s5p and c-cancel plans
+add9239 Add is_leap, days_in_month and day_of_year to calc/dates with tests
+"""Name formatting helpers."""
+
+
+def display_name(first, last):
+    """Return the name as "Last, First" (surname first)."""
+    return f"{last}, {first}"
+import unittest
+
+from calc.names import display_name
+
+
+class DisplayNameTests(unittest.TestCase):
+    def test_simple(self):
+        self.assertEqual(display_name("Ada", "Lovelace"), "Lovelace, Ada")
+
+    def test_single_word_first_name(self):
+        self.assertEqual(display_name("Plato", "Aristotle"), "Aristotle, Plato")
+
+    def test_two_word_last_name(self):
+        self.assertEqual(display_name("Ludwig", "van Beethoven"), "van Beethoven, Ludwig")
+
+
+if __name__ == "__main__":
+    unittest.main()
+# 17:46:06 rc=0

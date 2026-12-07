@@ -1,0 +1,290 @@
+{
+  "audit_allowed": [],
+  "audit_base": "",
+  "audit_basis": "",
+  "audit_dispatch": "",
+  "audit_excluded": [],
+  "audit_guard_before": {},
+  "audit_guard_held": {},
+  "audit_identity": "",
+  "audit_observed": {},
+  "audit_requested": "",
+  "audit_result": "cancelled",
+  "audit_reviewed": false,
+  "audit_root": "",
+  "audit_rounds": 0,
+  "audit_start_basis": "",
+  "audit_started_at": 0.0,
+  "audit_starting": "",
+  "audit_strict": false,
+  "audit_token": "<REDACTED>",
+  "certification_deferred": {},
+  "change": "c-cancel",
+  "change_bases": {
+    "rein3-ship-canary": "31f4ba4eb6898f051519186497c2b1a75ddec13f"
+  },
+  "changed_files": [],
+  "deferred_unrun": {},
+  "delivery": "",
+  "delivery_heads": {},
+  "delivery_repos": {},
+  "driver_pid": 3932,
+  "extra_audit_rounds": 0,
+  "fix_round_base": {},
+  "gates": {},
+  "implementer_agents": [
+    "claude"
+  ],
+  "integration_bases": {},
+  "launched_agents": [
+    "claude"
+  ],
+  "owner_decisions": [],
+  "paused": false,
+  "pending_changed_files": [],
+  "pending_findings": [],
+  "pending_gates": [],
+  "pending_verdict": {},
+  "phase": "done",
+  "plan_path": "~/Developer/sandbox/rein3-ship-canary/plans/c-cancel.md",
+  "previous_blocking": [],
+  "quota_before": {
+    "claude": {
+      "_observation_age_seconds": 293.44088101387024,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": "max_20x",
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          10080,
+          1797271200064
+        ]
+      },
+      "session": null,
+      "weekly": 32
+    },
+    "codex": {
+      "_observation_age_seconds": 292.3888809680939,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": "plus",
+        "session": [
+          300,
+          1796695723000
+        ],
+        "weekly": [
+          10080,
+          1797036769000
+        ]
+      },
+      "session": 3,
+      "weekly": 32
+    },
+    "cursor": {
+      "_observation_age_seconds": 293.8258810043335,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "grok": {
+      "_observation_age_seconds": 293.8428809642792,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "kimi": {
+      "_observation_age_seconds": 293.8328809738159,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "minimax": {
+      "_observation_age_seconds": 293.83988094329834,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "muse": {
+      "_observation_age_seconds": 293.82888102531433,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "opencodeGo": {
+      "_observation_age_seconds": 293.823881149292,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "zcode": {
+      "_observation_age_seconds": 293.8428809642792,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    }
+  },
+  "reinVersion": "3.0.0.dev0",
+  "repo_gate_fails": {},
+  "repo_gate_reds": {},
+  "repo_gates": {},
+  "repo_rechecked": [],
+  "run_id": "run_36e18b36ad08",
+  "tasks": {
+    "T001": {
+      "active": false,
+      "agent": "claude",
+      "allowed": [
+        [
+          "claude",
+          "sonnet"
+        ]
+      ],
+      "attempts": 0,
+      "audit_findings": "",
+      "check_blocked": "",
+      "check_retries": 0,
+      "deferred": [],
+      "deps": [],
+      "dispatch_id": "ctx_a93a47863fb1",
+      "dispatches": 1,
+      "failure_sig": "",
+      "gate": "",
+      "gate_base": "31f4ba4eb6898f051519186497c2b1a75ddec13f",
+      "gate_config": false,
+      "human_review": false,
+      "id": "T001",
+      "identity": "reported",
+      "last_failure": "",
+      "launch_head": "31f4ba4eb6898f051519186497c2b1a75ddec13f",
+      "launched_at": 0.0,
+      "model": "sonnet",
+      "orca_deps": [],
+      "orca_task_id": "task_0aee24228d6d",
+      "outside_before": {
+        "~/Developer/sandbox/rein3-ship-canary": {
+          "head": "31f4ba4eb6898f051519186497c2b1a75ddec13f",
+          "paths": {
+            ".rein/ship/archive/alpha.gates.jsonl": "c82709757de6ad8603eabb560ceff4e9c7b763a9",
+            ".rein/ship/archive/alpha.json": "a282fb9376fcf1e2159a83510032563bd3bb7db1",
+            ".rein/ship/beta.json": "61191dfa2fb39c87c77135c14761bee5253bdba0"
+          },
+          "refs": [
+            "31f4ba4eb6898f051519186497c2b1a75ddec13f",
+            "3b1a142da4e7cfaa5847eebaa16da9a520d05ed8",
+            "add9239a956a68d38e17e6c6a7e990acaacc5e6d",
+            "c6e7f1c123a42cc51b2fae59b31ecb78f52673f7"
+          ]
+        }
+      },
+      "outside_held": {},
+      "own_ignore": [],
+      "rechecked": false,
+      "refused": "",
+      "repo": "rein3-ship-canary",
+      "requested": "claude/sonnet",
+      "stall_answered": "",
+      "started_at": 1796683875.628886,
+      "starting": "",
+      "status": "cancelled",
+      "stop_unconfirmed": "",
+      "strict": true,
+      "touched": [],
+      "type": "implementation",
+      "verification": "`python3 -m unittest tests.test_bits`",
+      "verifications": []
+    }
+  },
+  "worktree_paths": {
+    "rein3-ship-canary": "~/orca/workspaces/rein3-ship-canary/c-cancel"
+  },
+  "worktrees": {
+    "rein3-ship-canary": "1ff7749d-ddcb-434d-9644-aa53d9448ab2::~/orca/workspaces/rein3-ship-canary/c-cancel"
+  }
+}

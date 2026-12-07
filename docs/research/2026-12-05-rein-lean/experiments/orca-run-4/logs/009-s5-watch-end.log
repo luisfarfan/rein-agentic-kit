@@ -1,0 +1,6 @@
+# 17:44:42 $ timeout 540 rein watch s5p-ask
+FINISHED s5p-ask: audit approved; delivery reviewed (not integrated yet)
+tasks: T001 done
+rein3-ship-canary: delivery reviewed (not integrated yet): 31f4ba4eb689 is not in origin/main (d954a38bf049)
+  evidence: rein status ~/orca/workspaces/rein3-ship-canary/s5p-ask --change s5p-ask
+# 17:45:28 rc=0

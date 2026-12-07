@@ -1,0 +1,5 @@
+# 17:51:56 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein watch c-cancel --root ~/Developer/sandbox/rein3-ship-canary --once
+FINISHED c-cancel: audit none: the run was cancelled (`rein ship <change> --cancel`)
+tasks: T001 cancelled
+  evidence: rein status ~/orca/workspaces/rein3-ship-canary/c-cancel --change c-cancel
+# 17:51:56 rc=0

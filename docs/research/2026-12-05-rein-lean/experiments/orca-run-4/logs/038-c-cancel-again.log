@@ -1,0 +1,3 @@
+# 17:51:57 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein ship c-cancel --root ~/Developer/sandbox/rein3-ship-canary --cancel
+rein ship --cancel: c-cancel already finished (audit cancelled); `rein done c-cancel` closes it
+# 17:51:57 rc=1

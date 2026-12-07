@@ -1,0 +1,63 @@
+# 17:41:25 $ ./snap.sh
+== procs (rein ship/quick drivers, orca-launched claude workers)
+90760 90703 04:23:50 claude --plugin-dir ~/Library/Application Support/orca/claude-agent-view/68257767180d65677329/orca-agent-view --dangerously-skip-permissions --effort high --resume b3843956-2b65-45d6-8025-b333b
+92507 92444 04:23:42 claude --plugin-dir ~/Library/Application Support/orca/claude-agent-view/68257767180d65677329/orca-agent-view --dangerously-skip-permissions --effort high --resume 19c927f1-4eb3-4416-96ac-9acc1
+93509 93439 04:23:38 claude --plugin-dir ~/Library/Application Support/orca/claude-agent-view/68257767180d65677329/orca-agent-view --dangerously-skip-permissions --effort medium --resume 74e54e13-c2d5-4b39-83a1-3b3
+== orca terminals (all; canary ones marked)
+       term_015f4266-25ac-4329-a429-6dea4987adb3 | Propuesta Adaptive Engineering System | ~/Developer/products/proxima/proxima-engineering | claude
+       term_e0c608da-bae7-4d48-a9c7-b21d821ee69d | Motor unificado de conocimiento PROXIMA | ~/orca/workspaces/proxima-engineering/barreleye | claude
+       term_9127b238-811f-4114-820c-8b14f276da67 | CPU al 100% con RAM normal en Lenovo | ~/Developer/products/proxima/proxima-engineering | claude
+       term_c180b2ef-740a-45ac-8785-1a16fee78f55 | Cuentas y permisos para 214store | ~/orca/workspaces/proxima-engineering/medaka | claude
+       term_6e3f29f3-de99-42cf-a45c-fdd0ed3f508b | Configuración | ~/orca/workspaces/proxima-engineering/medaka | None
+       term_51e00d8e-eed1-41c8-9f28-d7ad8360c074 | Estudio de producción audiovisual PROXIMA | ~/orca/workspaces/proxima-engineering/trumpetfish | claude
+       term_93438a37-bda4-4701-b034-2d72e6048244 | Configuración | ~/orca/workspaces/proxima-engineering/trumpetfish | None
+CANARY term_f52008ea-ffd2-41fa-ade4-ab6e31185791 | Terminal 1 | ~/Developer/sandbox/rein3-quick-canary | None
+       term_70d1f8e6-502c-4fe9-adab-50e90cadae5b | Importador de catálogo PROXIMA | ~/orca/workspaces/proxima-engineering/ladyfish | claude
+       term_d4961f2d-6f4f-42a4-a1ee-9e4d65d896fa | Configuración | ~/orca/workspaces/proxima-engineering/ladyfish | None
+       term_2bda9cb5-3560-4975-8337-2de5c320491b | Especialización comercial en Preparar negocio | ~/orca/workspaces/proxima-engineering/krill | claude
+       term_24ed26e4-cbb1-43dc-b3b7-f98a921ba507 | Configuración | ~/orca/workspaces/proxima-engineering/krill | None
+       term_96316ced-4bbf-4333-b33b-edf95f343a7f | Endpoints legacy de proxima-api | ~/orca/workspaces/proxima-engineering/bramble | claude
+       term_277894be-745d-4ad5-a0ab-bc434bea9bc7 | Configuración | ~/orca/workspaces/proxima-engineering/bramble | None
+       term_5740aec7-21ea-4449-a5fd-c7ca3f4859f4 | Terminal 1 | ~/orca/workspaces/proxima-api/prelaunch-api-cleanup | None
+       term_85d3063d-b2ab-4e22-8826-d841e2abf6b0 | Configuración | ~/orca/workspaces/proxima-api/prelaunch-api-cleanup | None
+       term_8a7449d0-e298-423f-88f2-d62a3cd2da96 | Terminal 1 | ~/orca/workspaces/proxima-api/prelaunch-api-c-billing-identity | None
+       term_eaee587c-5232-4bb4-91f2-9b67afd4befd | Configuración | ~/orca/workspaces/proxima-api/prelaunch-api-c-billing-identity | None
+       term_f230b742-19b4-4051-92bb-f6ec233781c4 | Terminal 1 | ~/orca/workspaces/proxima-api/prelaunch-api-d-commerce-catalog | None
+       term_4ca99237-8a15-4cd4-bd03-3d4324643c7d | Configuración | ~/orca/workspaces/proxima-api/prelaunch-api-d-commerce-catalog | None
+       term_3c117c19-4197-4633-9f86-68d4ea7fe231 | Terminal 1 | ~/orca/workspaces/proxima-api/prelaunch-api-a-mobile | None
+       term_578fadb5-25c9-40dd-8eff-0687947b0fad | Configuración | ~/orca/workspaces/proxima-api/prelaunch-api-a-mobile | None
+       term_9c32398f-7ae0-4583-8c84-e2170ab6ab4d | Terminal 1 | ~/orca/workspaces/proxima-api/prelaunch-api-b-cms | None
+       term_974e8612-6213-4243-be44-4f7c10c3a092 | Configuración | ~/orca/workspaces/proxima-api/prelaunch-api-b-cms | None
+       term_dc534300-278b-43a8-bfe8-d0ab2a57668a | Terminal 1 | ~/orca/workspaces/proxima-api/prelaunch-api-e-analytics-support | None
+       term_03c4762d-b5b5-407a-958d-42ced5cca1ba | Configuración | ~/orca/workspaces/proxima-api/prelaunch-api-e-analytics-support | None
+       term_c157151b-ac15-4240-8ffe-073871b6ad49 | Terminal 1 | ~/orca/workspaces/proxima-runtime/prelaunch-api-consumers | None
+       term_946ae416-983e-4f57-8bad-16945b9b03d5 | Configuración | ~/orca/workspaces/proxima-runtime/prelaunch-api-consumers | None
+       term_a896d190-5137-4bc3-9772-ca8a030aa462 | Terminal 1 | ~/orca/workspaces/proxima-app/prelaunch-api-consumers | None
+       term_e990cd71-9afb-4b20-a1fd-29a39c5fb2b5 | Configuración | ~/orca/workspaces/proxima-app/prelaunch-api-consumers | None
+       term_a99ee255-47cf-43a3-a2d5-0c4c244643e6 | Terminal 1 | ~/orca/workspaces/proxima-rag-api/prelaunch-api-consumers | None
+       term_fcdc4bdc-4f8e-475e-9fa6-f393b39d4038 | Configuración | ~/orca/workspaces/proxima-rag-api/prelaunch-api-consumers | None
+       term_e85ab4ef-41d2-453b-a452-69f4a0a949b2 | Terminal 1 | ~/orca/workspaces/proxima-hub/prelaunch-api-consumers | None
+       term_c5e08b1c-6b4c-4a53-ae3a-afba9b8298c4 | Configuración | ~/orca/workspaces/proxima-hub/prelaunch-api-consumers | None
+       term_89925be6-51b6-420d-93ff-780d41b652ac | Terminal 1 | ~/orca/workspaces/proxima-builder-v2/prelaunch-api-consumers | None
+       term_a93664cc-7c23-446c-a3a0-19ac391d0e7a | Configuración | ~/orca/workspaces/proxima-builder-v2/prelaunch-api-consumers | None
+       term_48105025-415f-40db-ac28-4fc2560ac5a9 | Terminal 1 | ~/orca/workspaces/proxima-admin/prelaunch-api-consumers | None
+       term_55acfb9d-6f51-4c06-94d3-43b094e9494f | Configuración | ~/orca/workspaces/proxima-admin/prelaunch-api-consumers | None
+       term_62bccde8-ca2b-4820-88ff-7d3959e317d7 | Configuración | ~/orca/workspaces/proxima-engineering/barreleye | None
+       term_2da2acd9-886d-44b8-927f-4bc8083794a4 | Terminal 1 | ~/orca/workspaces/proxima-catalog/catalog-knowledge | None
+       term_ed914f0f-334b-4df1-a30d-7a9e70c3b926 | Terminal 1 | ~/orca/workspaces/proxima-intelligence-v2/catalog-knowledge | None
+       term_01335bae-d244-4fbb-94d0-0db799a84c50 | Configuración | ~/orca/workspaces/proxima-intelligence-v2/catalog-knowledge | None
+       term_2146df52-24d5-48b0-aab6-df49c05961d2 | Terminal 1 | ~/orca/workspaces/proxima-api/catalog-knowledge | None
+       term_2da2d2d8-6d20-43fa-96e6-1a18e0f7a012 | Configuración | ~/orca/workspaces/proxima-api/catalog-knowledge | None
+       term_b8f801b5-c257-491a-ba94-83e5b966b08c | Terminal 1 | ~/orca/workspaces/proxima-catalog/catalog-knowledge-ingest | None
+       term_bf98b800-b61b-4fe7-9cc4-fc91ea3b500f | Terminal 1 | ~/orca/workspaces/proxima-catalog/catalog-knowledge-fixes | None
+       term_c0b97028-1bb7-4212-bbaf-6d15550d3f8f | Terminal 1 | ~/orca/workspaces/proxima-runtime/catalog-knowledge | None
+       term_cc8f222f-1aa7-4422-9e7b-ccfd54e0d075 | Configuración | ~/orca/workspaces/proxima-runtime/catalog-knowledge | None
+       term_42880bcd-a8d9-48aa-b346-22b1052429f1 | Terminal 1 | ~/orca/workspaces/proxima-intelligence-v2/catalog-knowledge-client | None
+       term_b43d0bc0-722d-4f33-9f22-56ed2e14c4fa | Configuración | ~/orca/workspaces/proxima-intelligence-v2/catalog-knowledge-client | None
+       term_affb355f-a0e4-4a30-845c-bc84d4d43b2c | Terminal 1 | ~/orca/workspaces/proxima-catalog/catalog-knowledge-review2 | None
+== git worktrees
+-- rein3-ship-canary
+~/Developer/sandbox/rein3-ship-canary add9239 [main]
+-- rein3-quick-canary
+~/Developer/sandbox/rein3-quick-canary 10c7747 [main]
+# 17:41:25 rc=0

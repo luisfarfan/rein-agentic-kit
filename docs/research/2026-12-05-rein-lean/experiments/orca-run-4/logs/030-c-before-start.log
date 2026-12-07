@@ -1,0 +1,10 @@
+# 17:51:12 $ ./snap.sh
+== rein driver/watch processes
+== orca-launched claude processes NOT in baseline (workers)
+== orca terminals NOT in baseline
+== git worktrees
+-- rein3-ship-canary
+~/Developer/sandbox/rein3-ship-canary 31f4ba4 [main]
+-- rein3-quick-canary
+~/Developer/sandbox/rein3-quick-canary 10c7747 [main]
+# 17:51:13 rc=0

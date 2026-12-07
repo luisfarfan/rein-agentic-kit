@@ -1,0 +1,11 @@
+# 17:50:57 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein status ~/orca/workspaces/rein3-quick-canary/quick-add-a-pure-function-percent-pa
+status: ~/orca/workspaces/rein3-quick-canary/quick-add-a-pure-function-percent-pa
+  tree     : fd7e1b81e134  head 9053a086683f
+  verification: passed
+    lint               passed
+    test               passed
+  review      : not required (no declared risk and no risky path)
+=> evidence stands for this tree
+  note: Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline certified it. Git-ignored files, the process environment, installed toolchains and external services are not part of a tree's identity. A declared certifier is asked, never assumed.
+  note: A review binds the files it declares and the changed files; an interaction with code the reviewer did not declare as context and that lies outside the plan Paths is covered only by the certification of the composed candidate. This is not a guarantee of semantic validity.
+# 17:50:57 rc=0

@@ -1,0 +1,7 @@
+# 17:52:01 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein done c-cancel --root ~/Developer/sandbox/rein3-ship-canary
+execution finished; Ship audit: none: the run was cancelled (`rein ship <change> --cancel`); cleanup does not grant approval
+kept worktree rein3-ship-canary (~/orca/workspaces/rein3-ship-canary/c-cancel): uncommitted changes
+close tab 'rein ship c-cancel', archive the state and drop the mailbox
+closed tab 'rein ship c-cancel'
+done: c-cancel closed
+# 17:52:03 rc=0
