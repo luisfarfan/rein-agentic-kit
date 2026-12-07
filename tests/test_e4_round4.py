@@ -243,5 +243,50 @@ class Round5(test_p0.P0):
         self.assertEqual(self.rein("status", cwd=root)[0], 0)
 
 
+class Round6(test_p0.P0):
+    local = Round5.local
+
+    def test_P01_an_untracked_repository_inside_the_tree_is_part_of_its_identity(self):
+        root = self.local()
+        dep = os.path.join(root, "vendor", "dep")
+        os.makedirs(dep)
+        self.git("init", "-q", "-b", "main", cwd=dep)
+        self.put("vendor/dep/dep.py", "VALUE = 1", root)
+        self.git("add", "-A", cwd=dep)
+        self.git("commit", "-q", "-m", "dep", cwd=dep)
+        self.assertEqual(self.rein("gate", "--base", self.start, cwd=root)[0], 0)
+        self.assertEqual(self.rein("status", cwd=root)[0], 0)
+        self.put("vendor/dep/dep.py", "VALUE = 2", root)
+        self.assertFailsClosed(self.rein("status", cwd=root), "no gate evidence is recorded for this tree")
+
+    def test_P03_a_go_line_that_lists_many_packages_is_still_read(self):
+        long = "ok  \texample.com/m/a\t0.012s\tcoverage: 81.0% of statements in " + ", ".join(
+            "example.com/m/pkg%d" % n for n in range(120)) + "\n"
+        self.assertGreater(len(long), 2000)
+        self.assertEqual(gate_run.tests_observed(long), "counted")
+        self.assertTrue(gate_run.reported_failure("FAIL\texample.com/m/a\t0.012s " + "x" * 3000 + "\n"))
+
+    def test_P05_a_mode_change_to_a_hidden_file_is_an_edit(self):
+        import affected
+        root = self.local()
+        self.git("update-index", "--assume-unchanged", "auth.py", cwd=root)
+        self.assertEqual(affected.hidden_edits(root), [])  # hidden and untouched: not a change
+        os.chmod(os.path.join(root, "auth.py"), 0o755)
+        self.assertEqual(affected.hidden_edits(root), ["auth.py"])
+
+    def test_P06_a_hidden_file_replaced_by_a_link_to_a_device_is_not_read(self):
+        import affected
+        root = self.local()
+        self.git("update-index", "--assume-unchanged", "auth.py", cwd=root)
+        os.remove(os.path.join(root, "auth.py"))
+        os.symlink("/dev/zero", os.path.join(root, "auth.py"))
+        self.assertEqual(affected.hidden_edits(root), ["auth.py"])
+        self.assertNotEqual(self.rein("status", cwd=root)[0], 0)  # rein() times out at 300 s
+        os.remove(os.path.join(root, "auth.py"))
+        os.mkfifo(os.path.join(root, "auth.py"))
+        self.assertEqual(affected.hidden_edits(root), ["auth.py"])
+        self.assertNotEqual(self.rein("status", cwd=root)[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

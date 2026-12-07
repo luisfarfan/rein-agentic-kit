@@ -35,6 +35,7 @@ the sibling-file convention does not describe where such a stack keeps its tests
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import posixpath
@@ -676,7 +677,18 @@ def hidden_edits(root: str) -> list:
         present = os.path.lexists(os.path.join(root, name))
         if not present and sparse and tag in ("S", "s"):
             continue
-        code, held = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", ":./" + name)
-        if not present or code != 0 or _gitcmd.run(root, "hash-object", "--", name)[1].strip() != held.strip():
+        path = os.path.join(root, name)
+        staged = _gitcmd.run(root, "ls-files", "--stage", "-z", "--", name)[1].split("\0")[0]
+        mode, held = (staged.split()[:2] + ["", ""])[:2]
+        if not present or not held:
+            out.append(name)
+        elif os.path.islink(path) or mode == "120000":  # a link is its text, never what it points at
+            text = os.fsencode(os.readlink(path)) if os.path.islink(path) else None
+            if text is None or mode != "120000" or hashlib.sha1(b"blob %d\0" % len(text) + text).hexdigest() != held:
+                out.append(name)
+        elif not os.path.isfile(path):  # a FIFO, a device, a directory where the file was
+            out.append(name)
+        elif (mode == "100755") != bool(os.stat(path).st_mode & 0o111) or (
+                _gitcmd.run(root, "hash-object", "--", name)[1].strip() != held):
             out.append(name)
     return out

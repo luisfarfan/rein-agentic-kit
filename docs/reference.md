@@ -1031,9 +1031,9 @@ A test slot (`test`, `testIntegration`, the task tier's selected tests) has thre
   observed either. Nor is a `cargo test` run where a test binary announced its tests (`running N tests`) and
   ended without its `test result:` line (a test that calls `process::exit(0)`): what the rest of that binary
   would have said is not known. The same holds for an honest run under `--nocapture` whose
-  test prints a line `running N tests` itself: declare `gate.testEvidence`. The built-in recognisers read
-  lines of at most 1000 characters (a summary padded to a terminal wider than that is not read);
-  `gate.testEvidence` reads the whole output.
+  test prints a line `running N tests` itself: declare `gate.testEvidence`. The pytest, jest and vitest
+  summaries are read only from lines of at most 1000 characters (one padded to a terminal wider than that is
+  not read); every other recogniser and `gate.testEvidence` read the whole output.
 
 What this reads is the runner's own count, so it is exactly as good as what the runner prints. These are
 indistinguishable from real runs and are certified: a go package whose tests call `t.Skip` or skip under
@@ -1041,7 +1041,8 @@ indistinguishable from real runs and are certified: a go package whose tests cal
 prints the same `ok` line and no count); a `node --test` run where a name or skip pattern, `--test-only`, an
 empty file or an early `process.exit(0)` leaves no test to run (node counts the file as one passing test);
 a unittest run where every test is an `expectedFailure`, or where an `async def` test in a plain `TestCase`
-is counted as passed without its body running (unittest only warns); a chain of suites (`a && b`) where one
+is counted as passed without its body running (unittest only warns); a cargo doc-test or a `harness = false` target that exits 0 before its assertions (cargo itself reports
+`ok`); a chain of suites (`a && b`) where one
 ran nothing and another printed a real summary; nested go modules or cargo crates the declared command does
 not reach (`rein context` lists nested manifests it can see); a failure a swallowed exit code hides in words
 not listed above (`could not compile`, a pipe through `grep`); and a script that deliberately prints a
@@ -1054,7 +1055,10 @@ A full gate run with `--no-render` on a project that asks for a rendered verific
 `rein status` on that tree says `ran with --no-render: nothing was rendered`. A gate that cannot write its log
 says `this run could not be recorded` and `rein status` finds no evidence of it. A tracked file hidden from git
 (`update-index --assume-unchanged` or `--skip-worktree`) is still part of the tree's identity and of the change:
-an edit to it is classified for risk and must be reviewed like any other.
+an edit to it (content, mode, or the file replaced by something else) is classified for risk and must be
+reviewed like any other; the files a sparse checkout leaves out are not edits. An untracked repository inside
+the tree (a clone dropped into it, not a submodule) is part of the tree's identity, HEAD and working tree; its
+files are not classified for risk, because they are not part of this repository's change.
 
 **Review.** Required per `review.required` read from the base (see "Risk"): `approved`, `stale`,
 `not_approved`, `missing`, `undeterminable` (exit 126). A review that exists must be current whether or not

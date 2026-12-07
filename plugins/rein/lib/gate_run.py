@@ -421,10 +421,16 @@ def _summaries(output) -> str:
     return "\n".join(line for line in _plain(output).split("\n") if len(line) <= SUMMARY_LINE_MAX)
 
 
+def _found(patterns, output) -> bool:
+    """Whether any pattern matches. The patterns with repeated `N word, ` groups (pytest, jest, vitest) read
+    only the bounded lines; the others are linear and read everything (a go line lists every covered package)."""
+    whole, short = _plain(output), _summaries(output)
+    return any(p.search(short if r"(?:\d+ [a-z]+" in p.pattern else whole) for p in patterns)
+
+
 def reported_failure(output) -> bool:
     """Whether a recognised runner's own summary says a test failed."""
-    text = _summaries(output)
-    return any(p.search(text) for p in _REPORTED_FAILURE)
+    return _found(_REPORTED_FAILURE, output)
 
 
 def _all_skipped(text: str) -> bool:
@@ -446,12 +452,12 @@ def _cargo_cut_short(text: str) -> bool:
 def tests_observed(output, evidence=None) -> str:
     """`counted` when a recognised runner's summary says tests ran, `declared` when the project's own
     `gate.testEvidence` matches, else `unrecognised`."""
-    text = _summaries(output)
-    counted = any(p.search(text) for p in _COUNTED) or any(  # rspec: examples that ran, not pending ones
+    text = _plain(output)
+    counted = _found(_COUNTED, output) or any(  # rspec: examples that ran, not pending ones
         int(m.group(1)) > int(m.group(2) or 0) for m in _RSPEC.finditer(text))
     if counted and not _all_skipped(text) and not _cargo_cut_short(text):
         return "counted"
-    return "declared" if _declared.tests_evidenced(evidence, _plain(output)) else "unrecognised"
+    return "declared" if _declared.tests_evidenced(evidence, text) else "unrecognised"
 
 
 CAUSE_TAIL_LINES = 4

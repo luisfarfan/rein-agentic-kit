@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import time
 
@@ -52,6 +53,8 @@ def _file_digest(path: str) -> str:
         return "link:" + os.readlink(path)
     if os.path.isdir(path):
         return "<dir>"
+    if not stat.S_ISREG(info.st_mode):
+        return "<special>"  # a FIFO or a device: opening it would block
     h = hashlib.sha256(b"x" if info.st_mode & 0o111 else b"-")
     try:
         with open(path, "rb") as fh:
@@ -131,6 +134,15 @@ def snapshot(root: str):
         try:
             if os.path.islink(path):  # the link itself, as git stores it: its target may be a device
                 h.update(b"link:" + os.fsencode(os.readlink(path)))
+            elif os.path.isdir(path):
+                # git lists an untracked directory as one entry only when it is a repository of its own (a
+                # clone dropped into the tree): its files are code the checks may load, so its own state counts.
+                nested = snapshot(path.rstrip("/")) if _is_repo_root(path.rstrip("/")) else None
+                h.update(b"nested:" + (nested["state"] if nested else "<unreadable>").encode())
+                if nested:
+                    files.update({name.rstrip("/") + "/" + k: v for k, v in nested["files"].items()})
+                    files[name.rstrip("/") + "/HEAD"] = nested["head"]
+                continue
             elif not os.path.isfile(path):
                 h.update(b"<special>")
             else:
