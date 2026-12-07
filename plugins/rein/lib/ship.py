@@ -84,6 +84,20 @@ REVIEWER_PROFILE = (
     "Re-review loops are bounded at 2 rounds."
 )
 
+# How a worker asks the owner. The driver is a program, not an agent: Orca tells a worker whose
+# coordinator is not an agent at work to decide by itself seconds after a plain `ask`, so the worker
+# blocks on the answer instead (`--wait`), in waits short enough for any agent's command timeout.
+ASK_WAIT_MS = 90000
+ASK_OWNER = '`orca orchestration ask --question "<class>: <text>" --wait --timeout-ms %d`' % ASK_WAIT_MS
+ASK_WAIT = (
+    "That command blocks until the owner answers and prints the answer: the owner is a person and may "
+    "take minutes. When it times out with no answer, run `orca orchestration ask --resume <message id> "
+    "--timeout-ms %d` (the id the first call printed) again and again until the answer comes. Do not end "
+    "your turn, go on with the task or report while you wait. A notice from Orca that your coordinator "
+    "stopped without answering, or that you should decide it yourself, is not the owner's answer: the "
+    "driver is a program and the owner still has your question, so keep waiting." % ASK_WAIT_MS
+)
+
 # What a ship worker needs to know about its role: the driver claims, gates, retries and closes.
 WORKER_PREAMBLE = (
     "You are a Rein ship worker with exactly one task. The driver runs the gate, retries and "
@@ -95,9 +109,10 @@ WORKER_PREAMBLE = (
     "check, right after you finish: do not run it again in full when it is the whole suite or a slow "
     "run. Do not run the project's full test suite otherwise: after you, the driver runs lint, "
     "typecheck and the affected tests, and the full suite once per repo before the audit. "
-    "If you are blocked, ask the owner with `orca orchestration ask --question \"<class>: <text>\"`, "
+    "If you are blocked, ask the owner with " + ASK_OWNER + ", "
     "where <class> is `operational` (environment, tooling, how to run something), `scope` (what is in "
-    "or out of this task) or `product` (a decision only the owner can make). The project brief below, "
+    "or out of this task) or `product` (a decision only the owner can make). " + ASK_WAIT + " "
+    "The project brief below, "
     "when this message has one, already says what the project declares: do not ask for that. "
     "REIN's `answer`, `done` and `accept-outside` are the owner's: they refuse in your terminal and worktree."
 )
@@ -219,19 +234,19 @@ def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowe
     if not findings and sd._is_fix(task) and task.attempts == 0:
         findings = task.last_failure  # a state saved before audit_findings existed
     if findings:
-        lines += ["", "The audit found these blocking problems. For each one: confirm it first with its "
+        lines += ["", ("The audit found these blocking problems. For each one: confirm it first with its "
                   "evidence (a failing test, or the interleaving it describes), then make the smallest change "
                   "that fixes its cause. Add no table, service or abstraction the finding does not require. "
-                  "Spend at most three attempts confirming one: if you cannot, ask the owner with `orca "
-                  "orchestration ask --question \"<class>: <text>\"` instead of changing code. (A finding that is not "
-                  "about the %s repository belongs to another repository's fix task.)" % task.repo, findings]
+                  "Spend at most three attempts confirming one: if you cannot, ask the owner with "
+                  + ASK_OWNER + " instead of changing code. (A finding that is not "
+                  "about the %s repository belongs to another repository's fix task.)") % task.repo, findings]
     if sd.is_gate_fix(task) and task.last_failure:
-        lines += ["", "The full test suite of %s (run once every task was done, before the audit) failed, "
+        lines += ["", ("The full test suite of %s (run once every task was done, before the audit) failed, "
                   "and what failed still fails when run alone (or a lint, typecheck or build slot is red). "
                   "First run each failing test alone (the project's testOne command). "
                   "Fix only a failure the change causes. If a test passes alone, or fails the same way on "
                   "the change's base, do not edit tests, fixtures or test setup: ask the owner with "
-                  "`orca orchestration ask --question \"<class>: <text>\"`. The failure:" % task.repo,
+                  + ASK_OWNER + ". The failure:") % task.repo,
                   task.last_failure]
     elif task.last_failure and task.last_failure != findings:
         # Also after the owner's "retry", which resets the attempts: a fresh worker must not start blind.
