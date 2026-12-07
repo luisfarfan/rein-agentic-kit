@@ -222,11 +222,34 @@ class TestWatchEnd(WatchCase):
         self.assertEqual(code, 126, out)
         self.assertIn("orca error", out)
 
-    def test_once_never_reports_stopped(self):
+    def test_once_does_not_report_stopped_for_a_driver_that_never_recorded_its_pid(self):
         self.write_state("demo", {})
         code, out = self.watch(FakeOrca(), once=True, alive=False)
         self.assertEqual(code, 1)
         self.assertNotIn("STOPPED", out)
+
+    def test_B2_once_says_stopped_for_a_driver_that_recorded_its_pid_and_is_gone(self):
+        self.write_state("demo", {})
+        self.set_phase("demo", "running", driver_pid=4242)
+        code, out = self.watch(FakeOrca(), once=True, alive=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("STOPPED demo: the ship driver is not running (phase running)", out)
+        self.assertNotIn("RUNNING", out)
+
+    def test_B2_once_with_a_recorded_pid_and_a_live_driver_is_still_running(self):
+        self.write_state("demo", {})
+        self.set_phase("demo", "running", driver_pid=4242)
+        code, out = self.watch(FakeOrca(), once=True, alive=True)
+        self.assertEqual(code, 1, out)
+        self.assertIn("RUNNING demo", out)
+
+    def test_B2_a_watcher_started_after_the_driver_died_needs_no_startup_grace(self):
+        self.write_state("demo", {})
+        self.set_phase("demo", "running", driver_pid=4242)
+        code, out, polls = self.run_with([False])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(polls), ship_watch.DEAD_POLLS - 1)
+        self.assertIn("STOPPED demo", out)
 
 
 class TestDriverDetection(unittest.TestCase):

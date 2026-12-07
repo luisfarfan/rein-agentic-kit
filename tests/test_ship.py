@@ -1889,6 +1889,10 @@ class TestSpecs(unittest.TestCase):
             self.assertNotIn(manual, spec)
         self.assertIn("The driver runs the gate", spec)
         self.assertIn("orca orchestration ask", spec)
+        # B1: the driver is a program, so Orca tells the asker to decide alone; the brief says to wait.
+        self.assertIn("orca orchestration ask --resume <messageId>", spec)
+        self.assertIn("that notice is not the owner's answer", spec)
+        self.assertIn("Do not ask the same question again, end your turn, go on with the task or report", spec)
         self.assertIn("Add the endpoint", spec)
         self.assertIn("it answers 200", spec)
         self.assertIn("Because.", spec)

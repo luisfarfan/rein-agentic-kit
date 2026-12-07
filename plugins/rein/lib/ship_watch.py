@@ -228,6 +228,11 @@ def _show_run(root: str, change: str, phase: str) -> None:
     print("\n".join(where(state, change)))
 
 
+def _stopped(change: str, phase: str) -> str:
+    return ('STOPPED %s: the ship driver is not running (phase %s); resume it in the Orca tab '
+            '"rein ship %s"' % (change, phase, change))
+
+
 def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
               sleep: Callable[[float], None] = time.sleep,
               driver_alive: Optional[Callable[[str], bool]] = None, skip: frozenset = frozenset(),
@@ -239,8 +244,9 @@ def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
     would reset it forever. Probes retain their existing subprocess timeouts.
 
     Gate ids in `skip` (deferred by the owner) are never printed by this run. STOPPED needs the
-    driver missing for DEAD_POLLS polls in a row once it was seen (STARTUP_GRACE_POLLS before),
-    and a state file that is still being written counts as a live driver."""
+    driver missing for DEAD_POLLS polls in a row once it was seen or its pid is in the state
+    (STARTUP_GRACE_POLLS before), and a state file that is still being written counts as a live
+    driver. `once` says STOPPED at once for a driver that recorded its pid and is gone."""
     root = os.path.abspath(root)
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
                                 or not 0 < timeout <= 300 or once):
@@ -249,7 +255,8 @@ def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
     deadline = clock() + timeout if timeout is not None else None
     alive_here = driver_alive or (lambda c: _find_driver(c, root=root))
     state_file = ss.state_path(root, change)
-    dead_polls, seen, last_mtime = 0, False, _mtime(state_file)
+    # A pid in the state proves a driver did start: its absence is a stop, not a slow start.
+    dead_polls, seen, last_mtime = 0, bool(_recorded_pid(root, change)), _mtime(state_file)
     printed, first = set(skip), True
     while True:
         try:
@@ -267,6 +274,9 @@ def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
                       "(%s ship %s --root %s)" % (change, ss.REIN, change, shlex.quote(root)))
             return code
         if once:
+            if seen and phase not in ("none", "unknown") and not alive_here(change):
+                print(_stopped(change, phase))  # one look is enough to say so: it ran and is gone
+                return 0
             _show_run(root, change, phase)
             return 1
         mtime = _mtime(state_file)
@@ -278,8 +288,7 @@ def run_watch(root: str, change: str, client: OrcaClient, once: bool = False,
             dead_polls += 1
         last_mtime = mtime
         if dead_polls >= (DEAD_POLLS if seen else STARTUP_GRACE_POLLS):
-            print('STOPPED %s: the ship driver is not running (phase %s); resume it in the Orca tab '
-                  '"rein ship %s"' % (change, phase, change))
+            print(_stopped(change, phase))
             return 0
         if deadline is not None:
             remaining = deadline - clock()
