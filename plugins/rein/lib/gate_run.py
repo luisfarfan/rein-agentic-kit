@@ -412,7 +412,7 @@ def _plain(output) -> str:
     return _ANSI.sub("", output).replace("\r", "") if isinstance(output, str) else ""
 
 
-SUMMARY_LINE_MAX = 400
+SUMMARY_LINE_MAX = 1000  # pytest pads its summary to the terminal width
 
 
 def _summaries(output) -> str:

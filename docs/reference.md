@@ -1030,8 +1030,10 @@ A test slot (`test`, `testIntegration`, the task tier's selected tests) has thre
   every test (`OK (skipped=N)` for `Ran N tests`) and a `node --test` run with no passed test are not
   observed either. Nor is a `cargo test` run where a test binary announced its tests (`running N tests`) and
   ended without its `test result:` line (a test that calls `process::exit(0)`): what the rest of that binary
-  would have said is not known. The built-in recognisers read lines of at most 400 characters: no runner's
-  summary is longer, and `gate.testEvidence` still reads the whole output.
+  would have said is not known. The same holds for an honest run under `--nocapture` whose
+  test prints a line `running N tests` itself: declare `gate.testEvidence`. The built-in recognisers read
+  lines of at most 1000 characters (a summary padded to a terminal wider than that is not read);
+  `gate.testEvidence` reads the whole output.
 
 What this reads is the runner's own count, so it is exactly as good as what the runner prints. These are
 indistinguishable from real runs and are certified: a go package whose tests call `t.Skip` or skip under
