@@ -335,5 +335,66 @@ class Round6(test_p0.P0):
         self.assertIn("tests/test_red.py", out)
 
 
+class Round8(test_p0.P0):
+    local = Round5.local
+
+    def outside(self):
+        path = os.path.join(self.work, "outside")
+        os.makedirs(os.path.join(path, "real"))
+        self.put("real/dep.py", "VALUE = 1", path)
+        return path
+
+    def test_F8a_a_tracked_path_turned_into_a_link_is_followed_out_of_the_tree(self):
+        import gate_cache
+        for hide in (False, True):
+            with self.subTest(hidden=hide):
+                root, outside = self.local(), self.outside()
+                if hide:
+                    self.git("update-index", "--assume-unchanged", "auth.py", cwd=root)
+                os.remove(os.path.join(root, "auth.py"))
+                os.symlink(os.path.join(outside, "real", "dep.py"), os.path.join(root, "auth.py"))
+                before = gate_cache.tree_state(root)
+                self.put("real/dep.py", "VALUE = 2", outside)
+                self.assertTrue(before)
+                self.assertNotEqual(gate_cache.tree_state(root), before)
+                shutil.rmtree(root)
+                shutil.rmtree(outside)
+
+    def test_F8b_links_inside_the_outside_directory_are_followed(self):
+        import gate_cache
+        root, outside = self.local(), self.outside()
+        os.symlink(os.path.join(outside, "real"), os.path.join(outside, "alias"))  # a directory link
+        elsewhere = os.path.join(self.work, "elsewhere.py")
+        with open(elsewhere, "w") as fh:
+            fh.write("X = 1\n")
+        os.makedirs(os.path.join(outside, "pkg"))
+        os.symlink(elsewhere, os.path.join(outside, "pkg", "x.py"))  # a file link
+        os.symlink(outside, os.path.join(outside, "pkg", "loop"))  # a loop: read once
+        os.symlink(os.path.join(outside, "pkg"), os.path.join(root, "vendor"))
+        before = gate_cache.tree_state(root)
+        self.assertTrue(before)
+        with open(elsewhere, "w") as fh:
+            fh.write("X = 2\n")
+        after = gate_cache.tree_state(root)
+        self.assertNotEqual(after, before)
+        self.put("real/dep.py", "VALUE = 3", outside)  # reached only through pkg/loop -> outside -> real
+        self.assertNotEqual(gate_cache.tree_state(root), after)
+
+    def test_N3_a_gate_on_a_tree_with_no_identity_certifies_nothing(self):
+        root = self.local()
+        dep = os.path.join(root, "vendor")
+        os.makedirs(dep)
+        self.git("init", "-q", cwd=dep)
+        self.put("vendor/dep.py", "VALUE = 1", root)
+        with open(os.path.join(dep, ".git", "index"), "wb") as fh:
+            fh.write(b"not an index")
+        code, out = self.rein("gate", "--base", self.start, cwd=root)
+        self.assertEqual(code, 126, out)
+        self.assertIn("no identity", out)
+        code, out = self.rein("status", cwd=root)
+        self.assertEqual(code, 126, out)
+        self.assertIn("no identity", out)
+
+
 if __name__ == "__main__":
     unittest.main()

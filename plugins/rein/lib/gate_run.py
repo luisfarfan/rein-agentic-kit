@@ -576,6 +576,8 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
         "allInvocable": all(r["invocable"] for r in results.values()),
         "order": [s for s, _c, _k in steps],
     }
+    if before is None and _cache.is_git(root):
+        report["noIdentity"] = True
     if before and after and before["state"] == after["state"]:
         report.update(treeState=before["state"], head=before["head"])
     elif before:

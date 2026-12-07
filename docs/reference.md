@@ -994,9 +994,11 @@ required here still blocks. A `[full]` line that is not a command is OWED and no
 
 **Tree identity.** HEAD, `git status`, the tracked diff, the content of every untracked file, the state of
 every submodule (recursively), the state of an untracked repository inside the tree, the content of a tracked
-file git was told not to look at, and the content behind a symlink (tracked or not) that resolves outside the
-root. An outside directory of more than 2000 files is not read: the tree then has no identity and `rein
-status` cannot tell (exit 126), as with an untracked link to a parent of the repository. Where `rein status` finds hidden tracked files that differ from the commit it names them: the evidence is
+file git was told not to look at, and the content behind a symlink that resolves outside the root: a tracked
+link, an untracked one, or a tracked path that is a link in the working tree only; links inside that outside
+directory are followed, each directory once. An outside directory of more than 2000 files is not read: the tree then has no identity and `rein
+status` cannot tell (exit 126), as with an untracked link to a parent of the repository. A full `rein gate` on a tree with no identity
+exits 126 too (`the tree has no identity REIN can take`): what ran cannot be bound to a tree. Where `rein status` finds hidden tracked files that differ from the commit it names them: the evidence is
 for the working tree, and no commit made from it carries those edits (a hidden deletion included).
 `.rein/` is excluded. The gate takes it after `gate.prepare` and again after the last check; if they differ
 the run is `treeChanged`, evidence for neither tree, and the gate exits 1 naming the files.

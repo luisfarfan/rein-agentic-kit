@@ -81,7 +81,8 @@ RENDER_WAIVED = ("The project asks for a rendered verification (a real browser) 
 
 def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> dict:
     if not tree:
-        return {"state": "undeterminable", "checks": [], "reason": "git cannot give the tree state here (not a git checkout?)"}
+        return {"state": "undeterminable", "checks": [], "reason": _gate_cache.NO_IDENTITY if _gate_cache.is_git(root) else
+                "git cannot give the tree state here (not a git checkout?)"}
     if not ((cfg.get("commands") or {}).get("test") or "").strip() or not reqs:
         return {"state": "undeterminable", "checks": [],
                 "reason": "no test command resolves for this project (stack %s): set commands.test in "

@@ -65,23 +65,37 @@ def _file_digest(path: str) -> str:
     return h.hexdigest()
 
 
+NO_IDENTITY = ("the tree has no identity REIN can take: a repository inside it that git cannot read, or a link "
+               "to a directory outside it with more than %d files" % EXTERNAL_DIR_CAP)
+
+
 def _external_digest(target: str) -> str:
     """The content of what an outside symlink points at: a file's bytes, or a directory's files; "" when
-    it is too large to say (undeterminable), `<missing>` when it is not there."""
+    it is too large to say (undeterminable), `<missing>` when it is not there. Links inside it are followed
+    (each directory once): what a check loads through them is what is read here."""
+    target = os.path.realpath(target)
     if os.path.isfile(target):
         return _file_digest(target)
     if not os.path.isdir(target):
         return "<missing>"
-    h, seen = hashlib.sha256(), 0
-    for folder, names, files in os.walk(target):
-        names.sort()
+    h, seen, visited = hashlib.sha256(), 0, {target}
+    for folder, names, files in os.walk(target, followlinks=True):
+        kept = []
+        for name in sorted(names):
+            real = os.path.realpath(os.path.join(folder, name))
+            if real not in visited:  # a loop, or a second way into the same directory
+                visited.add(real)
+                kept.append(name)
+        names[:] = kept
         for name in sorted(files):
             seen += 1
             if seen > EXTERNAL_DIR_CAP:
                 return ""
             path = os.path.join(folder, name)
             h.update(os.path.relpath(path, target).encode("utf-8", "replace") + b"\0")
-            h.update(_file_digest(path).encode("utf-8") + b"\0")
+            if os.path.islink(path):
+                h.update(b"link:" + os.fsencode(os.readlink(path)) + b"\0")
+            h.update(_file_digest(os.path.realpath(path)).encode("utf-8") + b"\0")
     return h.hexdigest()
 
 
@@ -170,7 +184,9 @@ def snapshot(root: str):
             h.update(b"submodule:" + raw + b"\0" + (nested["state"] if nested else "<uninitialised>").encode())
             if nested:
                 files.update({name + "/" + k: v for k, v in nested["files"].items()})
-        elif mode == b"120000":  # a tracked symlink: the link text is in the diff, what it reaches is not
+        elif mode == b"120000" or os.path.islink(path):
+            # A tracked symlink, or a tracked path that is a link in the working tree only: the link text is
+            # in the diff (or in the hidden file's digest), what it reaches is not.
             target = os.path.realpath(path)
             if os.path.commonpath([real_root, target]) != real_root:
                 digest = _external_digest(target)

@@ -389,6 +389,11 @@ def cmd_gate(argv: list[str]) -> int:
                                                            ", ".join(checks.get("passed") or []) or "nothing")))
         checks = dict(checks, **unverified)
         decision = dict(decision, **unverified)
+    if tier != "task" and report.get("noIdentity") and checks["exit"] == 0:
+        # What ran cannot be bound to a tree: `rein status` cannot tell here, and neither can this.
+        unbound = dict(decision=_gate.GATE_SETUP, exit=_gate.EXIT_SETUP, reason=_gate_cache.NO_IDENTITY)
+        checks = dict(checks, **unbound)
+        decision = dict(decision, **unbound)
     if (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
             and planned["skipped"].get("test")):
         decision["reason"] = "no gate command ran: %s -- nothing was verified" % planned["skipped"]["test"]
