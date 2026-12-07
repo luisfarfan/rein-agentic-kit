@@ -644,12 +644,30 @@ def check_review(root: str, change: str = "", base: str = "", bound: bool = Fals
     }
 
 
+def _base_holds_reviewed(root: str, commit: str, path: str, episode: dict) -> bool:
+    """Whether what `commit` holds at `path` is exactly what the episode reviewed there (the same bytes and
+    mode, or the declared deletion). Then the base did not move onto the review: the reviewed change itself
+    entered it, which is what integrating an approved change does."""
+    code, out = _gitcmd.run(root, "ls-tree", "-z", commit, "--", path, text=False, optional_locks=False)
+    entry = out.split(b"\0")[0] if code == 0 else b""
+    if path in set(episode.get("deleted_files") or []):
+        return code == 0 and not entry
+    recorded = (episode.get("reviewed_files") or {}).get(path)
+    if not entry or not isinstance(recorded, dict):
+        return False
+    mode, kind, blob = entry.split(b"\t")[0].decode().split()
+    if kind != "blob" or mode != recorded.get("mode"):
+        return False
+    code, data = _gitcmd.run(root, "cat-file", "blob", blob, text=False, optional_locks=False)
+    return code == 0 and hashlib.sha256(data).hexdigest() == recorded.get("sha256")
+
+
 def _coverage(root: str, change: str, episode: dict, reviewed_base: str, override: str):
     """`(coverage, uncovered, moved_files, note, base_moved)`; raises Undeterminable.
 
     Required files are computed from the current base, so a change rebased onto a moved base is judged
     by what it changes now. A moved base spoils the review only if what entered it touches a reviewed
-    file or the plan's `Paths`; the interactions the auditor never named are the certification's."""
+    file or the plan's `Paths` with anything but the reviewed content itself; the interactions the auditor never named are the certification's."""
     current_sha = resolve_commit(root, review_base(root, override))
     required = required_changes(root, current_sha)
     declared_deleted = set(episode.get("deleted_files") or [])
@@ -663,7 +681,8 @@ def _coverage(root: str, change: str, episode: dict, reviewed_base: str, overrid
         base_moved = True
         entered = moved_files(root, reviewed_sha, current_sha)
         globs = plan_paths(root, change)
-        moved = [f for f in entered if f in reviewed or f in declared_deleted or _in_scope(f, globs)]
+        moved = [f for f in entered if (f in reviewed or f in declared_deleted or _in_scope(f, globs))
+                 and not _base_holds_reviewed(root, current_sha, f, episode)]
         if not moved:
             note = ("base moved since the review (%s -> %s), %d file(s) entered, none reviewed or inside the plan "
                     "Paths: the review stands" % (reviewed_sha[:12], current_sha[:12], len(entered)))

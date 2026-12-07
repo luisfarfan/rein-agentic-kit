@@ -37,7 +37,8 @@ EXIT_STANDS = 0
 EXIT_MISSING = 1
 EXIT_UNDETERMINABLE = 126
 
-BASE_IS_HEAD = ("The base is HEAD, the recorded start of work: only the uncommitted work is judged.")
+BASE_IS_HEAD = ("The base is HEAD (%s): only the uncommitted work is judged.")
+BASE_IS_START, BASE_IS_INTEGRATED = "the recorded start of work", "HEAD is already in the integration branch"
 LIMITS = (
     "Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline "
     "certified it. Git-ignored files, the process environment, installed toolchains and external services are "
@@ -346,7 +347,8 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         "base": {"sha": base_sha, "given": base_given, "isHead": base_is_head, "start": base_start},
         "verification": verification, "review": review,
         "guarantee": "attested locally",
-        "limits": ([BASE_IS_HEAD] if base_is_head else []) + list(LIMITS),
+        "limits": ([BASE_IS_HEAD % (BASE_IS_START if base_start else BASE_IS_INTEGRATED)] if base_is_head else [])
+        + list(LIMITS),
         "stands": code == EXIT_STANDS, "exit": code,
     }
 

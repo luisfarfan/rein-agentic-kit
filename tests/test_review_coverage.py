@@ -312,6 +312,34 @@ class TestBaseMoved(Repo):
         self.assertEqual(result["moved_files"], ["cash/close.py"])
         self.assertIn("Paths", result["reason"])
 
+    def test_the_reviewed_change_entering_the_base_is_not_a_base_that_moved_onto_it(self):
+        """PROXIMA canary A1x: integrating the approved change puts its own files in the base. That is the
+        reviewed content, not something that entered under the review."""
+        origin = self.root + "-origin.git"
+        self.addCleanup(shutil.rmtree, origin, True)
+        git(self.root, "init", "-q", "--bare", origin)
+        git(self.root, "remote", "add", "origin", origin)
+        git(self.root, "push", "-q", "origin", "main")
+        git(self.root, "remote", "set-head", "origin", "main")
+        self.record()
+        git(self.root, "push", "-q", "origin", "feature:main")  # the approved change is integrated
+        git(self.root, "fetch", "-q", "origin")
+        result = gate.check_review(self.root, "demo")
+        self.assertTrue(result["ok"], result["reason"])
+        self.assertTrue(result["base_moved"])
+
+    def test_the_change_entering_the_base_with_another_edit_of_a_reviewed_file_is_stale(self):
+        self.record()
+        git(self.root, "checkout", "-q", "main")
+        git(self.root, "merge", "-q", "--ff-only", "feature")
+        write(self.root, "a.py", "# edited on main after the review\n")
+        commit(self.root, "main edits a reviewed file")
+        git(self.root, "checkout", "-q", "feature")
+        git(self.root, "rebase", "-q", "main")
+        result = gate.check_review(self.root, "demo")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["stale"])
+
     def test_the_same_move_without_a_plan_path_stands(self):
         self.record()
         self.advance(**{"cash/close.py": "c\n"})
