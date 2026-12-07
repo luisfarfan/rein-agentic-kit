@@ -380,6 +380,24 @@ class Round8(test_p0.P0):
         self.put("real/dep.py", "VALUE = 3", outside)  # reached only through pkg/loop -> outside -> real
         self.assertNotEqual(gate_cache.tree_state(root), after)
 
+    def test_F9a_a_directory_link_that_is_not_walked_still_says_where_it_leads(self):
+        import gate_cache
+        root = self.local()
+        outer = os.path.join(self.work, "outer")
+        for name, value in (("a1", "1"), ("a2", "2")):
+            os.makedirs(os.path.join(outer, name))
+            self.put("%s/dep.py" % name, "VALUE = " + value, outer)
+        os.symlink("a1", os.path.join(outer, "latest"))
+        os.symlink(outer, os.path.join(root, "vendor"))
+        first = gate_cache.tree_state(root)
+        os.remove(os.path.join(outer, "latest"))
+        os.symlink("a2", os.path.join(outer, "latest"))
+        second = gate_cache.tree_state(root)
+        os.remove(os.path.join(outer, "latest"))
+        third = gate_cache.tree_state(root)
+        os.makedirs(os.path.join(outer, "empty"))
+        self.assertEqual(len({first, second, third, gate_cache.tree_state(root)}), 4)
+
     def test_N3_a_gate_on_a_tree_with_no_identity_certifies_nothing(self):
         root = self.local()
         dep = os.path.join(root, "vendor")

@@ -82,7 +82,13 @@ def _external_digest(target: str) -> str:
     for folder, names, files in os.walk(target, followlinks=True):
         kept = []
         for name in sorted(names):
-            real = os.path.realpath(os.path.join(folder, name))
+            path = os.path.join(folder, name)
+            real = os.path.realpath(path)
+            # Every directory entry is named, with where it leads when it is a link: one that is not walked
+            # (its target was read already) still says which directory it is.
+            h.update(os.path.relpath(path, target).encode("utf-8", "replace") + b"/\0")
+            if os.path.islink(path):
+                h.update(b"link:" + os.fsencode(os.readlink(path)) + b"\0")
             if real not in visited:  # a loop, or a second way into the same directory
                 visited.add(real)
                 kept.append(name)
