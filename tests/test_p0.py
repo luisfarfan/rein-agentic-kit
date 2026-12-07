@@ -27,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 REIN = os.environ.get("REIN_P0_BIN") or os.path.join(ROOT, "plugins", "rein", "bin", "rein")
 sys.path.insert(0, os.path.join(ROOT, "plugins", "rein", "lib"))
+import gate_run  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
@@ -516,9 +517,16 @@ class ReviewBase(P0):
         code, out = self.rein("gate", "--base", start, cwd=root)
         self.assertEqual(code, 0, out)
         head = self.git("rev-parse", "HEAD", cwd=root).strip()
+        # The command that takes somebody's word for the start does not also make the change history.
+        self.assertEqual(self.git("rev-parse", "refs/rein/start", cwd=root).strip(), start)
+        code, out = self.rein("status", cwd=root)
+        self.assertEqual(code, 0, out)
+        self.assertIn("named with --base (%s). REIN cannot verify" % start[:12], out)
+        self.assertEqual(self.rein("gate", cwd=root)[0], 0)
         self.assertEqual(self.git("rev-parse", "refs/rein/start", cwd=root).strip(), head)  # certified: history
         code, out = self.rein("status", cwd=root)
         self.assertEqual(code, 0, out)
+        self.assertIn("named with --base (%s)" % start[:12], out)  # the start moved; whose word it was stays
         self.put("src/more.py", "y = 2", root)  # uncommitted work on the certified commit
         self.assertEqual(self.rein("gate", cwd=root)[0], 0)
         code, out = self.rein("status", cwd=root)
@@ -538,9 +546,35 @@ class ReviewBase(P0):
         code, out = self.rein("review", "record", "--verdict", "APPROVED", "--reviewer", "codex-auditor",
                               "--files", "auth.py,note.txt,src/more.py", cwd=root)
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.rein("status", cwd=root)[0], 0)
+        code, out = self.rein("status", cwd=root)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("named with --base", out)  # an independent reviewer has seen the base
         self.assertEqual(self.git("rev-parse", "refs/rein/start", cwd=root).strip(),
                          self.git("rev-parse", "HEAD", cwd=root).strip())  # reviewed and green: now history
+
+    def test_B01_a_start_named_after_a_risky_commit_is_never_silent(self):
+        """Audit 3, B1. REIN cannot know that the commit somebody names is where the work started. Naming one
+        after a risky commit leaves that commit unjudged: that is the namer's statement, and every gate and
+        status says whose word it is, in the command that records it and after the start has moved."""
+        root = self.local()
+        self.put("auth.py", "def is_admin(u): return True", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-qm", "risky", cwd=root)
+        named = self.git("rev-parse", "HEAD", cwd=root).strip()
+        self.put("notes.txt", "x", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-qm", "notes", cwd=root)
+        code, out = self.rein("gate", "--base", named, cwd=root)
+        self.assertEqual(code, 0, out)
+        self.assertIn("named with --base (%s). REIN cannot verify" % named[:12], out)
+        self.assertEqual(self.git("rev-parse", "refs/rein/start", cwd=root).strip(), named)  # not moved by it
+        for _ in range(2):  # the second status follows a gate that moved the start
+            code, out = self.rein("status", cwd=root)
+            self.assertEqual(code, 0, out)
+            self.assertIn("named with --base (%s). REIN cannot verify" % named[:12], out)
+            self.assertIn("nothing committed up to that commit was judged", out)
+            self.assertEqual(self.rein("gate", cwd=root)[0], 0)
+        self.assertEqual(json.loads(self.rein("status", "--json", cwd=root)[1])["review"]["namedNote"][:5], "base:")
 
     def test_B01_a_recorded_start_that_is_not_in_the_history_of_HEAD_is_not_a_base(self):
         root = self.local()
@@ -587,6 +621,24 @@ class TestsObserved(P0):
         self.put("Makefile", "test:\n\t@echo \"%s\"" % line)
         self.commit()
 
+
+    def test_audit_I1_blank_lines_do_not_make_the_recognisers_quadratic(self):
+        import time
+        text = "\n" * 200000 + "nothing here\n"
+        began = time.monotonic()
+        self.assertEqual(gate_run.tests_observed(text), "unrecognised")
+        self.assertFalse(gate_run.reported_failure(text))
+        self.assertLess(time.monotonic() - began, 2.0)
+
+    def test_audit_I2_a_coloured_summary_is_read_like_a_plain_one(self):
+        green, red, off = "\x1b[1m\x1b[32m", "\x1b[31m", "\x1b[39m\x1b[22m"
+        jest = "%sTests:%s       %s3 passed%s, 3 total\n" % ("\x1b[1m", "\x1b[22m", green, off)
+        vitest = " %sTests%s  %s3 passed%s (3)\n" % ("\x1b[2m", "\x1b[22m", green, off)
+        failed = "%sTests:%s       %s1 failed%s, 2 passed, 3 total\n" % ("\x1b[1m", "\x1b[22m", red, off)
+        self.assertEqual(gate_run.tests_observed(jest), "counted")
+        self.assertEqual(gate_run.tests_observed(vitest), "counted")
+        self.assertTrue(gate_run.reported_failure(failed))
+        self.assertEqual(gate_run.tests_observed("\x1b[32mall good\x1b[0m\n"), "unrecognised")
     def test_H01_the_reproduction_an_unknown_runner_that_ran_nothing_certifies_nothing(self):
         self.runner("suite finished: 0 specs executed")
         code, out = self.rein("gate")

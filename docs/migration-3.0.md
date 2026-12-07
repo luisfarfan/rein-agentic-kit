@@ -87,7 +87,10 @@ judges the tree against the same list (reference, "Evidence status").
 - A repo with no remote and one branch has no base REIN can compute, with or without uncommitted
   work: name the commit the work started from once, `rein gate --base <sha>`. REIN records it
   (`refs/rein/start`), judges everything since it, and moves it forward only to a clean commit whose
-  `rein status` is 0. 2.5.2 judged such a repo from HEAD.
+  `rein status` is 0. 2.5.2 judged such a repo from HEAD. REIN cannot verify the commit that is named:
+  what was committed up to it is not judged, and `rein status` says so (`named with --base ... REIN
+  cannot verify`) until an independent review is approved there. With a single commit, commit the work
+  first and name the first commit.
 - A test command that exits 0 must show that tests ran. REIN reads unittest, pytest, jest, vitest,
   mocha, phpunit, rspec, cargo, go and `node --test`; for any other runner declare
   `gate.testEvidence` (a regular expression its summary matches; a first group is the number of

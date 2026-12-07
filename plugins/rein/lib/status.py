@@ -329,6 +329,9 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     if base_start:
         review["baseNote"] = ("base: the start of work recorded in %s (%s) -- no upstream reference exists, so "
                               "REIN did not compute it" % (_gate.START_REF, base_sha[:12]))
+    named = _gate.named_start(root)
+    if named and review["state"] != "approved":
+        review["namedNote"] = _gate.NAMED_NOTE % named[:12]
     review_ok = review["state"] == "approved" or (review["state"] == "missing" and not review["required"])
     if "undeterminable" in (verification["state"], review["state"]):
         code = EXIT_UNDETERMINABLE
@@ -408,7 +411,7 @@ def _render_root(result: dict, head: str = "status") -> list:
     for key, label in (("uncovered", "changed but not reviewed"), ("changed", "changed since approval")):
         if r.get(key):
             lines.append("    %s: %s" % (label, ", ".join(r[key][:10])))
-    for key in ("reason", "note", "baseNote"):
+    for key in ("reason", "note", "baseNote", "namedNote"):
         if r.get(key) and not (key == "reason" and r["state"] == "missing" and r.get("required") is False):
             lines.append("    " + r[key])
     if r["state"] == "missing" and r.get("required"):

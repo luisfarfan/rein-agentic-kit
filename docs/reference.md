@@ -77,7 +77,8 @@ rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip 
                  # the window; restarting windows must not postpone STOPPED indefinitely.
                  # Questions/completion take precedence over WAITING, including at the deadline.
                  # --skip hides deferred gate ids (FINISHED/STOPPED/new gates still wake it).
-                 # --once polls once: exit 1 if nothing pending · 126 Orca cannot be asked · 2 usage
+                 # --once polls once: exit 1 if nothing pending · 0 with STOPPED when the recorded
+                 # driver is gone · 126 Orca cannot be asked · 2 usage
 rein accept-outside [--root <plan repo>] (--path <abs path> | --commit <sha>)...
                  # ship: record, in the plan repo's state folder, that a change in a watched
                  # checkout is another session's work, so no task of that plan is held for it.
@@ -1047,6 +1048,20 @@ after a full `rein gate` passes, or an APPROVED review is recorded, on a clean c
 0, that commit becomes the start (it is history now, the way a merged commit is). `rein gate --tier task
 --base HEAD` on a dirty tree is still taken: a task gate certifies nothing. Working on a branch off the
 integration branch needs none of this.
+
+**What naming the start does not prove.** REIN cannot verify the commit somebody names, or who named it: an
+agent can name a commit that comes after its own risky commit, and that commit is then never judged. So the
+naming is never silent and never self-serving. The gate that records the start prints `base: the start of work
+was named with --base (<sha>). REIN cannot verify who named it or why: nothing committed up to that commit was
+judged` and does not move the start in that same run. The named commit is kept in `refs/rein/start-named`, and
+every `rein status` repeats that line (`review.namedNote` in `--json`), also after the start has moved, until an
+independent review of a change in that repository is APPROVED. If the recorded start stops being an ancestor of
+HEAD (an amend or a rebase of it), a start has to be named again, with the same note. Whoever decides on a
+`rein status` from such a repository reads that line; a remote, or a branch off the integration branch, is what
+removes the need for anybody's word.
+
+A repository with a single commit and uncommitted work has no older commit to name, and `--base HEAD` is
+refused: commit the work, then name the first commit (`rein gate --base <first sha>`).
 
 ### What an attestation does not cover
 

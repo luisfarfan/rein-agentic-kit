@@ -239,6 +239,7 @@ def _declared_at(root: str, sha: str):
 
 
 START_REF = "refs/rein/start"
+NAMED_REF = "refs/rein/start-named"
 
 
 def start_of_work(root: str) -> str:
@@ -250,9 +251,30 @@ def start_of_work(root: str) -> str:
     return ""
 
 
-def record_start(root: str, sha: str) -> bool:
-    """Point `refs/rein/start` at `sha`: the commit the work in a repository with no upstream started from."""
-    return _gitcmd.run(root, "update-ref", "-m", "rein: start of work", START_REF, sha)[0] == 0
+def record_start(root: str, sha: str, named: bool = False) -> bool:
+    """Point `refs/rein/start` at `sha`: the commit the work in a repository with no upstream started from.
+    `named`: somebody chose it with `--base`. REIN cannot verify that choice, so it is also kept in
+    `refs/rein/start-named`, where it stays (whatever the start does next) until a review is approved."""
+    if _gitcmd.run(root, "update-ref", "-m", "rein: start of work", START_REF, sha)[0] != 0:
+        return False
+    if named:
+        _gitcmd.run(root, "update-ref", "-m", "rein: start of work named with --base", NAMED_REF, sha)
+    return True
+
+
+def named_start(root: str) -> str:
+    """The commit somebody named as the start of work and no approved review has followed; "" when none."""
+    code, out = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", NAMED_REF + "^{commit}")
+    return out.strip() if code == 0 else ""
+
+
+def clear_named_start(root: str) -> None:
+    _gitcmd.run(root, "update-ref", "-d", NAMED_REF)
+
+
+NAMED_NOTE = ("base: the start of work was named with --base (%s). REIN cannot verify who named it or why: "
+              "nothing committed up to that commit was judged. This note stays until an independent review "
+              "of a change here is approved")
 
 
 def _own_base(root: str) -> tuple:
@@ -306,7 +328,8 @@ def _own_base(root: str) -> tuple:
 
 CANNOT_TELL = "cannot determine the change (%s): pass --base <sha> or declare gate.integrationBranch"
 NO_START = ("cannot determine the change (%s): name the commit this work started from once, with "
-            "`rein gate --base <sha>` (REIN records it), or work on a branch")
+            "`rein gate --base <sha>` (REIN records it, and says in every status that it was named, not "
+            "verified), or work on a branch. With a single commit: commit the work, then name the first commit")
 
 
 def change_base(root: str, override: str = "", strict: bool = True) -> dict:

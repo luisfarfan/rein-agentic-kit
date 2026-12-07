@@ -269,15 +269,19 @@ def cmd_gate(argv: list[str]) -> int:
                                  env_root=env_root, resolved=resolved)
     base, change = _opt(argv, "base"), _opt(argv, "change")
     repo = _opt(argv, "repo") or _gate_env.repo_name_of(resolved["root"])
+    named_now = False
     try:  # where the plan is comes from the base's config: the change does not choose its own requirement
         if base:
             _gate.resolve_commit(resolved["root"], base)
         found = _gate.change_base(resolved["root"], base, strict=tier != "task")
         base_sha = found["sha"]
-        if found.get("recordable") and tier != "task" and _gate.record_start(resolved["root"], base_sha):
-            # No upstream and one branch: the commit the owner names is where this work started, kept so
-            # that no later command has to be told again (and none can be told a later one).
+        if found.get("recordable") and tier != "task" and _gate.record_start(resolved["root"], base_sha, named=True):
+            # No upstream and one branch: the commit somebody names is where this work started, kept so
+            # that no later command has to be told again (and none can be told a later one). It is not
+            # verified, so this command does not move it, and every status says so until a review.
+            named_now = True
             print("gate: start of work recorded at %s (%s)" % (base_sha[:12], _gate.START_REF), file=sys.stderr)
+            print("gate: " + _gate.NAMED_NOTE % base_sha[:12], file=sys.stderr)
     except _gate.BaseRefused as exc:
         if tier != "task":  # a later base would leave out the areas and the plan the change is judged by
             return _gate_setup(argv, resolved, str(exc), [])
@@ -389,7 +393,7 @@ def cmd_gate(argv: list[str]) -> int:
         _gate_log.summarize({"decision": checks, "report": report}), kind="gate", repo=history_repo,
         base=base, exit=checks["exit"]))
 
-    if decision["exit"] == 0 and not tier:
+    if decision["exit"] == 0 and not tier and not named_now:
         _status.settle_start(resolved["root"], change)
     if "--json" in argv:
         print(json.dumps({"decision": decision, "report": report}, indent=2))
@@ -573,6 +577,7 @@ def cmd_review(argv: list[str]) -> int:
             print(f"refused to record: {exc}")
             return 1
         if episode["verdict"] == "APPROVED":
+            _gate.clear_named_start(root)  # an independent reviewer has now seen this base
             _status.settle_start(root, change)
         print(f"recorded {episode['verdict']} for {episode['change'] or '(change)'} -> {episode['path']}")
         print(f"  reviewed {len(episode['reviewed_files'])} file(s), state hash {episode['reviewed_state_hash'][:16]}...")
