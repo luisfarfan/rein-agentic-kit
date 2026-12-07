@@ -664,12 +664,19 @@ def hidden_edits(root: str) -> list:
     """Tracked files git was told not to look at (`update-index --assume-unchanged`, `--skip-worktree`) whose
     content is not what the index holds: no diff shows such an edit, so it is read here."""
     out = []
-    for entry in _git_lines(root, "ls-files", "-v"):
+    code, raw = _gitcmd.run(root, "ls-files", "-v", "-z")
+    if code != 0:
+        raise RuntimeError("git ls-files failed (exit %d)" % code)
+    # A sparse checkout marks every file it leaves out skip-worktree: absent there is not a deletion.
+    sparse = _gitcmd.run(root, "config", "--bool", "core.sparseCheckout")[1].strip() == "true"
+    for entry in raw.split("\0"):
         tag, name = entry[:1], entry[2:]
-        if not (tag.islower() or tag == "S"):
+        if not name or not (tag.islower() or tag == "S"):
+            continue
+        present = os.path.lexists(os.path.join(root, name))
+        if not present and sparse and tag in ("S", "s"):
             continue
         code, held = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", ":./" + name)
-        if not os.path.lexists(os.path.join(root, name)) or code != 0 or (
-                _gitcmd.run(root, "hash-object", "--", name)[1].strip() != held.strip()):
+        if not present or code != 0 or _gitcmd.run(root, "hash-object", "--", name)[1].strip() != held.strip():
             out.append(name)
     return out

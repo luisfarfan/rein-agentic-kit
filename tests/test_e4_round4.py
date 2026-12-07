@@ -192,6 +192,29 @@ class Round5(test_p0.P0):
                 self.assertFailsClosed(self.rein("status", cwd=root), "auth.py (permissions)")
                 shutil.rmtree(root)
 
+    def test_N04_a_sparse_checkout_is_not_a_change(self):
+        root = self.local()
+        self.put("docs/big.md", "x", root)
+        self.put("more.py", "y = 1", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "more", cwd=root)
+        self.git("sparse-checkout", "set", "--no-cone", "/*", "!/docs/", cwd=root)
+        self.assertFalse(os.path.exists(os.path.join(root, "docs", "big.md")))
+        import affected
+        self.assertEqual(affected.hidden_edits(root), [])
+        self.git("config", "--worktree", "core.sparseCheckout", "false", cwd=root)  # absent, and nothing says why: deleted
+        self.assertEqual(affected.hidden_edits(root), ["docs/big.md"])
+
+    def test_N04_a_hidden_file_with_spaces_in_its_name_is_read(self):
+        root = self.local()
+        self.put("my auth.py", "a = 1", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "spaces", cwd=root)
+        self.git("update-index", "--assume-unchanged", "my auth.py", cwd=root)
+        self.put("my auth.py", "a = 2", root)
+        import affected
+        self.assertEqual(affected.hidden_edits(root), ["my auth.py"])
+
     def test_N05_a_render_the_gate_was_told_not_to_demand_is_said_by_status(self):
         root = self.local()
         start = self.start
