@@ -663,6 +663,10 @@ def is_gate_slot(slot: str) -> bool:
     """Whether a result of a gate report decides the gate: a gate slot, or a check the project declared."""
     return slot in GATE_SLOTS or str(slot).startswith(DECLARED_SLOT_PREFIXES)
 
+
+COVERED_BY_CERTIFIER = ("every check is covered by the certifier (gate.certifier): nothing ran here, so this "
+                        "certifies nothing locally -- `rein status` asks the certifier")
+
 # Outcomes that mean the environment failed, not the code.
 _SETUP_OUTCOMES = ("not_invocable", "timeout")
 _PASS_OUTCOMES = ("ok",)
@@ -670,8 +674,12 @@ _PASS_OUTCOMES = ("ok",)
 
 def decide_gate(report: dict, review: dict = None, require_review: bool = False,
                 verify_policy: dict = None, serve: dict = None, render: dict = None,
-                allow_empty: bool = False) -> dict:
+                allow_empty: bool = False, covered: bool = False) -> dict:
     """Did the configured gate commands pass? Pure -- runs nothing.
+
+    `covered`: every check the certification requires is the declared certifier's, so nothing is run here
+    and nothing can fail here; the gate is green and says it certifies nothing locally (`rein status` asks
+    the certifier).
 
     Setup beats red, always: an environment that cannot run half its checks has not earned the right to call
     the code wrong. And a check that never ran is not a check that passed (stricter than the precheck, which
@@ -731,6 +739,9 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
                         % ", ".join([str(f) for f in report.get("changedDuringRun") or ["?"]][:10]),
                         setup, failed, passed, ignored)
 
+    if not passed and covered:
+        passed = [COVERED_BY_CERTIFIER]
+
     if not passed and allow_empty and not require_review:
         # A task-level gate whose change reaches no test, in a repo without lint or
         # typecheck: nothing to check at this level. The full suite runs before the audit.
@@ -777,7 +788,8 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
                             "review gate not satisfied: " + (rev.get("reason") or "no review recorded"),
                             setup, failed, passed, ignored)
 
-    return _verdict(GATE_GREEN, EXIT_GREEN, "passed: " + ", ".join(passed),
+    return _verdict(GATE_GREEN, EXIT_GREEN,
+                    COVERED_BY_CERTIFIER if passed == [COVERED_BY_CERTIFIER] else "passed: " + ", ".join(passed),
                     setup, failed, passed, ignored)
 
 

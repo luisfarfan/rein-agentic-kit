@@ -289,14 +289,12 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     tree = snap["state"] if snap else ""
     cfg = _detect.resolve(root, facts=False)
     repo = _gate_env.repo_name_of(root)
-    base_why, base_given, base_start, no_change = "", False, False, ""
+    base_given, base_start, no_change = False, False, ""
     try:
         found = _gate.change_base(root, base_arg)
         base_sha, base_given, base_start = found["sha"], found["given"], bool(found.get("start"))
-    except _gate.CannotTell as exc:
-        base_sha, no_change = "", str(exc)
-    except _gate.Undeterminable as exc:
-        base_sha, base_why = "", str(exc)
+    except _gate.Undeterminable as exc:  # no base to judge from (a `--base` that names nothing, no integration
+        base_sha, no_change = "", str(exc)  # branch, shallow history...): cannot determine, never "missing"
     base_cfg = _risk.base_config(root, base_sha) if base_sha else None
     changed = _gate_run.changed_since(root, base_sha)[0] if base_sha else None
     doc = plan_doc if plan_doc else _gate_run.read_plan(root, cfg, change, base_cfg, base_sha)
@@ -320,8 +318,6 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         no_change = doc["error"]
     if no_change:
         review.update(state="undeterminable", reason=no_change, required=True, why="")
-    if base_why:
-        review["baseNote"] = base_why
     if base_given:
         review["baseNote"] = "base: given by --base (%s), not computed by REIN" % base_sha[:12]
     if base_start:
