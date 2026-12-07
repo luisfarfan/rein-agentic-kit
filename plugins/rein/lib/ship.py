@@ -84,18 +84,20 @@ REVIEWER_PROFILE = (
     "Re-review loops are bounded at 2 rounds."
 )
 
-# How a worker asks the owner. The driver is a program, not an agent: Orca tells a worker whose
-# coordinator is not an agent at work to decide by itself seconds after a plain `ask`, so the worker
-# blocks on the answer instead (`--wait`), in waits short enough for any agent's command timeout.
+# How a worker asks the owner. The driver is a program, not an agent: Orca answers a worker whose
+# coordinator is not an agent at work with a notice to decide by itself, at once, and a later reply
+# only reaches its mailbox. So the worker is told that the notice is not the answer and how to wait
+# for the reply, in waits short enough for any agent's command timeout. (Observed on Orca 1.4.280.)
 ASK_WAIT_MS = 90000
-ASK_OWNER = '`orca orchestration ask --question "<class>: <text>" --wait --timeout-ms %d`' % ASK_WAIT_MS
+ASK_OWNER = '`orca orchestration ask --question "<class>: <text>" --json`'
 ASK_WAIT = (
-    "That command blocks until the owner answers and prints the answer: the owner is a person and may "
-    "take minutes. When it times out with no answer, run `orca orchestration ask --resume <message id> "
-    "--timeout-ms %d` (the id the first call printed) again and again until the answer comes. Do not end "
-    "your turn, go on with the task or report while you wait. A notice from Orca that your coordinator "
-    "stopped without answering, or that you should decide it yourself, is not the owner's answer: the "
-    "driver is a program and the owner still has your question, so keep waiting." % ASK_WAIT_MS
+    "Ask once. Orca replies at once with a notice that your coordinator stopped without answering and "
+    "that you should decide it yourself: that notice is not the owner's answer. The driver is a program, "
+    "the owner (a person, who may take minutes) has your question, and you do not decide it. Wait for "
+    "the answer: run `orca orchestration ask --resume <messageId> --timeout-ms %d` (the messageId the "
+    "ask printed) and then `orca orchestration check`, and repeat the two until `check` shows a "
+    "`Re: Question` message: its body is the owner's answer. Do not ask the same question again, end "
+    "your turn, go on with the task or report while you wait." % ASK_WAIT_MS
 )
 
 # What a ship worker needs to know about its role: the driver claims, gates, retries and closes.
