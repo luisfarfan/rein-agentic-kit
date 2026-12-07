@@ -311,6 +311,29 @@ class Round6(test_p0.P0):
         self.put("a?.py", "x = 2", root)
         self.assertEqual(affected.hidden_edits(root), ["a?.py"])
 
+    def test_round7_F1_what_an_untracked_link_reaches_outside_the_tree_is_part_of_it(self):
+        import gate_cache
+        root = self.local()
+        outside = os.path.join(self.work, "outside")
+        os.makedirs(outside)
+        self.put("dep.py", "VALUE = 1", outside)
+        os.symlink(outside, os.path.join(root, "vendor"))
+        before = gate_cache.tree_state(root)
+        self.put("dep.py", "VALUE = 2", outside)
+        self.assertNotEqual(gate_cache.tree_state(root), before)
+
+    def test_round7_F4_status_names_the_hidden_edits_it_stands_on(self):
+        root = self.local()
+        self.put("tests/test_red.py", "raise SystemExit(1)", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "red", cwd=root)
+        self.git("update-index", "--assume-unchanged", "tests/test_red.py", cwd=root)
+        os.remove(os.path.join(root, "tests", "test_red.py"))
+        self.assertEqual(self.rein("gate", "--base", self.start, cwd=root)[0], 0)
+        out = self.rein("status", cwd=root)[1]
+        self.assertIn("hidden from git", out)
+        self.assertIn("tests/test_red.py", out)
+
 
 if __name__ == "__main__":
     unittest.main()

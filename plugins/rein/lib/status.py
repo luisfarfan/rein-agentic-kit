@@ -22,6 +22,7 @@ import tempfile
 
 import config_keys as _config_keys
 import detect as _detect
+import affected as _affected
 import gate as _gate
 import gate_cache as _gate_cache
 import gate_declared as _declared
@@ -72,6 +73,8 @@ def _check_state(results: list) -> dict:
     return out
 
 
+HIDDEN = ("Tracked files hidden from git (update-index --assume-unchanged / --skip-worktree) differ from the "
+          "commit: %s. The evidence is for this working tree; no commit made from it carries those edits.")
 RENDER_WAIVED = ("The project asks for a rendered verification (a real browser) and the gate on this tree ran "
                  "with --no-render: nothing was rendered.")
 
@@ -347,6 +350,10 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
     else:
         code = EXIT_MISSING
     base_is_head = bool(base_sha and snap and base_sha == snap["head"])
+    try:
+        hidden = _affected.hidden_edits(root)
+    except RuntimeError:
+        hidden = []
     return {
         "root": root, "change": change, "repo": repo,
         "tree": {"state": tree, "head": snap["head"] if snap and snap["head"] != "unborn" else ""},
@@ -355,6 +362,7 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         "guarantee": "attested locally",
         "limits": ([BASE_IS_HEAD % (BASE_IS_START if base_start else BASE_IS_INTEGRATED)] if base_is_head else [])
         + ([RENDER_WAIVED] if verification.get("renderWaived") else [])
+        + ([HIDDEN % ", ".join(hidden[:10])] if hidden else [])
         + list(LIMITS),
         "stands": code == EXIT_STANDS, "exit": code,
     }

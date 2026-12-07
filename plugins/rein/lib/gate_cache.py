@@ -134,6 +134,12 @@ def snapshot(root: str):
         try:
             if os.path.islink(path):  # the link itself, as git stores it: its target may be a device
                 h.update(b"link:" + os.fsencode(os.readlink(path)))
+                target = os.path.realpath(path)
+                if os.path.commonpath([os.path.realpath(root), target]) != os.path.realpath(root):
+                    digest = _external_digest(target)  # what it reaches outside the tree, as for a tracked link
+                    if not digest:
+                        return None
+                    h.update(b"external:" + digest.encode())
             elif os.path.isdir(path):
                 # git lists an untracked directory as one entry only when it is a repository of its own (a
                 # clone dropped into the tree): its files are code the checks may load, so its own state counts.
