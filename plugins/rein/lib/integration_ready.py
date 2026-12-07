@@ -13,6 +13,7 @@ unavailable comes back with its reason, so no caller falls back in silence.
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -26,6 +27,17 @@ UNDECLARED = "undeclared"
 STATUS_UNSUPPORTED = 78
 STATUS_STATES = ("waiting", "held", "verifying", "integrated", "failed", "stalled", "unknown")
 TAIL = 300
+
+# What `gate.certifier.covers` may name: the check ids gate_run requirements gives, and their groups
+# (`full#2`, `alwaysRun#1`, `verify#3`, `areas:<glob>#1`). Kept equal to gate_run's by a test.
+COVERABLE_SLOTS = ("lint", "typecheck", "build", "test", "testIntegration")
+COVERABLE_GROUPS = ("alwaysRun", "areas", "full", "verify")
+_COVER_ID = re.compile(r"^(?:(?:alwaysRun|full|verify)#[1-9][0-9]*|areas:.+#[1-9][0-9]*)$")
+
+
+def covers_name(name: str) -> bool:
+    """Whether `name` can ever select a check: a slot, a group, or one check id."""
+    return name in COVERABLE_SLOTS or name in COVERABLE_GROUPS or bool(_COVER_ID.match(name))
 
 
 def certifier(cfg):
@@ -44,6 +56,15 @@ def certifier(cfg):
             errors.append("gate.certifier.command must be a non-empty list of words")
         elif not isinstance(covers, list) or any(not isinstance(c, str) or not c.strip() for c in covers):
             errors.append("gate.certifier.covers must be a list of check names")
+        elif not covers:
+            errors.append("gate.certifier.covers must name at least one check it certifies (a certifier that "
+                          "covers nothing certifies nothing): a slot (%s), a group (%s) or one check id such as "
+                          "full#2" % (", ".join(COVERABLE_SLOTS), ", ".join(COVERABLE_GROUPS)))
+        elif [c for c in covers if not covers_name(c.strip())]:
+            errors.append("gate.certifier.covers names no check: %s (a slot: %s; a group: %s; or one check id: "
+                          "alwaysRun#1, full#2, verify#3, areas:<glob>#1)" % (
+                              ", ".join(repr(c.strip()) for c in covers if not covers_name(c.strip())),
+                              ", ".join(COVERABLE_SLOTS), ", ".join(COVERABLE_GROUPS)))
         else:
             out.update(command=list(words), covers=[c.strip() for c in covers])
     out["errors"] = errors

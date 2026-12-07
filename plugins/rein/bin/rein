@@ -718,10 +718,6 @@ def cmd_context(argv: list[str]) -> int:
             print(f"    WARNING: {w}")
     for problem in resolved.get("configErrors") or ():
         print(f"    CONFIG ERROR: {problem} -- every command that reads flow.config.json refuses to run until it is fixed")
-    for problem in resolved.get("gateErrors") or ():
-        print(f"    CONFIG ERROR: {problem} -- `rein gate` refuses to run until it is fixed")
-    for problem in resolved.get("reviewErrors") or ():
-        print(f"    CONFIG ERROR: {problem} -- `rein status` exits 126 until it is fixed")
     serve = resolved.get("serve")
     if serve is not None:
         serve_cmd = serve["command"] or miss

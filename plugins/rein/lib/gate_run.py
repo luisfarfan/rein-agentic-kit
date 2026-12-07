@@ -117,6 +117,7 @@ def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None, base: 
     configured = ((resolved or {}).get("plan") or {}).get("path", "")
     if isinstance(base_cfg, dict):
         configured = ((base_cfg.get("plan") or {}).get("path") or "") if isinstance(base_cfg.get("plan"), dict) else ""
+        configured = configured if isinstance(configured, str) else ""  # a base that was not valid says no plan
     if _config_keys.problem(resolved):
         return _plan.no_plan(change, "", _config_keys.problem(resolved))
     doc = _plan.read_plan(root, change=change, configured=configured)

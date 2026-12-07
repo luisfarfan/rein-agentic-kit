@@ -80,9 +80,14 @@ class TestTable(unittest.TestCase):
             self.assertIn("{tests}", found[0])
         self.assertEqual(config_keys.errors({"gate": {"affected": "vitest"}}), [])
 
-    def test_a_malformed_shape_is_not_this_modules_business(self):
-        for cfg in ({}, [], None, {"ship": []}, {"gate": "x"}, {"commands": []}, {"gate": {"certifier": "x"}}):
+    def test_a_value_of_the_wrong_type_is_an_error_but_what_a_reader_checks_is_its_own(self):
+        # J06: the shape of every other value is this module's (see tests/test_config_shape.py)
+        for cfg in ({}, None):
             self.assertEqual(config_keys.errors(cfg), [], cfg)
+        for cfg in ([], {"ship": []}, {"gate": "x"}, {"commands": []}):
+            self.assertEqual(len(config_keys.errors(cfg)), 1, cfg)
+        # `gate.certifier` is checked, with its own message, by integration_ready.certifier
+        self.assertEqual(config_keys.errors({"gate": {"certifier": "x"}}), [])
 
     def test_every_known_key_is_read_by_some_module(self):
         source = ""

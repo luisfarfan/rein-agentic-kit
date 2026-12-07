@@ -299,12 +299,13 @@ class Malformed(Project):
             code, payload = self.gate("--tier", "task", "--base", self.base)
             self.assertEqual(code, 126, bad)
             self.assertEqual(payload["decision"]["decision"], gate.GATE_SETUP)
-            self.assertIn("invalid gate configuration", payload["decision"]["reason"])
+            self.assertIn("gate.%s" % next(iter(bad)), payload["decision"]["reason"])
             self.assertTrue(payload["report"]["configErrors"])
             self.assertEqual(self.runs(), [], bad)
             res = self.rein("gate", self.root, "--tier", "task", "--base", self.base)
             self.assertEqual(res.returncode, 126)
-            self.assertIn("gate: SETUP -- invalid gate configuration", res.stdout)
+            self.assertIn("gate: SETUP -- ", res.stdout)
+            self.assertIn("gate.%s" % next(iter(bad)), res.stdout)
 
     def tearDown_project(self):
         shutil.rmtree(self.root, True)
@@ -390,8 +391,8 @@ class QuickLane(unittest.TestCase):
         case.write("src/foo.ts", "v2\n")
         code, run, _ = case.done()
         self.assertEqual((code, run.calls), (126, []))
-        self.assertIn("invalid gate configuration: gate.alwaysRun", case.text())
-        self.assertIn("not a verdict on the code", case.text())
+        self.assertIn("gate.alwaysRun must be a command or a list of commands", case.text())
+        self.assertIn("fix it, then run again; nothing was done", case.text())
 
     def test_without_the_keys_the_quick_gate_is_what_it_was(self):
         case, config, _Gate = self.case()

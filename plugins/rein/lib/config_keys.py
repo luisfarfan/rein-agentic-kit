@@ -9,11 +9,15 @@ run on a non-empty `errors` (exit 126); `rein context` prints them.
 Keys that begin with `$` are comments, anywhere. An object marked FREE has entries the project names
 itself (`commands.<slot>`, `gate.env.<VAR>`, `gate.areas.<glob>`, ...). A Param is a scalar the ship
 and quick drivers read, with its type, bounds and default: a value that does not fit is an error here,
-like an unknown key. Every other value is checked by its reader. Pure: no I/O.
+like an unknown key. The SHAPES table says what JSON type each other value has (a string, a list of
+strings, an object...): a value of another type is an error naming the key and the shape, never a traceback
+in a reader. A few values are checked, with their own messages, by the module that reads them
+(CHECKED_ELSEWHERE). Pure: no I/O.
 """
 
 from __future__ import annotations
 
+import copy
 import difflib
 import os
 from typing import NamedTuple
@@ -90,6 +94,48 @@ KEYS = {
     "ship.models.auditRisky": None,
 }
 
+# What JSON type a value has, for the keys that are neither a Param nor checked by their reader. A free
+# object (FREE) and a container are objects unless said otherwise. Null is not a value: omit the key.
+SHAPES = {
+    "stack": "string",
+    "subtypes": "strings",
+    "subproject": "string",
+    "plan.path": "string",
+    "worktree.baseBranch": "string",
+    "verify.mode": "string",
+    "verify.url": "string",
+    "gate.affected": "string or object",
+    "gate.affectedMax": "integer",
+    "gate.fullVerify": "command",
+    "gate.prepare": "string",
+    "gate.protected": "strings",
+    "gate.outsideIgnore": "strings",
+    "gate.regenerable": "strings",
+    "gate.integrationBranch": "string",
+    "gate.execution.runner": "strings",
+    "gate.execution.queueTimeoutSeconds": "number",
+    "ship.auditExclude": "strings",
+    "ship.models.implement": "strings",
+    "ship.models.audit": "strings",
+    "ship.models.auditRisky": "strings",
+}
+
+# What each entry of a FREE object is (the project names the entry, REIN fixes its shape).
+ENTRY_SHAPES = {
+    "commands": "string",
+    "gate.env": "scalar",
+    "gate.affected": "string",
+    "gate.execution.slots": "string",
+}
+
+# Checked, with a message of their own, where they are read (risk.read, gate_declared.read, and
+# integration_ready.certifier): a second check here would say the same thing twice.
+CHECKED_ELSEWHERE = frozenset((
+    "review", "review.required", "review.riskyPaths",
+    "gate.areas", "gate.alwaysRun", "gate.testEvidence",
+    "gate.certifier", "gate.certifier.command", "gate.certifier.covers",
+))
+
 _PLAN_PATH = 'set plan.path instead, e.g. "plan": {"path": "openspec/changes/{change}/tasks.md"}'
 _GONE = "delete it: REIN no longer reads it"
 
@@ -160,38 +206,103 @@ def _unknown(path: str) -> str:
     return "%s is not a known key%s" % (path, " (did you mean %s?)" % near[0] if near else "")
 
 
-def _walk(node: dict, prefix: str, out: list) -> None:
-    free = prefix[:-1] in KEYS and KEYS[prefix[:-1]] == FREE
+_SHAPE_TEXT = {
+    "string": "a string", "strings": "a list of strings", "object": "an object (a JSON {...})",
+    "string or object": "a string or an object", "command": "a command string or a list of command strings",
+    "scalar": "a string or a number", "integer": "an integer", "number": "a number",
+}
+
+
+def _fits(shape: str, value) -> bool:
+    if shape == "object":
+        return isinstance(value, dict)
+    if shape == "string":
+        return isinstance(value, str)
+    if shape == "strings":
+        return isinstance(value, list) and all(isinstance(v, str) for v in value)
+    if shape == "string or object":
+        return isinstance(value, (str, dict))
+    if shape == "command":
+        return isinstance(value, str) or _fits("strings", value)
+    if shape == "scalar":
+        return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+    if shape == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if shape == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return True
+
+
+def _shape_of(path: str, free_parent: str):
+    """The shape `path` must have, or "" when nothing says (an entry of a FREE object checked elsewhere, or a
+    key a reader checks itself)."""
+    if path in CHECKED_ELSEWHERE or free_parent in CHECKED_ELSEWHERE:
+        return ""
+    if free_parent:
+        return ENTRY_SHAPES.get(free_parent, "")
+    if path in SHAPES:
+        return SHAPES[path]
+    return "object" if KEYS.get(path) == FREE or path in CONTAINERS else ""
+
+
+def _refuse(path: str, shape: str, value, node: dict, key: str, out: list, bad) -> None:
+    kind = "null" if value is None else type(value).__name__
+    out.append("%s must be %s, not %s" % (path, _SHAPE_TEXT[shape], kind))
+    if bad is not None:
+        bad.append((node, key))
+
+
+def _walk(node: dict, prefix: str, out: list, bad=None) -> None:
+    """Appends each problem to `out`; `bad` (when given) gets `(object, key)` of every value of the wrong shape."""
+    free_parent = prefix[:-1] if prefix[:-1] in KEYS and KEYS[prefix[:-1]] == FREE else ""
     for key, value in node.items():
         if not isinstance(key, str) or key.startswith("$"):
             continue
         path = prefix + key
+        shape = _shape_of(path, free_parent) if (path in KEYS or path in CONTAINERS or free_parent) else ""
         if path in REMOVED:
             out.append("%s was removed: %s" % (path, REMOVED[path]))
         elif isinstance(value, str) and (path, value) in REMOVED_VALUES:
             out.append("%s: %r was removed: %s" % (path, value, REMOVED_VALUES[(path, value)]))
-        elif free:
+        elif free_parent:
             text = REMOVED_VALUES.get((prefix + "*", value)) if isinstance(value, str) else None
             if text:
                 out.append("%s: %r was removed: %s" % (path, value, text))
-        elif path in KEYS:
-            if isinstance(KEYS[path], Param):
-                if KEYS[path].misfit(path, value):
-                    out.append(KEYS[path].misfit(path, value))
-            elif KEYS[path] == FREE and isinstance(value, dict):
-                _walk(value, path + ".", out)  # only to refuse a removed value
-        elif path in CONTAINERS:
-            if isinstance(value, dict):
-                _walk(value, path + ".", out)
+            elif shape and not _fits(shape, value):
+                _refuse(path, shape, value, node, key, out, bad)
+        elif path in KEYS and isinstance(KEYS[path], Param):
+            if KEYS[path].misfit(path, value):
+                out.append(KEYS[path].misfit(path, value))
+        elif path in KEYS or path in CONTAINERS:
+            if shape and not _fits(shape, value):
+                _refuse(path, shape, value, node, key, out, bad)
+            elif isinstance(value, dict):
+                _walk(value, path + ".", out, bad)  # a FREE object: only to refuse a removed value or a shape
         else:
             out.append(_unknown(path))
 
 
 def errors(cfg) -> list:
-    """The problems with the keys of a parsed flow.config.json, one line each; [] when every key is known."""
+    """The problems with the keys of a parsed flow.config.json, one line each; [] when every key is known and
+    of its shape. `None` is no config (nothing to complain about); any other root that is not an object is."""
     out: list = []
     if isinstance(cfg, dict):
         _walk(cfg, "", out)
+    elif cfg is not None:
+        out.append("flow.config.json is not a JSON object")
+    return out
+
+
+def usable(cfg) -> dict:
+    """`cfg` without what `errors` refuses for its shape (a copy; {} when it is not an object): what a reader
+    may index and iterate without a traceback. The errors themselves are `errors(cfg)`'s, and every command
+    refuses on them before it acts on anything this returns."""
+    if not isinstance(cfg, dict):
+        return {}
+    out, bad = copy.deepcopy(cfg), []
+    _walk(out, "", [], bad)
+    for node, key in bad:
+        node.pop(key, None)
     return out
 
 

@@ -319,7 +319,7 @@ def _resolve_subproject(root: str, rel: str) -> dict:
     auto = _autodetect(sub_root)
     runner, targets = _task_runner(sub_root)
     runner_cmds = _from_task_runner(runner, targets) if runner else {}
-    cfg = _read_json(os.path.join(sub_root, CONFIG_NAME))
+    cfg = _config_keys.usable(_read_json(os.path.join(sub_root, CONFIG_NAME)))
     cfg_cmds = cfg.get("commands") or {}
     commands = {**_without_guessed_test_one(auto.get("commands", {}), runner_cmds, cfg_cmds), **runner_cmds, **cfg_cmds}
     return {
@@ -1176,7 +1176,10 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
     auto = _autodetect(root)
     runner, targets = _task_runner(root)
     runner_cmds = _from_task_runner(runner, targets) if runner else {}
-    cfg = _read_json(os.path.join(root, CONFIG_NAME))
+    raw_cfg = _read_json(os.path.join(root, CONFIG_NAME))
+    # What is read below is the config without the values of a wrong type (config_keys.usable): the errors
+    # for them are reported at the end, and every command refuses on them before it acts.
+    cfg = _config_keys.usable(raw_cfg)
     cfg_cmds = cfg.get("commands") or {}
 
     # A monorepo is a root with no language manifest of its own but real
@@ -1332,7 +1335,7 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         result["verifyWarnings"] = verify_warnings
     # A key 3.0 does not read, or does not know: reported here and refused by every command that reads
     # the file (a key ignored in silence can switch a policy off). Present only when there is one.
-    config_errors = _config_keys.errors(cfg)
+    config_errors = _config_keys.errors(raw_cfg)
     config_path = os.path.join(root, "flow.config.json")
     if os.path.lexists(config_path):
         # A file that is there but cannot be parsed is not "no config": its policy is unknown.
@@ -1343,19 +1346,25 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
                 config_errors = ["flow.config.json is not a JSON object"]
         except (OSError, ValueError) as exc:
             config_errors = ["flow.config.json cannot be read as JSON (%s)" % exc]
-    if config_errors:
-        result["configErrors"] = config_errors
-    # A malformed gate.alwaysRun / gate.areas: reported here and refused by the gate
-    # (gate_declared). Present only when there is one, so a valid config resolves exactly as before.
+    # What the gate (`gate.alwaysRun`, `areas`, `testEvidence`, `certifier`) and the review policy
+    # (`review.required`, `riskyPaths`) readers refuse is a configuration error too, so every command that
+    # reads the file refuses with the same exit (126). `gateErrors` and `reviewErrors` keep saying which reader
+    # found it; `configErrors` holds each problem once.
     gate_errors = _gate_declared.errors(result)
     if gate_errors:
         result["gateErrors"] = gate_errors
     # `review.required` is read by `rein status`; present only when the config declares a review block.
+    review_errors = []
     if "review" in cfg:
         result["review"] = cfg["review"]
         review_errors = _risk.errors(result)
         if review_errors:
             result["reviewErrors"] = review_errors
+    for problem in gate_errors + review_errors:
+        if problem not in config_errors:
+            config_errors = config_errors + [problem]
+    if config_errors:
+        result["configErrors"] = config_errors
     return result
 
 
