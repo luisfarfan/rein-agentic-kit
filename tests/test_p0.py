@@ -468,6 +468,7 @@ class ReviewBase(P0):
             code, out = self.rein(*command, cwd=root)
             self.assertEqual(code, 126, out)
             self.assertIn("no start of work is recorded", out)
+        self.assertIn("base of the change : unknown", self.rein("context", cwd=root)[1])
         self.git("commit", "-qam", "risky", cwd=root)
         for command in (("gate",), ("status",), ("review", "check")):
             code, out = self.rein(*command, cwd=root)
@@ -638,7 +639,7 @@ class TestsObserved(P0):
         self.assertEqual(self.rein("gate")[0], 1)
         self.assertEqual(self.status()[0], 1)
         for line in ("Ran 3 tests in 0.01s", "===== 3 passed in 0.1s =====", "test result: ok. 3 passed; 0 failed",
-                     "ok  \texample.com/x\t0.2s", "# tests 3"):
+                     "ok  \texample.com/x\t0.2s", "# pass 3"):
             with self.subTest(line=line):
                 self.cfg({"commands": {"test": "printf '%s\\n' '" + line + "'"}})
                 self.commit()
@@ -658,6 +659,71 @@ class TestsObserved(P0):
                      "ok  \texample.com/x\t0.2s\tcoverage: 81.0% of statements\n"):
             with self.subTest(text=text):
                 self.assertEqual(gate_run.tests_observed(text), "counted")
+
+    def test_J01_a_script_that_prints_ok_or_passed_is_not_a_runner(self):
+        """E4 round 3: `ok  configuration valid` and `step 2 passed` were read as go and pytest summaries."""
+        for line in ("ok  configuration valid", "ok all checks done", "step 2 passed", "ok 1 - x # SKIP",
+                     "all 3 passed"):
+            with self.subTest(line=line):
+                self.runner(line)
+                self.assertEqual(self.rein("gate")[0], 126)
+                self.assertEqual(self.status()[0], 126)
+
+    def test_J02_a_swallowed_exit_code_does_not_hide_a_runners_failure(self):
+        """E4 round 3: `cmd || true` and a Makefile `-cmd` exit 0 over a red suite."""
+        self.put("test_x.py", "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                              "        self.assertTrue(False)\n    def test_b(self):\n        pass")
+        for command in ("python3 -m unittest -q test_x || true", "python3 -m unittest test_x; true"):
+            with self.subTest(command=command):
+                self.cfg({"commands": {"test": command}})
+                self.commit()
+                code, out = self.rein("gate")
+                self.assertEqual(code, 1, out)
+                self.assertIn("exit code is swallowed", self.rein("gate", "--json")[1])
+                self.assertEqual(self.status()[0], 1)
+        import gate_run
+        for text in ("FAILED (failures=1)", "1 failed, 2 passed in 0.1s", "Tests:       1 failed, 2 passed, 3 total",
+                     "test result: FAILED. 2 passed; 1 failed;", "# fail 1", "--- FAIL: TestX (0.00s)",
+                     "FAIL\texample.com/x\t0.1s", "  1 failing", "3 examples, 1 failure"):
+            with self.subTest(text=text):
+                self.assertTrue(gate_run.reported_failure(text + "\n"))
+        for text in ("Ran 3 tests in 0.1s\n\nOK", "3 passed in 0.1s", "# fail 0", "0 failed", "FAILED to connect"):
+            with self.subTest(text=text):
+                self.assertFalse(gate_run.reported_failure(text + "\n"))
+
+    def test_J03_a_suite_that_skipped_every_test_ran_none(self):
+        self.put("test_x.py", "import unittest\n@unittest.skip('later')\nclass T(unittest.TestCase):\n"
+                              "    def test_a(self):\n        pass\n    def test_b(self):\n        pass")
+        self.cfg({"commands": {"test": "python3 -m unittest test_x"}})
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 126)
+        self.assertEqual(self.status()[0], 126)
+        import gate_run
+        self.assertEqual(gate_run.tests_observed("Ran 3 tests in 0.1s\n\nOK (skipped=1)\n"), "counted")
+        self.assertEqual(gate_run.tests_observed("# tests 1\n# pass 0\n# skipped 1\n"), "unrecognised")
+        self.assertEqual(gate_run.tests_observed("# tests 2\n# pass 2\n"), "counted")
+
+    def test_J04_the_full_gate_refuses_a_base_newer_than_its_own(self):
+        """E4 round 3: `rein gate --base HEAD` ran without the area the change matches, and exited 0."""
+        self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"areas": {"db/**": ["false # migration"]}}})
+        self.put("t.py", 'print("1 passed")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("db/m001.sql", "ALTER TABLE x;")
+        self.commit("db")
+        code, out = self.rein("gate", "--base", "HEAD")
+        self.assertEqual(code, 126, out)
+        self.assertIn("newer than the base", out)
+        self.assertEqual(self.rein("gate")[0], 1)  # with its own base the area runs, and is red
+
+    def test_J09_context_names_a_runner_it_does_not_read_before_any_gate(self):
+        self.runner("suite finished: 7 specs executed")
+        out = self.rein("context")[1]
+        self.assertIn("test evidence", out)
+        self.assertIn("gate.testEvidence", out)
+        self.cfg({"commands": {"test": "python3 -m unittest discover"}})
+        self.commit()
+        self.assertNotIn("test evidence", self.rein("context")[1])
 
     def test_H01_the_integration_suite_is_held_to_the_same_rule(self):
         self.cfg({"commands": {"test": "echo Ran 1 test in 0.1s", "testIntegration": "echo all good"}})

@@ -691,6 +691,11 @@ def _uncovered(root: str, stack: str, commands: dict, sources: dict) -> tuple:
     return manifest, nested
 
 
+# Test commands whose runner REIN reads by itself (gate_run._COUNTED); any other may still wrap one.
+_KNOWN_RUNNER = re.compile(r"\b(?:cargo\s+(?:\S+\s+)*test|go\s+test|pytest|unittest|node\s+(?:\S+\s+)*--test|"
+                           r"jest|vitest|mocha|phpunit|rspec)\b")
+
+
 def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
     """What REIN could not determine, each with what follows from it: one fixed rule per capability."""
     commands, gate = result["commands"], result["gate"]
@@ -722,7 +727,11 @@ def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
             add("base of the change", "rein gate and rein status exit 126: %s" % exc)
         except _gate.Undeterminable:
             pass
-    if (commands.get("test") or "").strip():
+    if (commands.get("test") or "").strip() and not gate.get("testEvidence") and not isinstance(
+            result["verified"].get("test"), dict) and not _KNOWN_RUNNER.search(commands["test"]):
+        add("test evidence", "`%s` is not a runner REIN reads: unless its output carries a known runner's "
+            "summary, rein gate and rein status exit 126 until gate.testEvidence is declared" % commands["test"])
+    elif (commands.get("test") or "").strip():
         import gate_log as _gate_log
         last = [slot for entry in _gate_log.read(_gate_log.root_log_path(root))[-1:]
                 for slot in entry.get("slots") or [] if isinstance(slot, dict)]

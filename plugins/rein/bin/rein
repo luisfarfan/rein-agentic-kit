@@ -278,8 +278,10 @@ def cmd_gate(argv: list[str]) -> int:
             # No upstream and one branch: the commit the owner names is where this work started, kept so
             # that no later command has to be told again (and none can be told a later one).
             print("gate: start of work recorded at %s (%s)" % (base_sha[:12], _gate.START_REF), file=sys.stderr)
-    except _gate.BaseRefused:  # a driver's task base may sit on other tasks' work: the checks still run
-        base_sha = ""
+    except _gate.BaseRefused as exc:
+        if tier != "task":  # a later base would leave out the areas and the plan the change is judged by
+            return _gate_setup(argv, resolved, str(exc), [])
+        base_sha = ""  # a driver's task base may sit on other tasks' work: the task checks still run
     except _gate.Undeterminable as exc:
         if base or isinstance(exc, _gate.CannotTell):  # a --base that names nothing, or no change to judge
             return _gate_setup(argv, resolved, str(exc), [])
@@ -732,8 +734,13 @@ def cmd_context(argv: list[str]) -> int:
         if entry.get("source"):
             value += f" ({entry['source']})"
         print(f"  {label:<19}: {entry['state']:<12} {value or entry.get('consequence', '')}".rstrip())
+        if key == "integrationBranch":  # a known branch is not a known base: say so on the next line
+            for item in resolved["unknown"]:
+                if item["what"] == "base of the change":
+                    print(f"  {'base of the change':<19}: {'unknown':<12} {item['consequence']}")
     print()
-    shown = ("test command", "CI and integration queue", "gate.affected strategy", "integration branch")
+    shown = ("test command", "CI and integration queue", "gate.affected strategy", "integration branch",
+             "base of the change")
     rest = [item for item in resolved["unknown"] if item["what"] not in shown]
     if rest:
         print("  also unknown:")

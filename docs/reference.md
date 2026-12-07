@@ -980,13 +980,21 @@ A test slot (`test`, `testIntegration`, the task tier's selected tests) has thre
 - **passed**: it exited 0 and its output says tests ran. Either a runner REIN recognises printed its summary
   (unittest `Ran N tests`, pytest/jest/vitest `N passed`, mocha `N passing`, phpunit `OK (N tests`, rspec `N
   examples, 0 failures`, cargo `test result: ok. N passed`, a go `ok <package> <time>` line, `node --test`
-  `# tests N`), or the output matches the project's own `gate.testEvidence` (status then says `tests observed:
+  `# pass N`; each is that runner's own summary line, so a script printing `ok done` or `step 2 passed` is
+  not one), or the output matches the project's own `gate.testEvidence` (status then says `tests observed:
   by gate.testEvidence`);
-- **failed**: it exited non-zero, or ran zero tests;
+- **failed**: it exited non-zero, or ran zero tests, or a recognised runner's summary reports failed tests
+  while the command exited 0 (`cmd || true`, a Makefile `-cmd`: the runner's word stands, not the shell's);
 - **not observed**: it exited 0 and nothing says a test ran. `rein gate` exits 126 (`tests not observed`), the
   checks after it do not run, and `rein status` exits 126 (`TESTS NOT OBSERVED`). The cure is one line of
   configuration, `gate.testEvidence`, reviewed like every other change to `flow.config.json`. REIN does not
-  try to know every runner; it refuses to certify the ones it cannot read.
+  try to know every runner; it refuses to certify the ones it cannot read. A unittest run that skipped
+  every test (`OK (skipped=N)` for `Ran N tests`) and a `node --test` run with no passed test are not
+  observed either.
+
+What this reads is the runner's own count. It does not know whether the tests that ran are the right ones:
+a go test that calls `t.Skip`, an empty node test file (node counts the file as one passing test) or a
+script that deliberately prints a runner's summary are indistinguishable from real runs.
 
 **Review.** Required per `review.required` read from the base (see "Risk"): `approved`, `stale`,
 `not_approved`, `missing`, `undeterminable` (exit 126). A review that exists must be current whether or not

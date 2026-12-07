@@ -357,32 +357,60 @@ def _skipped(slot: str, command: str, why: str) -> dict:
     return _verify.CommandResult(slot, command, True, _verify.OUTCOME_SKIPPED, None, [], 0, error=why).to_dict()
 
 
-# What a recognised runner prints when tests ran: unittest, pytest, jest, vitest, mocha, cargo, go, phpunit,
-# rspec, node --test. For any other runner the project declares its own evidence (`gate.testEvidence`); output
-# that is neither is "unrecognised": the run exited 0 and nothing says a test ran, so it certifies no test.
+# What a recognised runner prints when tests ran: unittest, pytest, jest, vitest, mocha, phpunit, rspec, cargo,
+# go, node --test. Every pattern is a runner's own summary LINE (anchored), so a script that prints "step 2
+# passed" or "ok all good" is not one. For any other runner the project declares its own evidence
+# (`gate.testEvidence`); output that is neither is "unrecognised": the run exited 0 and nothing says a test
+# ran, so it certifies no test.
+_SUMMARY = r"^\s*(?:=+ |Tests:?\s+)?(?:\d+ [a-z]+, )*"  # pytest `== 1 skipped, 3 passed in`, jest `Tests: 3 passed`
 _COUNTED = (
-    re.compile(r"^Ran [1-9]\d* tests?\b", re.MULTILINE),
-    re.compile(r"\b[1-9]\d* passed\b"),
+    re.compile(r"^Ran [1-9]\d* tests? in ", re.MULTILINE),
+    re.compile(_SUMMARY + r"[1-9]\d* passed\b", re.MULTILINE),
     re.compile(r"^\s*[1-9]\d* passing\b", re.MULTILINE),
     re.compile(r"^OK \([1-9]\d* tests?\b", re.MULTILINE),
-    re.compile(r"\b[1-9]\d* examples?, 0 failures"),
+    re.compile(r"^[1-9]\d* examples?, 0 failures", re.MULTILINE),
     re.compile(r"^test result: ok\. [1-9]\d* passed", re.MULTILINE),
     re.compile(r"^ok[ \t]+\S+[ \t]+(?:\(cached\)|\d+(?:\.\d+)?s)(?:[ \t]|$)", re.MULTILINE),  # go: ok <pkg> <time>
-    re.compile(r"^(?:#|\u2139) tests [1-9]\d*\s*$", re.MULTILINE),
+    re.compile(r"^(?:#|\u2139) pass [1-9]\d*\s*$", re.MULTILINE),  # node --test: tests that passed, not found
 )
-
+# The same runners saying a test failed. A command that exits 0 over such a summary swallowed the exit code
+# (`cmd || true`, a Makefile `-cmd`): the runner's word stands, not the shell's.
+_REPORTED_FAILURE = (
+    re.compile(r"^FAILED \((?:failures|errors)=", re.MULTILINE),
+    re.compile(_SUMMARY + r"[1-9]\d* (?:failed|errors?)\b", re.MULTILINE),
+    re.compile(r"^\s*[1-9]\d* failing\b", re.MULTILINE),
+    re.compile(r"^[1-9]\d* examples?, [1-9]\d* failures?", re.MULTILINE),
+    re.compile(r"^test result: FAILED\.", re.MULTILINE),
+    re.compile(r"^(?:--- FAIL:|FAIL[ \t]+\S+)", re.MULTILINE),
+    re.compile(r"^(?:#|\u2139) fail [1-9]\d*\s*$", re.MULTILINE),
+)
+_UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+_UNITTEST_SKIPPED = re.compile(r"^OK \(skipped=(\d+)\)\s*$", re.MULTILINE)
 
 OUTCOME_NOT_OBSERVED = "not_observed"
-NOT_OBSERVED = ("the test command exited 0, but nothing in its output says a test ran (REIN does not recognise "
-                "this runner): declare gate.testEvidence, a regular expression its summary of the tests it ran "
-                "matches")
+NOT_OBSERVED = ("the test command exited 0, but nothing in its output says a test ran (a runner REIN does not "
+                "recognise, or one that skipped every test): for another runner declare gate.testEvidence, a "
+                "regular expression its summary of the tests it ran matches")
+REPORTED_FAILURE = "the runner reported failed tests, and the command exited 0 anyway (its exit code is swallowed)"
+
+
+def reported_failure(output) -> bool:
+    """Whether a recognised runner's own summary says a test failed."""
+    text = output if isinstance(output, str) else ""
+    return any(p.search(text) for p in _REPORTED_FAILURE)
+
+
+def _all_skipped(text: str) -> bool:
+    """unittest ran N tests and skipped N: it executed none."""
+    ran, skipped = _UNITTEST_RAN.findall(text), _UNITTEST_SKIPPED.findall(text)
+    return bool(ran) and len(ran) == len(skipped) and all(int(a) == int(b) for a, b in zip(ran, skipped))
 
 
 def tests_observed(output, evidence=None) -> str:
     """`counted` when a recognised runner's summary says tests ran, `declared` when the project's own
     `gate.testEvidence` matches, else `unrecognised`."""
     text = output if isinstance(output, str) else ""
-    if any(p.search(text) for p in _COUNTED):
+    if any(p.search(text) for p in _COUNTED) and not _all_skipped(text):
         return "counted"
     return "declared" if _declared.tests_evidenced(evidence, text) else "unrecognised"
 
@@ -464,13 +492,16 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             # in `rein status`). A plan's Verification line that selects no test proves nothing, whoever ran it.
             # A test slot whose output neither a known runner nor the project's `gate.testEvidence` accounts
             # for is not observed: neither a pass nor a failure, and the checks after it do not run.
+            if reported_failure(res.output):
+                entry["outcome"] = _verify.OUTCOME_FAILED
+                entry["error"] = REPORTED_FAILURE
             zero = _verify.zero_test_runner(res.output, res.output_head)
             if slot in TEST_SLOTS and not (res.output or "").strip():
                 zero = "silent"
             entry["zeroTests"] = bool(zero)  # always written for a test run: `rein status` needs the key
             if zero:
                 entry["zeroRunner"] = zero
-            elif slot in TEST_SLOTS:
+            elif slot in TEST_SLOTS and entry["outcome"] == _verify.OUTCOME_OK:
                 entry["testsObserved"] = tests_observed(res.output, evidence)
                 if entry["testsObserved"] == "unrecognised":
                     entry["outcome"] = OUTCOME_NOT_OBSERVED
