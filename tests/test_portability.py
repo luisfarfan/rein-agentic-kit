@@ -183,7 +183,7 @@ class TestTaskGateEndToEnd(Repo):
         self.assertIn("src/lib.rs", res.stdout)  # the log says why the whole suite ran
 
     def test_the_reason_is_in_the_json_report(self):
-        self.project({"commands": {"test": "echo 1 passed", "testOne": "echo {target}"}})
+        self.project({"commands": {"test": "echo 1 passed in 0.01s", "testOne": "echo {target}"}})
         res = self.rein("gate", self.root, "--tier", "task", "--base", "main", "--json")
         report = json.loads(res.stdout)["report"]
         self.assertEqual(report["affected"]["mode"], "full")
@@ -728,7 +728,7 @@ class TestStatusRejectsUnknownOptions(Repo):
 
     def setUp(self):
         super().setUp()
-        self.config(commands={"test": "echo 1 passed"})
+        self.config(commands={"test": "echo 1 passed in 0.01s"})
         self.commit("base")
         self.rein("gate", self.root)
 
@@ -810,7 +810,7 @@ class TestGateAndStatusSeeZeroTests(Repo):
         self.assertIn("tests not observed: test", payload["decision"]["reason"])
 
     def test_a_warning_that_says_not_found_is_not_a_zero_test_run(self):
-        self.project("warning: optional plugin not found: foo\n12 passed\n")
+        self.project("warning: optional plugin not found: foo\n12 passed in 0.01s\n")
         code, payload = self.gate()
         self.assertEqual(code, 0, payload)
         self.assertIs(payload["report"]["results"]["test"]["zeroTests"], False)
@@ -818,8 +818,8 @@ class TestGateAndStatusSeeZeroTests(Repo):
         self.assertEqual(result["verification"]["state"], "passed")
 
     def test_other_phrasings_in_a_real_run_are_not_a_zero_test_run(self):
-        for sample in ("note: no tests found for module x, skipping it\n3 passed\n",
-                       "no tests ran against the stale snapshot, rebuilt\n3 passed\n"):
+        for sample in ("note: no tests found for module x, skipping it\n3 passed in 0.01s\n",
+                       "no tests ran against the stale snapshot, rebuilt\n3 passed in 0.01s\n"):
             with self.subTest(sample=sample):
                 self.project(sample)
                 self.assertIs(self.gate()[1]["report"]["results"]["test"]["zeroTests"], False)
@@ -845,7 +845,7 @@ class TestGateAndStatusSeeZeroTests(Repo):
         self.assertIn("ran no test", self.rein("status", self.root).stdout)
 
     def test_status_still_stands_on_a_gate_that_ran_tests(self):
-        self.project("3 passed\n")
+        self.project("3 passed in 0.01s\n")
         self.gate()
         result = json.loads(self.rein("status", self.root, "--json").stdout)
         self.assertEqual(result["verification"]["state"], "passed")

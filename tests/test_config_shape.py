@@ -174,7 +174,7 @@ class ConfigShape(P0):
 
     def setUp(self):
         super().setUp()
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
 
     def raw(self, text):
         self.put("flow.config.json", text)
@@ -290,7 +290,7 @@ class UniformExit(P0):
 
     def setUp(self):
         super().setUp()
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
 
     def broken(self, cfg):
         self.cfg(dict({"commands": {"test": "python3 t.py"}}, **cfg))

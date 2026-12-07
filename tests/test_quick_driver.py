@@ -674,7 +674,7 @@ def _result(slot, outcome="ok", code=0, output="", command="cmd"):
     # A test check that exits 0 with no output proves nothing (RED), and one whose output no runner summary
     # accounts for is not observed (126): a green test slot prints the summary of the tests it ran.
     if not output and outcome == "ok" and slot in ("test", "testOne", "testIntegration"):
-        output = "1 passed"
+        output = "1 passed in 0.01s"
     return verify.CommandResult(slot, command, outcome != "not_invocable", outcome, code, [], 7,
                                 output=output)
 

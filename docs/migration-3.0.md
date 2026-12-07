@@ -94,7 +94,12 @@ judges the tree against the same list (reference, "Evidence status").
 - A test command that exits 0 must show that tests ran. REIN reads unittest, pytest, jest, vitest,
   mocha, phpunit, rspec, cargo, go and `node --test`; for any other runner declare
   `gate.testEvidence` (a regular expression its summary matches; a first group is the number of
-  tests). Without it the check is `not observed` and `rein gate` / `rein status` exit 126.
+  tests). Without it the check is `not observed` and `rein gate` / `rein status` exit 126. Only the
+  runner's whole summary line counts, and a failure the runner reports under a swallowed exit code is
+  a failure. What the runner's own line cannot show (go tests that all skip, a `node --test` filter
+  that matches nothing) is listed under "Evidence status" in the reference.
+- A full `rein gate` in a project with no test command is exit 126, as `rein status` is: lint or a
+  build passing does not show the tests pass.
 - `plan.path` with `{change}` needs `--change <name>` on `rein gate`, `rein status`, `rein review` and
   `rein plan` (exit 126 without it; `rein gate --tier task` is exempt).
 - A task gate runs the whole test command when a changed source file has no test mapped to it, and is

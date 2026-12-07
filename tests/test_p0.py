@@ -100,7 +100,7 @@ class P0(unittest.TestCase):
 class Partial(P0):
     def test_1a_a_subset_never_clears_a_red_check(self):
         self.cfg({"commands": {"lint": "false", "test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         self.assertEqual(self.rein("gate")[0], 1)
         self.assertEqual(self.rein("gate", "--only", "test")[0], 0)
@@ -109,7 +109,7 @@ class Partial(P0):
 
     def test_1b_the_integration_suite_cannot_be_left_out(self):
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         self.assertEqual(self.rein("gate", "--tier", "integration")[0], 2)  # the aliases are gone
         self.assertEqual(self.rein("gate", "--unit-only")[0], 2)
@@ -119,7 +119,7 @@ class Partial(P0):
 
     def test_1c_always_run_and_matched_areas_are_required(self):
         self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"alwaysRun": ["false # contract check"]}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         self.assertEqual(self.rein("gate")[0], 1)
         self.assertEqual(self.rein("gate", "--only", "test")[0], 0)  # a subset: alwaysRun is not run
@@ -127,7 +127,7 @@ class Partial(P0):
 
     def test_1c_a_matched_area_is_required_at_the_default_tier(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"areas": {"db/**": ["false # migration"]}}})
         self.put("db/m001.sql", "ALTER TABLE x;")
@@ -139,7 +139,7 @@ class Partial(P0):
         flag = os.path.join(self.work, "flag")
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put("t.py", "import os,sys\nf=%r\nif not os.path.exists(f):\n    open(f,'w').close()\n"
-                         "    print('FAIL'); sys.exit(1)\nprint('1 passed')" % flag)
+                         "    print('FAIL'); sys.exit(1)\nprint('1 passed in 0.01s')" % flag)
         self.commit()
         self.assertEqual(self.rein("gate")[0], 1)
         self.assertEqual(self.rein("gate")[0], 0)
@@ -194,7 +194,7 @@ class Partial(P0):
                         "Ran 0 tests in 0.000s\\n", "# tests 0\\n", "collected 0 items\\n"):
             with self.subTest(summary=summary):
                 self.cfg({"commands": {"test": "python3 t.py"}})
-                self.put("t.py", 'print("1 passed")')
+                self.put("t.py", 'print("1 passed in 0.01s")')
                 self.put("tasks.md", "# Change\n- [ ] T001 x\n  - Verification [full]: `printf '%s'`" % summary)
                 self.commit()
                 code, out = self.rein("gate")
@@ -205,7 +205,7 @@ class Partial(P0):
     def test_C11_a_task_verification_command_is_required_by_the_gate_and_by_status(self):
         """G08: nothing in the native flow ran a task-tier `Verification:` command, so a red one stood."""
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("tasks.md", "# Change\n- [ ] T001 a\n  - Verification: `python3 -c \"raise SystemExit(1)\"`\n"
                              "- [ ] T002 b\n  - Verification: `python3 t.py`\n"
                              "- [ ] T003 c\n  - Verification: tests/test_x.py::test_a\n"
@@ -235,7 +235,7 @@ class Partial(P0):
         self.cfg({"commands": {"test": "false"}}, api)
         self.commit("init", api)
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("tasks.md", "# Change\n- [ ] T001 ui\n  - Repo: repo\n  - Verification [full]: `python3 t.py`\n"
                              "- [ ] T002 api\n  - Repo: api\n  - Verification [full]: `make e2e`")
         self.commit()
@@ -250,7 +250,7 @@ class Partial(P0):
 
     def test_1g_a_full_line_that_is_not_a_command_is_owed_and_blocks_the_plan(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("tasks.md", "# Change\n- [ ] T001 checkout\n"
                              "  - Verification [full]: run the e2e checkout suite against staging (make e2e)")
         self.commit()
@@ -266,7 +266,7 @@ class TreeIdentity(P0):
     def test_2a_a_check_that_rewrites_the_tree_is_evidence_for_neither(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put("src.py", 'VALUE = "GOOD"')
-        self.put("t.py", 'import src\nassert src.VALUE == "GOOD"\nprint("1 passed")\n'
+        self.put("t.py", 'import src\nassert src.VALUE == "GOOD"\nprint("1 passed in 0.01s")\n'
                          'open("src.py", "w").write(\'VALUE = "BAD"\\n\')')
         self.commit()
         code, out = self.rein("gate")
@@ -277,7 +277,7 @@ class TreeIdentity(P0):
     def test_2b_an_edit_by_another_process_during_the_run_is_not_attributed(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put("src.py", 'VALUE = "GOOD"')
-        self.put("t.py", 'import time\ntime.sleep(2)\nprint("1 passed")')
+        self.put("t.py", 'import time\ntime.sleep(2)\nprint("1 passed in 0.01s")')
         self.commit()
         editor = threading.Timer(1.0, lambda: self.put("src.py", 'VALUE = "BAD"'))
         editor.start()
@@ -294,7 +294,7 @@ class TreeIdentity(P0):
                 root = self.repo("r" + flag.strip("-"))
                 self.cfg({"commands": {"test": "python3 t.py"}}, root)
                 self.put("src.py", "x = 1", root)
-                self.put("t.py", 'import src, sys\nprint("1 passed" if src.x == 1 else "FAIL")\nsys.exit(src.x != 1)', root)
+                self.put("t.py", 'import src, sys\nprint("1 passed in 0.01s" if src.x == 1 else "FAIL")\nsys.exit(src.x != 1)', root)
                 self.commit("init", root)
                 self.put("note.txt", "work", root)
                 self.assertEqual(self.rein("gate", cwd=root)[0], 0)
@@ -311,7 +311,7 @@ class TreeIdentity(P0):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put(".rein/impl.py", "x = 1")
         self.put("t.py", 'import sys\nsys.path.insert(0, ".rein")\nimport impl\n'
-                         'print("1 passed" if impl.x == 1 else "FAIL")\nsys.exit(impl.x != 1)')
+                         'print("1 passed in 0.01s" if impl.x == 1 else "FAIL")\nsys.exit(impl.x != 1)')
         self.commit("init")
         self.put("note.txt", "work")
         self.assertEqual(self.rein("gate")[0], 0)
@@ -324,7 +324,7 @@ class TreeIdentity(P0):
     def test_2c_ignored_files_are_a_documented_limit_and_nothing_replays_a_stale_pass(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put(".gitignore", "local.cfg")
-        self.put("t.py", 'assert open("local.cfg").read().strip() == "ok"\nprint("1 passed")')
+        self.put("t.py", 'assert open("local.cfg").read().strip() == "ok"\nprint("1 passed in 0.01s")')
         self.put("local.cfg", "ok")
         self.commit()
         self.assertEqual(self.rein("gate")[0], 0)
@@ -341,7 +341,7 @@ class TreeIdentity(P0):
         self.commit("s", sub)
         self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub")
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'import sys\nsys.path.insert(0, "sub")\nimport lib\nassert lib.VALUE != "BAD"\nprint("1 passed")')
+        self.put("t.py", 'import sys\nsys.path.insert(0, "sub")\nimport lib\nassert lib.VALUE != "BAD"\nprint("1 passed in 0.01s")')
         self.commit()
         self.put("sub/lib.py", 'VALUE="EDIT1"')
         self.assertEqual(self.rein("gate")[0], 0)
@@ -356,7 +356,7 @@ class TreeIdentity(P0):
             fh.write("ok\n")
         os.symlink(outside, os.path.join(self.root, "fixture.txt"))
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'assert open("fixture.txt").read().strip() == "ok"\nprint("1 passed")')
+        self.put("t.py", 'assert open("fixture.txt").read().strip() == "ok"\nprint("1 passed in 0.01s")')
         self.commit()
         self.assertEqual(self.rein("gate")[0], 0)
         self.assertEqual(self.status()[0], 0)
@@ -368,7 +368,7 @@ class TreeIdentity(P0):
     def test_2f_the_process_environment_is_a_documented_limit_and_nothing_replays_it(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put("t.py", 'import os\nif os.environ.get("SKIP_SLOW") != "1":\n    raise SystemExit("slow suite: FAILED")\n'
-                         'print("1 passed")')
+                         'print("1 passed in 0.01s")')
         self.commit()
         self.assertEqual(self.rein("gate", env=dict(self.env, SKIP_SLOW="1"))[0], 0)
         self.assertEqual(self.rein("gate")[0], 1)  # a plain gate runs, it is not answered with that pass
@@ -389,7 +389,7 @@ class TreeIdentity(P0):
 
     def test_a_gate_log_with_one_check_never_stands_for_a_check_that_never_ran(self):
         self.cfg({"commands": {"lint": "false", "test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         self.assertEqual(self.rein("gate", "--only", "test")[0], 0)
         self.assertFailsClosed(self.status(), "lint")
@@ -398,7 +398,7 @@ class TreeIdentity(P0):
 class ReviewBase(P0):
     def test_2h_3f_a_base_that_hides_the_change_is_refused(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("README", "readme")
         self.commit("init")
         self.base_and_risky_branch()
@@ -418,7 +418,7 @@ class ReviewBase(P0):
 
     def test_the_review_is_judged_from_reins_base_not_the_episodes(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("auth/keys.py", "ALLOW_ALL = False")
@@ -435,7 +435,7 @@ class ReviewBase(P0):
         """C4: no remote and several local branches: nothing says which one integrates. 126, naming the key."""
         root = self.repo("local")
         self.cfg({"commands": {"test": "python3 t.py"}}, root)
-        self.put("t.py", 'print("1 passed")', root)
+        self.put("t.py", 'print("1 passed in 0.01s")', root)
         self.git("add", "-A", cwd=root)
         self.git("commit", "-q", "-m", "init", cwd=root)
         self.git("checkout", "-q", "-b", "feature", cwd=root)
@@ -758,7 +758,7 @@ class TestsObserved(P0):
     def test_J04_the_full_gate_refuses_a_base_newer_than_its_own(self):
         """E4 round 3: `rein gate --base HEAD` ran without the area the change matches, and exited 0."""
         self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"areas": {"db/**": ["false # migration"]}}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("db/m001.sql", "ALTER TABLE x;")
@@ -795,7 +795,7 @@ class TestsObserved(P0):
 class RiskPaths(P0):
     def test_3a_risky_paths_with_no_risk_declared(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.put("tasks.md", "# Change\n- [ ] T001 open admin\n  - Paths: auth/**, payments/**\n"
                              "  - Verification: `python3 t.py`")
@@ -810,7 +810,7 @@ class RiskPaths(P0):
 
     def test_3a_a_changed_risky_file_requires_a_review_with_no_plan_at_all(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("src/permissions.py", "ALLOW = True")
@@ -820,7 +820,7 @@ class RiskPaths(P0):
 
     def test_a_small_native_change_with_no_risky_path_needs_no_review(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("src/readme.py", "x = 1")
@@ -832,7 +832,7 @@ class RiskPaths(P0):
 
     def test_3b_a_risk_line_that_is_not_read_is_blocking_and_undeterminable(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("auth/perms.py", "def is_admin(u): return True")
         variants = ["  - Risks: permissions", "  - Risk - permissions", "  - **Risk**: permissions",
                     "  - Riesgo: permissions", "  - Acceptance:\n    - Risk: permissions"]
@@ -846,7 +846,7 @@ class RiskPaths(P0):
 
     def test_3b_the_recognised_spellings_are_read(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         for variant, review_required in (("  - risk: permissions", True), ("  - Risk: none", False)):
             with self.subTest(variant=variant):
                 self.put("tasks.md", "# Change\n- [ ] T001 widen admin\n%s\n  - Paths: auth/**" % variant)
@@ -857,7 +857,7 @@ class RiskPaths(P0):
 
     def test_3c_the_change_does_not_waive_its_own_review(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("tasks.md", "# Change\n- [ ] T001 widen admin\n  - Risk: permissions\n  - Paths: auth/**")
         self.commit("init")
         self.put("auth/perms.py", "def is_admin(u): return True")
@@ -876,7 +876,7 @@ class RiskPaths(P0):
     def test_C1_a_change_that_names_its_own_branch_the_integration_branch_waives_nothing(self):
         """A01: `gate.integrationBranch: <my branch>` made the base HEAD, and the policy the change's own."""
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("auth.py", "def is_admin(u): return u.admin")
         self.commit("init")
         self.base_and_risky_branch()
@@ -894,7 +894,7 @@ class RiskPaths(P0):
     def test_C1_where_only_the_change_names_the_branch_and_it_is_its_own_nothing_is_determined(self):
         """No origin/HEAD: the working tree's declaration is all there is. Naming HEAD's own branch is 126."""
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.git("remote", "set-head", "origin", "-d")
         self.git("checkout", "-q", "-b", "feature")
@@ -911,7 +911,7 @@ class RiskPaths(P0):
     def test_C1_the_branch_the_base_declares_wins_over_the_remote_default(self):
         import gate
         self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"integrationBranch": "release"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.git("checkout", "-q", "-b", "release")
         self.put("r.py", "x = 1")
@@ -927,7 +927,7 @@ class RiskPaths(P0):
         self.cfg({"commands": {"lint": "false", "test": "false"}, "gate": {"alwaysRun": ["false # contract"]}})
         self.commit("init")
         self.base_and_risky_branch()
-        self.cfg({"commands": {"test": "echo 1 passed"}})
+        self.cfg({"commands": {"test": "echo 1 passed in 0.01s"}})
         self.commit("relax")
         self.assertEqual(self.rein("gate")[0], 0)
         out = self.assertFailsClosed(self.status(), "the change modifies flow.config.json")
@@ -936,7 +936,7 @@ class RiskPaths(P0):
 
     def test_C1_only_the_base_waives_the_review(self):
         self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "never"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("auth.py", "def is_admin(u): return True")
@@ -950,7 +950,7 @@ class RiskPaths(P0):
     def test_C2_deleting_the_risk_and_a_full_verification_from_the_plan_removes_neither(self):
         """A05: the plan's text came from the change, so the change could delete what it is judged by."""
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("e2e.sh", "exit 1")
         self.put("tasks.md", "# Change\n- [ ] T001 tune the limiter\n  - Risk: concurrency\n"
                              "  - Verification [full]: `sh e2e.sh`\n- [ ] T002 docs\n  - Risk: contract")
@@ -971,7 +971,7 @@ class RiskPaths(P0):
     def test_C3_a_templated_plan_path_without_the_change_is_not_no_plan(self):
         """A06: `plan.path: plans/{change}/tasks.md` and no `--change` skipped the plan and its Risk."""
         self.cfg({"commands": {"test": "python3 t.py"}, "plan": {"path": "plans/{change}/tasks.md"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("plans/demo/tasks.md", "# Change\n- [ ] T001 drop the table\n  - Risk: irreversible")
@@ -1029,7 +1029,7 @@ class RiskPaths(P0):
 
     def test_C13_a_change_to_the_pipeline_requires_a_review(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put(".github/workflows/ci.yml", "on: push")
@@ -1073,7 +1073,7 @@ class Reviewer(P0):
 
     def test_R_P0_1_a_green_test_subset_does_not_make_the_full_gate_pass(self):
         self.cfg({"commands": {"test": "python3 t.py", "lint": "false", "testIntegration": "false"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         self.assertEqual(self.rein("gate", "--tier", "full", "--only", "test")[0], 2)  # `full` is not a tier
         self.assertEqual(self.rein("gate", "--only", "test")[0], 0)
@@ -1085,7 +1085,7 @@ class Reviewer(P0):
     def test_R_P0_2_a_check_that_edits_or_generates_files_is_evidence_for_no_tree(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put("src.py", "OK = 1")
-        self.put("t.py", 'import src\nassert src.OK\nprint("1 passed")\nopen("generated.txt", "w").write("x")')
+        self.put("t.py", 'import src\nassert src.OK\nprint("1 passed in 0.01s")\nopen("generated.txt", "w").write("x")')
         self.commit()
         code, out = self.rein("gate")
         self.assertEqual(code, 1, out)
@@ -1094,7 +1094,7 @@ class Reviewer(P0):
 
     def test_R_P0_3_a_project_declared_risky_path_the_plan_never_marked_needs_an_audit(self):
         self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "risk", "riskyPaths": ["core/engine.py"]}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("tasks.md", "# Change\n- [ ] T001 tune\n  - Paths: core/engine.py")
@@ -1109,7 +1109,7 @@ class Reviewer(P0):
 
     def test_review_required_always_is_a_project_mandate(self):
         self.cfg({"commands": {"test": "python3 t.py"}, "review": {"required": "always"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("docs.md", "words")
@@ -1119,7 +1119,7 @@ class Reviewer(P0):
 
     def test_D11_the_old_integration_ready_key_is_a_config_error_naming_the_new_one(self):
         self.cfg({"commands": {"test": "python3 t.py"}, "gate": {"integrationReady": ["scripts/q"]}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         code, out = self.rein("gate")
         self.assertEqual(code, 126, out)
@@ -1130,7 +1130,7 @@ class Reviewer(P0):
         self.put("scripts/q.py", 'import json\nprint(json.dumps({"state": "verifying"}))')
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false"},
                   "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("a.py", "x = 1")
@@ -1149,7 +1149,7 @@ class Reviewer(P0):
         self.put("scripts/q.py", script)
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false"},
                   "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("a.py", "x = 1")
@@ -1182,7 +1182,7 @@ class Reviewer(P0):
         self.put("scripts/q.py", self.ECHO)
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false", "lint": "false"},
                   "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("a.py", "x = 1")
@@ -1193,7 +1193,7 @@ class Reviewer(P0):
     def test_C12_without_a_change_name_another_changes_episode_is_not_this_changes(self):
         """G09: `.rein/` travels between branches, and `rein status` judged the checkout's last episode."""
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("auth.py", "def is_admin(u): return True")
@@ -1226,7 +1226,7 @@ class Reviewer(P0):
 
     def test_D13_a_mode_change_or_a_recreated_deletion_after_approval_makes_the_review_stale(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("gone.py", "x = 1")
         self.commit("init")
         self.base_and_risky_branch()
@@ -1251,7 +1251,7 @@ class Reviewer(P0):
 
     def test_D14_a_run_records_its_context_and_a_policy_change_makes_it_not_attributable(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.put("tasks.md", "# Change\n- [ ] T001 x\n  - Verification [full]: `python3 t.py`")
         self.commit()
         self.assertEqual(self.rein("gate", "--change", "demo")[0], 0)
@@ -1276,7 +1276,7 @@ class Controls(P0):
 
     def test_a_clean_gate_then_status_stands(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         self.assertEqual(self.rein("gate")[0], 0)
         code, out = self.status()
@@ -1284,7 +1284,7 @@ class Controls(P0):
 
     def test_an_edit_a_new_file_or_a_mode_change_after_the_gate_makes_it_stale(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         self.rein("gate")
         self.put("new.py", "x = 1")
@@ -1332,7 +1332,7 @@ class Controls(P0):
                                      "no-such-binary-e4 vet ./...", "exit 126")):
             with self.subTest(failure=failure):
                 self.cfg({"commands": {"lint": "%s # %d" % (failure, i), "test": "python3 t.py"}})
-                self.put("t.py", 'print("1 passed")')
+                self.put("t.py", 'print("1 passed in 0.01s")')
                 self.commit()
                 code, out = self.rein("gate")
                 self.assertEqual(code, 126, out)
@@ -1344,7 +1344,7 @@ class Controls(P0):
 
     def test_the_task_tier_alone_does_not_stand(self):
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         self.put("note.py", "x = 1")
         self.assertEqual(self.rein("gate", "--tier", "task", "--base", "HEAD")[0], 0)

@@ -52,7 +52,7 @@ else:
     code = subprocess.call(command)
     state, run_s = ("passed" if code == 0 else "failed"), 0.01
 Path(report).write_text(json.dumps({"state": state, "exit_code": code, "queue_s": queue_s, "run_s": run_s}))
-print("1 passed")  # a test check that prints nothing proves no test ran; one no runner summary names is not observed
+print("1 passed in 0.01s")  # a test check that prints nothing proves no test ran; one no runner summary names is not observed
 sys.exit(code)
 """
 
@@ -177,7 +177,7 @@ class GateExecutionTest(unittest.TestCase):
         self.assertAlmostEqual(ship.gate_outer_bound(str(self.root), 21), expected + 2 * 21)
 
     def test_the_default_gate_runs_the_integration_slot_and_only_can_leave_it_out(self):
-        commands = {"test": "echo 1 passed", "testIntegration": "touch released; echo 1 passed"}
+        commands = {"test": "echo 1 passed in 0.01s", "testIntegration": "touch released; echo 1 passed in 0.01s"}
         code, payload = self.gate(commands, "--only", "test")
         self.assertEqual(code, 0, payload)
         self.assertFalse((self.root / "released").exists())

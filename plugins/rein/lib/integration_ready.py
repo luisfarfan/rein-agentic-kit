@@ -294,11 +294,13 @@ def status(root, base, change, head=""):
     return payload, branch, ""
 
 
-def certifies(payload, head):
+def certifies(payload, head, change=""):
     """Whether a certifier's `status` answer certifies the commit `head`: it says `integrated` or `published`
-    AND echoes that same commit in `head`. An answer about a change by name alone is about some other tree."""
+    AND echoes that same commit in `head`. An answer about a change by name alone is about some other tree,
+    and one that names another change than the one asked about is not an answer to the question."""
     return (isinstance(payload, dict) and payload.get("state") in ("integrated", "published")
-            and bool(head) and payload.get("head") == head)
+            and bool(head) and payload.get("head") == head
+            and (not change or payload.get("change") in (None, change)))
 
 
 def fetch(root, branch):

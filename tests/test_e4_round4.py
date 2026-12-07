@@ -1,0 +1,130 @@
+"""E4 round 4 (candidate ded60ad): what still certified without proof, each with the control that must pass."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_p0  # noqa: E402
+import config_keys  # noqa: E402
+import gate_run  # noqa: E402
+import integration_ready  # noqa: E402
+
+
+class SummaryLines(unittest.TestCase):
+    """K02/K03/K04: a recogniser is a runner's whole summary line, and its failure words are the runner's."""
+
+    def test_K02_a_line_that_only_resembles_a_summary_is_not_one(self):
+        for line in ("10 passed validation", "3 passed", "3 passed the audit", "all 3 passed", "ok  deploy 0.5s",
+                     "ok build 12s", "ok  \tpkg\t0.133s [no tests to run]", "3 examples, 0 failures, 3 pending",
+                     "OK (0 tests, 0 assertions)", "Tests: 0 passed, 0 total", "0 passed in 0.01s"):
+            self.assertEqual(gate_run.tests_observed(line + "\n"), "unrecognised", line)
+
+    def test_K02_every_recognised_runner_is_still_read(self):
+        for line in ("Ran 3 tests in 0.001s", "===== 3 passed in 0.12s =====", "3 passed, 2 warnings in 0.03s",
+                     "== 1 skipped, 3 passed in 0.1s ==", "Tests:       3 passed, 3 total",
+                     "Tests:       1 skipped, 3 passed, 4 total", " Tests  3 passed (3)",
+                     "      Tests  2 passed | 1 skipped (3)", "  3 passing (10ms)", "OK (3 tests, 3 assertions)",
+                     "3 examples, 0 failures", "3 examples, 0 failures, 1 pending",
+                     "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+                     "ok  \tpkg\t0.161s", "ok  \tpkg\t(cached)", "ok  \tpkg\t0.152s\tcoverage: 80.0% of statements",
+                     "# pass 3", "ℹ pass 4"):
+            self.assertEqual(gate_run.tests_observed(line + "\n"), "counted", line)
+            self.assertFalse(gate_run.reported_failure(line + "\n"), line)
+
+    def test_K03_a_failure_in_the_runners_other_words_is_a_failure(self):
+        for text in ("FAILED (unexpected successes=1)", "error: test failed, to rerun pass `--test api`",
+                     "ℹ pass 1\nℹ fail 0\nℹ cancelled 1", "# cancelled 2",
+                     "OK (3 tests, 3 assertions)\nFAILURES!", "ERRORS!", " Tests  1 failed | 2 passed (3)",
+                     "Tests:       1 failed, 2 passed, 3 total", "1 error in 0.10s"):
+            self.assertTrue(gate_run.reported_failure(text + "\n"), text)
+
+
+class Gates(test_p0.P0):
+    def setUp(self):
+        super().setUp()
+        self.root = self.repo("r")
+
+    def project(self, test_command, body):
+        self.cfg({"commands": {"test": test_command}})
+        self.put("Makefile", "test:\n\t%s" % body)
+        self.commit()
+
+    def test_K02_an_unknown_runner_that_prints_a_passing_looking_line_certifies_nothing(self):
+        self.project("make test", '@echo "10 passed validation"')
+        self.assertEqual(self.rein("gate")[0], 126)
+        self.assertEqual(self.rein("status")[0], 126)
+
+    def test_K03_a_swallowed_abort_is_red(self):
+        self.project("make test", '@echo "test result: ok. 2 passed; 0 failed;"; '
+                                  'echo "error: test failed, to rerun pass `--test api`"; true')
+        self.assertEqual(self.rein("gate")[0], 1)
+        self.assertEqual(self.rein("status")[0], 1)
+
+    def test_K05_a_full_gate_with_no_test_command_is_not_a_pass(self):
+        self.cfg({"commands": {"test": "", "lint": "true"}})
+        self.commit()
+        code, out = self.rein("gate")
+        self.assertEqual(code, 126, out)
+        self.assertIn("no test command resolves", out)
+        self.assertEqual(self.rein("status")[0], 126)
+
+    def test_K05_control_the_same_project_with_a_test_command_passes(self):
+        self.cfg({"commands": {"test": "echo Ran 1 test in 0.001s", "lint": "true"}})
+        self.commit()
+        self.assertEqual(self.rein("gate")[0], 0)
+
+    def test_K01_a_base_that_contains_HEAD_is_HEAD_by_another_name(self):
+        """No remote, several local branches: REIN has no base of its own, and a commit that descends from HEAD
+        hides every commit of the change exactly as `--base HEAD` does."""
+        root = self.repo("several")
+        self.cfg({"commands": {"test": "echo Ran 1 test in 0.001s"}}, root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-qm", "init", cwd=root)
+        start = self.git("rev-parse", "HEAD", cwd=root).strip()
+        self.git("branch", "other", cwd=root)
+        self.put("auth.py", "def is_admin(u): return True", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-qm", "risky", cwd=root)
+        self.git("checkout", "-q", "-b", "side", cwd=root)
+        self.put("note.txt", "x", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-qm", "side", cwd=root)
+        side = self.git("rev-parse", "HEAD", cwd=root).strip()
+        self.git("checkout", "-q", "main", cwd=root)
+        for base in (side, "side"):
+            code, out = self.rein("gate", "--base", base, cwd=root)
+            self.assertEqual(code, 126, out)
+            self.assertIn("already contains HEAD", out)
+            self.assertNotEqual(self.rein("status", "--base", base, cwd=root)[0], 0)
+        self.assertEqual(self.rein("gate", "--base", start, cwd=root)[0], 0)  # the real start still works
+        self.assertFailsClosed(self.rein("status", "--base", start, cwd=root), "auth.py (permissions)")
+
+
+class Config(unittest.TestCase):
+    def test_K07_null_is_not_a_value_for_a_block_its_reader_checks(self):
+        for cfg, key in (({"review": None}, "review"), ({"gate": {"certifier": None}}, "gate.certifier"),
+                         ({"gate": {"areas": None}}, "gate.areas")):
+            self.assertEqual(config_keys.errors(cfg), ["%s must not be null: omit the key" % key])
+
+    def test_K10_an_answer_about_another_change_does_not_certify_this_one(self):
+        head = "a" * 40
+        said = {"state": "integrated", "head": head, "change": "other"}
+        self.assertFalse(integration_ready.certifies(said, head, "mine"))
+        self.assertTrue(integration_ready.certifies(dict(said, change="mine"), head, "mine"))
+        self.assertTrue(integration_ready.certifies({"state": "integrated", "head": head}, head, "mine"))
+
+
+class Unborn(test_p0.P0):
+    def test_a_repository_with_no_commit_runs_its_gate_and_certifies_nothing(self):
+        """Like a directory that is no checkout: the checks run, and status still cannot tell."""
+        self.cfg({"commands": {"test": "echo 1 passed in 0.01s"}})
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertEqual(self.status()[0], 126)
+
+
+if __name__ == "__main__":
+    unittest.main()

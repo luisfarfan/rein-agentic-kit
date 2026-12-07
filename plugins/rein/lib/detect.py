@@ -1322,7 +1322,8 @@ def resolve(root: str = ".", facts: bool = True) -> dict:
         boundary = _boundary(root, result["gate"])
         result.update({
             "boundary": boundary,
-            "integrationBranch": _integration_branch(root, cfg),
+            # The raw file: a malformed gate.integrationBranch is refused by the resolver, never dropped.
+            "integrationBranch": _integration_branch(root, raw_cfg if isinstance(raw_cfg, dict) else {}),
             "verified": _verified(root, commands),
         })
         result["unknown"] = _unknown(root, result, boundary)

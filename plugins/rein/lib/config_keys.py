@@ -274,7 +274,9 @@ def _walk(node: dict, prefix: str, out: list, bad=None) -> None:
             if KEYS[path].misfit(path, value):
                 out.append(KEYS[path].misfit(path, value))
         elif path in KEYS or path in CONTAINERS:
-            if shape and not _fits(shape, value):
+            if value is None and not shape:  # a key its reader checks: null is not a value there either
+                out.append("%s must not be null: omit the key" % path)
+            elif shape and not _fits(shape, value):
                 _refuse(path, shape, value, node, key, out, bad)
             elif isinstance(value, dict):
                 _walk(value, path + ".", out, bad)  # a FREE object: only to refuse a removed value or a shape

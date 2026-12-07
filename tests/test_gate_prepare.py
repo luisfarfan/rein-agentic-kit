@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 from test_gate_run import GateRunCase  # noqa: E402
 from test_quick_driver import CONFIG, DoneCase, _Gate  # noqa: E402
 
-NEEDS_GEN = {"lint": "true", "typecheck": "test -f gen/api.ts", "test": "echo 1 passed"}
+NEEDS_GEN = {"lint": "true", "typecheck": "test -f gen/api.ts", "test": "echo 1 passed in 0.01s"}
 
 
 class Gate(GateRunCase):
@@ -43,7 +43,7 @@ class Gate(GateRunCase):
         self.assertEqual(payload["report"]["results"]["typecheck"]["outcome"], "not_invocable")
 
     def test_prepare_fills_the_worktree_placeholder(self):
-        self.config({"lint": "test -f marker_proj"}, gate={"prepare": "touch marker_{worktree}"})
+        self.config({"lint": "test -f marker_proj", "test": "echo 1 passed in 0.01s"}, gate={"prepare": "touch marker_{worktree}"})
         code, payload = self.gate()
         self.assertEqual(code, 0, payload)
 

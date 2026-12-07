@@ -291,7 +291,10 @@ def cmd_gate(argv: list[str]) -> int:
         # cannot compute: the areas, the plan and the policy the change is judged by are not known, so nothing
         # is certified. The task tier certifies nothing, and still runs its checks; so does a directory that
         # is no checkout, which has no change to judge.
-        if base or isinstance(exc, _gate.CannotTell) or (tier != "task" and _gate_cache.is_git(resolved["root"])):
+        # A repository with no commit yet is like no checkout: there is no change to judge.
+        if base or isinstance(exc, _gate.CannotTell) or (
+                tier != "task" and _gate_cache.is_git(resolved["root"])
+                and _gitcmd.out(resolved["root"], "rev-parse", "--verify", "--quiet", "HEAD")):
             return _gate_setup(argv, resolved, str(exc), [])
         base_sha = ""
     base_cfg = _risk.base_config(resolved["root"], base_sha) if base_sha else None
@@ -377,6 +380,15 @@ def cmd_gate(argv: list[str]) -> int:
                                  allow_empty=nothing_selected and "--keep-policy" not in argv)
     checks = decide(False)  # what the log records: the review is judged from its episodes, not from this log
     decision = decide(True) if require_review else checks
+    if (tier != "task" and only is None and checks["exit"] == 0
+            and not ((resolved.get("commands") or {}).get("test") or "").strip()):
+        # Lint or a build passing is not the project verified: `rein status` exits 126 here, and so does this.
+        unverified = dict(decision=_gate.GATE_SETUP, exit=_gate.EXIT_SETUP, reason=(
+            "no test command resolves for this project (stack %s) -- set commands.test in flow.config.json; "
+            "what ran (%s) does not show the tests pass" % (resolved.get("stack") or "unknown",
+                                                           ", ".join(checks.get("passed") or []) or "nothing")))
+        checks = dict(checks, **unverified)
+        decision = dict(decision, **unverified)
     if (decision["decision"] == _gate.GATE_SETUP and decision["reason"].startswith("no gate command ran")
             and planned["skipped"].get("test")):
         decision["reason"] = "no gate command ran: %s -- nothing was verified" % planned["skipped"]["test"]

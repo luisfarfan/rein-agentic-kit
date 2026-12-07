@@ -359,32 +359,37 @@ def _skipped(slot: str, command: str, why: str) -> dict:
 
 
 # What a recognised runner prints when tests ran: unittest, pytest, jest, vitest, mocha, phpunit, rspec, cargo,
-# go, node --test. Every pattern is a runner's own summary LINE (anchored), so a script that prints "step 2
-# passed" or "ok all good" is not one. For any other runner the project declares its own evidence
-# (`gate.testEvidence`); output that is neither is "unrecognised": the run exited 0 and nothing says a test
-# ran, so it certifies no test.
-_SUMMARY = r"^[ \t]*(?:=+ |Tests:?[ \t]+)?(?:\d+ [a-z]+, )*"  # pytest `== 1 skipped, 3 passed in`, jest `Tests: 3 passed`
-_COUNTED = (
-    re.compile(r"^Ran [1-9]\d* tests? in ", re.MULTILINE),
-    re.compile(_SUMMARY + r"[1-9]\d* passed\b", re.MULTILINE),
-    re.compile(r"^[ \t]*[1-9]\d* passing\b", re.MULTILINE),
-    re.compile(r"^OK \([1-9]\d* tests?\b", re.MULTILINE),
-    re.compile(r"^[1-9]\d* examples?, 0 failures", re.MULTILINE),
-    re.compile(r"^test result: ok\. [1-9]\d* passed", re.MULTILINE),
-    re.compile(r"^ok[ \t]+\S+[ \t]+(?:\(cached\)|\d+(?:\.\d+)?s)(?:[ \t]|$)", re.MULTILINE),  # go: ok <pkg> <time>
-    re.compile(r"^(?:#|\u2139) pass [1-9]\d*[ \t]*$", re.MULTILINE),  # node --test: tests that passed, not found
-)
+# go, node --test. Every pattern is a runner's own summary LINE, whole: its start, its count and what that
+# runner prints after the count. "10 passed validation" or "ok deploy 0.5s" is nobody's summary. For any other
+# runner the project declares its own evidence (`gate.testEvidence`); output that is neither is
+# "unrecognised": the run exited 0 and nothing says a test ran, so it certifies no test.
+_N, _MORE = r"[1-9]\d*", r"(?:\d+ [a-z]+, )*"
+_PYTEST = r"^(?:=+ )?" + _MORE + r"%s(?:, \d+ [a-z]+)* in \d[\d.]*s\b"  # `== 1 skipped, 3 passed in 0.1s ==`
+_JEST = r"^Tests:[ \t]+" + _MORE + r"%s, (?:\d+ [a-z]+, )*\d+ total\b"   # `Tests:  3 passed, 3 total`
+_VITEST = r"^[ \t]*Tests[ \t]+(?:\d+ [a-z]+ \| )*%s(?: \| \d+ [a-z]+)*[ \t]*\(\d+\)"  # `Tests  3 passed (3)`
+_COUNTED = tuple(re.compile(p, re.MULTILINE) for p in (
+    r"^Ran " + _N + r" tests? in ",                                    # unittest
+    _PYTEST % (_N + " passed"), _JEST % (_N + " passed"), _VITEST % (_N + " passed"),
+    r"^[ \t]*" + _N + r" passing \(\d",                                # mocha `3 passing (10ms)`
+    r"^OK \(" + _N + r" tests?, \d+ assertions?\)",                    # phpunit
+    r"^test result: ok\. " + _N + r" passed; ",                        # cargo
+    r"^ok  \t\S+\t(?:\(cached\)|\d+\.\d+s)(?:\tcoverage: [^\n]*)?$",   # go: ok <pkg> <time>, tabs and all
+    r"^(?:#|ℹ) pass " + _N + r"[ \t]*$",                          # node --test: tests that passed
+))
+_RSPEC = re.compile(r"^(\d+) examples?, 0 failures(?:, (\d+) pending)?[ \t]*$", re.MULTILINE)
 # The same runners saying a test failed. A command that exits 0 over such a summary swallowed the exit code
 # (`cmd || true`, a Makefile `-cmd`): the runner's word stands, not the shell's.
-_REPORTED_FAILURE = (
-    re.compile(r"^FAILED \((?:failures|errors)=", re.MULTILINE),
-    re.compile(_SUMMARY + r"[1-9]\d* (?:failed|errors?)\b", re.MULTILINE),
-    re.compile(r"^[ \t]*[1-9]\d* failing\b", re.MULTILINE),
-    re.compile(r"^[1-9]\d* examples?, [1-9]\d* failures?", re.MULTILINE),
-    re.compile(r"^test result: FAILED\.", re.MULTILINE),
-    re.compile(r"^(?:--- FAIL:|FAIL[ \t]+\S+)", re.MULTILINE),
-    re.compile(r"^(?:#|\u2139) fail [1-9]\d*[ \t]*$", re.MULTILINE),
-)
+_REPORTED_FAILURE = tuple(re.compile(p, re.MULTILINE) for p in (
+    r"^FAILED \(",                                                     # unittest: failures, errors, unexpected successes
+    _PYTEST % (_N + " (?:failed|errors?)"), _JEST % (_N + " failed"),
+    r"^[ \t]*Tests[ \t]+(?:\d+ [a-z]+ \| )*" + _N + r" failed\b",      # vitest
+    r"^[ \t]*" + _N + r" failing\b",                                   # mocha
+    r"^(?:FAILURES|ERRORS)!",                                          # phpunit
+    r"^\d+ examples?, " + _N + r" failures?",                          # rspec
+    r"^test result: FAILED\.", r"^error: test failed, to rerun pass",  # cargo (a test binary that aborted too)
+    r"^(?:--- FAIL:|FAIL[ \t]+\S+)",                                   # go
+    r"^(?:#|ℹ) (?:fail|cancelled) " + _N + r"[ \t]*$",            # node --test (a timed-out test is cancelled)
+))
 _UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 _UNITTEST_SKIPPED = re.compile(r"^OK \(skipped=(\d+)\)[ \t]*$", re.MULTILINE)
 
@@ -423,7 +428,9 @@ def tests_observed(output, evidence=None) -> str:
     """`counted` when a recognised runner's summary says tests ran, `declared` when the project's own
     `gate.testEvidence` matches, else `unrecognised`."""
     text = _plain(output)
-    if any(p.search(text) for p in _COUNTED) and not _all_skipped(text):
+    counted = any(p.search(text) for p in _COUNTED) or any(  # rspec: examples that ran, not pending ones
+        int(m.group(1)) > int(m.group(2) or 0) for m in _RSPEC.finditer(text))
+    if counted and not _all_skipped(text):
         return "counted"
     return "declared" if _declared.tests_evidenced(evidence, text) else "unrecognised"
 

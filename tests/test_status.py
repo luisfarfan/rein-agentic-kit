@@ -36,7 +36,7 @@ class Project(unittest.TestCase):
         with open(os.path.join(self.repo, "flow.config.json"), "w") as fh:
             json.dump({"commands": {"test": "python3 t.py"}}, fh)
         with open(os.path.join(self.repo, "t.py"), "w") as fh:
-            fh.write('print("1 passed")\n')
+            fh.write('print("1 passed in 0.01s")\n')
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "c")
         git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")  # the base is published

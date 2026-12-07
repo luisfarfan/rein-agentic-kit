@@ -155,7 +155,7 @@ def _certify(root: str, change: str, base_sha: str, head: str, verification: dic
     else:
         payload, _branch, why = _ready.status(root, base_sha, change, head)
     said = (payload or {}).get("state") or ""
-    ok = _ready.certifies(payload, head)
+    ok = _ready.certifies(payload, head, change)
     if said and not ok and said in ("integrated", "published"):
         echoed = str(payload.get("head") or "")
         if echoed and echoed != head and head.startswith(echoed):  # the right commit, abbreviated: not accepted

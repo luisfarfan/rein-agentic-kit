@@ -131,6 +131,10 @@ class TestPipedOutputIsByteIdenticalToBefore(ContextFixture):
             "  integration branch : unknown      no remote and no branch here; declare gate.integrationBranch\n"
             "  test selector      : unknown      the task gate runs the whole suite\n"
             "\n"
+            "  also unknown:\n"
+            "    - test evidence: `./ok.sh` is not a runner REIN reads: unless its output carries a known runner's "
+            "summary, rein gate and rein status exit 126 until gate.testEvidence is declared\n"
+            "\n"
         )
         self.assertEqual(
             result.stdout, expected,

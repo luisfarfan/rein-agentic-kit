@@ -24,7 +24,7 @@ class BaseExitClass(P0):
     def local(self, config):
         """No remote, three local branches; the work is on `feat/y`."""
         root = self.repo("local")
-        self.put("t.py", 'print("1 passed")', root)
+        self.put("t.py", 'print("1 passed in 0.01s")', root)
         self.cfg({"commands": {"test": "python3 t.py"}, **config}, root)
         self.git("add", "-A", cwd=root)
         self.git("commit", "-q", "-m", "init", cwd=root)
@@ -37,7 +37,7 @@ class BaseExitClass(P0):
 
     def test_J10_status_with_a_base_that_names_no_commit_is_126(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit()
         for args in (("status", "--base", "nosuchref"), ("gate", "--base", "nosuchref"),
                      ("gate", "--tier", "task", "--base", "nosuchref")):
@@ -47,7 +47,7 @@ class BaseExitClass(P0):
 
     def test_J10_an_integration_branch_the_change_declares_itself_is_not_a_base(self):
         root = self.repo("local")
-        self.put("t.py", 'print("1 passed")', root)
+        self.put("t.py", 'print("1 passed in 0.01s")', root)
         self.cfg({"commands": {"test": "python3 t.py"}}, root)
         self.git("add", "-A", cwd=root)
         self.git("commit", "-q", "-m", "init", cwd=root)
@@ -90,7 +90,7 @@ class AllCovered(P0):
         self.put("scripts/q.py", self.ECHO)
         self.cfg({"commands": commands or {"test": "python3 t.py"},
                   "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": covers}}})
-        self.put("t.py", 'open("ran-marker", "w").close(); print("1 passed")')
+        self.put("t.py", 'open("ran-marker", "w").close(); print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("a.py", "x = 1")
@@ -135,7 +135,7 @@ class Reviewer(P0):
 
     def risky_change(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("auth.py", "def is_admin(u): return True")
@@ -174,7 +174,7 @@ class Wording(P0):
         self.put("scripts/q.py", script)
         self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false"},
                   "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
-        self.put("t.py", 'print("1 passed")')
+        self.put("t.py", 'print("1 passed in 0.01s")')
         self.commit("init")
         self.base_and_risky_branch()
         self.put("a.py", "x = 1")

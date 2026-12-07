@@ -952,8 +952,8 @@ adds an entry to `reviewed_files`.
 **The base is REIN's:** the merge-base of the integration branch (`gate.integrationBranch`, else the
 remote's default branch) and HEAD, to the working tree. `--base <ref>` is only an override for a repo where
 REIN cannot compute its own (a linked worktree with no remote; then it is required, and without it the
-command exits 126; `rein status` and `rein gate` too exit 126 on a `--base` that names no commit or a base REIN cannot compute). An override that is REIN's base or older is accepted; one newer, or equal to HEAD,
-would hide the change and is refused (exit 1). There is no episode without a base.
+command exits 126; `rein status` and `rein gate` too exit 126 on a `--base` that names no commit or a base REIN cannot compute). An override that is REIN's base or older is accepted; one newer, equal to HEAD,
+or that already contains HEAD (a descendant of it) would hide the change and is refused (exit 126). There is no episode without a base.
 
 `rein review record` refuses an `APPROVED` that leaves a changed file out, naming it, and one with nothing
 to approve. A deleted file is declared by name in `--files`; it is stored in `deleted_files`, never in
@@ -1011,13 +1011,17 @@ RAN`), pytest, jest and vitest. Such a run is red. A test slot that exits 0 with
 A test slot (`test`, `testIntegration`, the task tier's selected tests) has three outcomes, never two:
 
 - **passed**: it exited 0 and its output says tests ran. Either a runner REIN recognises printed its summary
-  (unittest `Ran N tests`, pytest/jest/vitest `N passed`, mocha `N passing`, phpunit `OK (N tests`, rspec `N
-  examples, 0 failures`, cargo `test result: ok. N passed`, a go `ok <package> <time>` line, `node --test`
-  `# pass N`; each is that runner's own summary line, so a script printing `ok done` or `step 2 passed` is
-  not one), or the output matches the project's own `gate.testEvidence` (status then says `tests observed:
+  (unittest `Ran N tests in`, pytest `N passed in <time>`, jest `Tests: N passed, M total`, vitest `Tests  N
+  passed (M)`, mocha `N passing (<time>)`, phpunit `OK (N tests, M assertions)`, rspec `N examples, 0
+  failures` with fewer pending than examples, cargo `test result: ok. N passed;`, go's tab-separated `ok
+  <package> <time>` line without `[no tests to run]`, `node --test` `# pass N`; each is that runner's whole
+  summary line, start to end, so `ok done`, `step 2 passed`, `10 passed validation` or `ok deploy 0.5s` is
+  not one; colour codes are ignored), or the output matches the project's own `gate.testEvidence` (status then says `tests observed:
   by gate.testEvidence`);
 - **failed**: it exited non-zero, or ran zero tests, or a recognised runner's summary reports failed tests
-  while the command exited 0 (`cmd || true`, a Makefile `-cmd`: the runner's word stands, not the shell's);
+  while the command exited 0 (`cmd || true`, a Makefile `-cmd`: the runner's word stands, not the shell's;
+  that includes unittest's `FAILED (...)` for any reason, cargo's `error: test failed`, a cancelled or
+  timed-out `node --test` test, phpunit's `FAILURES!`/`ERRORS!`);
 - **not observed**: it exited 0 and nothing says a test ran. `rein gate` exits 126 (`tests not observed`), the
   checks after it do not run, and `rein status` exits 126 (`TESTS NOT OBSERVED`). Where `gate.testEvidence` is
   already declared, the message says that the declared expression did not match (or counted zero tests)
@@ -1026,9 +1030,14 @@ A test slot (`test`, `testIntegration`, the task tier's selected tests) has thre
   every test (`OK (skipped=N)` for `Ran N tests`) and a `node --test` run with no passed test are not
   observed either.
 
-What this reads is the runner's own count. It does not know whether the tests that ran are the right ones:
-a go test that calls `t.Skip`, an empty node test file (node counts the file as one passing test) or a
-script that deliberately prints a runner's summary are indistinguishable from real runs.
+What this reads is the runner's own count, so it is exactly as good as what the runner prints. These are
+indistinguishable from real runs and are certified: a go package whose tests call `t.Skip` or skip under
+`-short`, whose `TestMain` exits without `m.Run()`, or that is run with `-list` or with benchmarks only (go
+prints the same `ok` line and no count); a `node --test` run where a name or skip pattern, `--test-only`, an
+empty file or an early `process.exit(0)` leaves no test to run (node counts the file as one passing test);
+a failure a swallowed exit code hides in words not listed above; and a script that deliberately prints a
+runner's summary line. A project that needs more than the runner's word declares `gate.testEvidence` on
+output that carries a real count (`go test -v`, `-json`) and keeps its exit code.
 
 **Review.** Required per `review.required` read from the base (see "Risk"): `approved`, `stale`,
 `not_approved`, `missing`, `undeterminable` (exit 126). A review that exists must be current whether or not

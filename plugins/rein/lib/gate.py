@@ -360,9 +360,14 @@ def change_base(root: str, override: str = "", strict: bool = True) -> dict:
     if mine and chosen != mine and _gitcmd.run(root, "merge-base", "--is-ancestor", chosen, mine)[0] != 0:
         raise BaseRefused("--base %s is newer than the base REIN computes from %s (%s): a later base hides "
                           "what changed in between" % (override, branch, mine[:12]))
-    if chosen == resolve_commit(root, "HEAD") and (strict or not has_work(root)):
+    head = resolve_commit(root, "HEAD")
+    if chosen == head and (strict or not has_work(root)):
         raise CannotTell(CANNOT_TELL % ("--base %s names HEAD, so every commit of the change would count as "
                                         "history" % override))
+    if chosen != head and _gitcmd.run(root, "merge-base", "--is-ancestor", head, chosen)[0] == 0:
+        # A commit that descends from HEAD holds all of HEAD: as a base it is HEAD, by another name.
+        raise CannotTell(CANNOT_TELL % ("--base %s already contains HEAD, so every commit of the change would "
+                                        "count as history" % override))
     return {"sha": chosen, "given": True, "branch": branch, "start": False,
             "recordable": source == "no-start"}
 

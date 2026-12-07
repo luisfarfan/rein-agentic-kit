@@ -82,7 +82,7 @@ class Cli(unittest.TestCase):
         repo = os.path.join(self.tmp, "repo")
         os.makedirs(repo)
         with open(os.path.join(repo, "flow.config.json"), "w") as fh:
-            json.dump({"commands": {"lint": "true", "test": "echo 1 passed"}, "gate": {"env": {"X_DB": "x_{worktree}"}}}, fh)
+            json.dump({"commands": {"lint": "true", "test": "echo 1 passed in 0.01s"}, "gate": {"env": {"X_DB": "x_{worktree}"}}}, fh)
         res = self.rein("gate", repo)
         self.assertEqual(res.returncode, 0, res.stdout)
         entries = gate_log.read(os.path.join(self.tmp, "log", os.path.basename(gate_log.root_log_path(repo))))
