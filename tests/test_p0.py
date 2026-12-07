@@ -648,6 +648,17 @@ class TestsObserved(P0):
                 self.assertEqual(code, 0, out)
                 self.assertNotIn("NOT OBSERVED", out)
 
+    def test_H01_innocent_output_is_not_mistaken_for_a_runner(self):
+        import gate_run
+        for text in ("ok all good\n", "ok done now\n", "everything passed\n", "0 passed\n", "tests ok\n",
+                     "Ran tests\n", "OK\n", "# tests\n", "build ok in 3s\n"):
+            with self.subTest(text=text):
+                self.assertEqual(gate_run.tests_observed(text), "unrecognised")
+        for text in ("ok  \texample.com/x\t0.214s\n", "ok  \texample.com/x\t(cached)\n",
+                     "ok  \texample.com/x\t0.2s\tcoverage: 81.0% of statements\n"):
+            with self.subTest(text=text):
+                self.assertEqual(gate_run.tests_observed(text), "counted")
+
     def test_H01_the_integration_suite_is_held_to_the_same_rule(self):
         self.cfg({"commands": {"test": "echo Ran 1 test in 0.1s", "testIntegration": "echo all good"}})
         self.commit()

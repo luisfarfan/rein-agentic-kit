@@ -26,11 +26,17 @@ class Tree:
         self.files = files
 
     def __enter__(self) -> str:
-        """A git repository whose only commit is the base; `files` are the change (uncommitted)."""
+        """A git repository whose only commit is the base, published to an origin; `files` are the change
+        (uncommitted). With no remote REIN cannot tell the commits of a change from the history under them."""
         self.tmp = tempfile.TemporaryDirectory()
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", self.tmp.name, "init", "-q"], check=True)
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", self.tmp.name, "commit", "-q",
-                        "--allow-empty", "-m", "base"], check=True)
+        self.origin = tempfile.TemporaryDirectory()
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", self.tmp.name]
+        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        subprocess.run(["git", "init", "--bare", "-q", self.origin.name], check=True, capture_output=True)
+        subprocess.run([*git, "remote", "add", "origin", self.origin.name], check=True)
+        subprocess.run([*git, "push", "-q", "origin", "main"], check=True, capture_output=True)
+        subprocess.run([*git, "remote", "set-head", "origin", "main"], check=True)
         for rel, body in self.files.items():
             path = os.path.join(self.tmp.name, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -40,6 +46,7 @@ class Tree:
 
     def __exit__(self, *exc):
         self.tmp.cleanup()
+        self.origin.cleanup()
 
 
 CONFIRMED = ("BLOCKING: support/support-chat.component.ts:1898 expected: a newer send response is kept; "

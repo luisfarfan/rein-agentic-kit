@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import threading
 import time
 
@@ -29,15 +28,6 @@ _LOCK = threading.Lock()
 SLOT_FIELDS = ("outcome", "exitCode", "elapsedMs", "budgetSeconds", "command",
                "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence", "zeroTests",
                "zeroRunner", "testsObserved")
-
-
-def ship_state_path(repo_root: str, change: str) -> str:
-    """One file per change: `<root>/.rein/ship/<change>.json`. Lives here, not in the driver, so
-    `rein gate-log --change` can find the log without loading it; `ship_state.state_path` is this."""
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", change or "")
-    if name in ("", ".", ".."):
-        name = "_" + name
-    return os.path.join(repo_root, ".rein", "ship", name + ".json")
 
 
 def ship_log_path(state_file: str) -> str:

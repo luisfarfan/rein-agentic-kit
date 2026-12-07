@@ -371,7 +371,7 @@ class TestRebasedOntoAMovedBase(Repo):
         from test_gate_cli import PASSING, _Project
         with _Project(PASSING) as root:
             root = os.path.realpath(root)
-            write(root, "flow.config.json", json.dumps({"commands": {"test": "echo ok"},
+            write(root, "flow.config.json", json.dumps({"commands": {"test": "echo 1 passed"},
                                                         "gate": {"integrationBranch": "main"}}))
             git(root, "init", "-q", "-b", "main")
             git(root, "add", "-A")

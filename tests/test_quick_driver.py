@@ -671,9 +671,10 @@ CONFIG = {"commands": {"lint": LINT, "typecheck": TYPES, "test": SUITE, "testOne
 
 
 def _result(slot, outcome="ok", code=0, output="", command="cmd"):
-    # A test check that exits 0 with no output proves nothing (RED): a green test slot prints something.
+    # A test check that exits 0 with no output proves nothing (RED), and one whose output no runner summary
+    # accounts for is not observed (126): a green test slot prints the summary of the tests it ran.
     if not output and outcome == "ok" and slot in ("test", "testOne", "testIntegration"):
-        output = "ok"
+        output = "1 passed"
     return verify.CommandResult(slot, command, outcome != "not_invocable", outcome, code, [], 7,
                                 output=output)
 
@@ -809,6 +810,9 @@ class DoneCase(unittest.TestCase):
         self.write(".gitignore", ".rein/\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "base")
+        # The base is published, as in the worktree Orca made: with nothing to compare with REIN cannot tell
+        # a change from the history under it.
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
         code = subprocess.run(["git", "-C", self.ws, "rev-parse", "HEAD"],
                               capture_output=True, text=True).stdout.strip()
         if record:

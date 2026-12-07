@@ -367,7 +367,7 @@ _COUNTED = (
     re.compile(r"^OK \([1-9]\d* tests?\b", re.MULTILINE),
     re.compile(r"\b[1-9]\d* examples?, 0 failures"),
     re.compile(r"^test result: ok\. [1-9]\d* passed", re.MULTILINE),
-    re.compile(r"^ok[ \t]+\S+[ \t]+\S+", re.MULTILINE),
+    re.compile(r"^ok[ \t]+\S+[ \t]+(?:\(cached\)|\d+(?:\.\d+)?s)(?:[ \t]|$)", re.MULTILINE),  # go: ok <pkg> <time>
     re.compile(r"^(?:#|\u2139) tests [1-9]\d*\s*$", re.MULTILINE),
 )
 

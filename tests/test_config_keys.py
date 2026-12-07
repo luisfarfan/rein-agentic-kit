@@ -145,6 +145,7 @@ class Project(unittest.TestCase):
             fh.write("# plan\n\n- [ ] T001 do it\n  - Verification: `true`\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "c")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")  # published: the work is what is not on it
 
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.repo, env=self.env, capture_output=True, check=True)

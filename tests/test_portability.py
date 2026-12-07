@@ -183,7 +183,7 @@ class TestTaskGateEndToEnd(Repo):
         self.assertIn("src/lib.rs", res.stdout)  # the log says why the whole suite ran
 
     def test_the_reason_is_in_the_json_report(self):
-        self.project({"commands": {"test": "echo ok", "testOne": "echo {target}"}})
+        self.project({"commands": {"test": "echo 1 passed", "testOne": "echo {target}"}})
         res = self.rein("gate", self.root, "--tier", "task", "--base", "main", "--json")
         report = json.loads(res.stdout)["report"]
         self.assertEqual(report["affected"]["mode"], "full")
@@ -728,7 +728,7 @@ class TestStatusRejectsUnknownOptions(Repo):
 
     def setUp(self):
         super().setUp()
-        self.config(commands={"test": "echo ok"})
+        self.config(commands={"test": "echo 1 passed"})
         self.commit("base")
         self.rein("gate", self.root)
 
@@ -799,11 +799,15 @@ class TestGateAndStatusSeeZeroTests(Repo):
                 test = payload["report"]["results"]["test"]
                 self.assertEqual((test["zeroTests"], test["zeroRunner"]), (True, "other"))
 
-    def test_an_unknown_runner_that_exits_zero_is_a_pass_and_the_fact_is_false(self):
+    def test_an_unknown_runner_that_exits_zero_is_not_observed_and_the_fact_is_false(self):
+        """H01: not a pass (126, outcome not_observed), and not a zero-test run either: nothing says how many ran."""
         self.project("all fine\n")
         code, payload = self.gate()
-        self.assertEqual(code, 0)
-        self.assertIs(payload["report"]["results"]["test"]["zeroTests"], False)
+        self.assertEqual(code, 126, payload)
+        test = payload["report"]["results"]["test"]
+        self.assertEqual(test["outcome"], "not_observed", payload)
+        self.assertIs(test["zeroTests"], False)
+        self.assertIn("tests not observed: test", payload["decision"]["reason"])
 
     def test_a_warning_that_says_not_found_is_not_a_zero_test_run(self):
         self.project("warning: optional plugin not found: foo\n12 passed\n")
@@ -841,7 +845,7 @@ class TestGateAndStatusSeeZeroTests(Repo):
         self.assertIn("ran no test", self.rein("status", self.root).stdout)
 
     def test_status_still_stands_on_a_gate_that_ran_tests(self):
-        self.project("all fine\n")
+        self.project("3 passed\n")
         self.gate()
         result = json.loads(self.rein("status", self.root, "--json").stdout)
         self.assertEqual(result["verification"]["state"], "passed")

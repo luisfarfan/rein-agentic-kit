@@ -24,7 +24,7 @@ import gate_run  # noqa: E402
 
 
 def _log(slot, code=0):
-    return "echo %s >> order.log; echo ok; exit %d" % (slot, code)
+    return "echo %s >> order.log; echo 1 passed; exit %d" % (slot, code)
 
 
 class GateRunCase(unittest.TestCase):

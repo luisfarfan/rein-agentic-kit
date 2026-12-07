@@ -101,11 +101,16 @@ class TestQuickRecord(unittest.TestCase):
             self.assertEqual((record["repo"], why), ("r", ""))
 
 
-def _change(root):
-    """A repo with one commit and an uncommitted `a.py`: the change a review covers. Returns the base sha."""
+def _change(root, origin):
+    """A repo with one commit, published to the bare repository `origin` (with no remote REIN cannot tell the
+    change from the history under it), and an uncommitted `a.py`: the change a review covers. Returns the
+    base sha."""
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
-    for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "base"]):
+    subprocess.run(["git", "init", "--bare", "-q", origin], capture_output=True, env=env, check=True)
+    for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "base"],
+                 ["remote", "add", "origin", origin], ["push", "-q", "origin", "main"],
+                 ["remote", "set-head", "origin", "main"]):
         subprocess.run(["git", "-C", root, *args], capture_output=True, env=env, check=True)
     with open(os.path.join(root, "a.py"), "w", encoding="utf-8") as fh:
         fh.write("print(1)\n")
@@ -116,9 +121,9 @@ def _change(root):
 class TestReviewEpisode(unittest.TestCase):
     def test_the_episode_carries_rein_version_and_the_keys_a_reader_needs(self):
         """Schema 3: the content and mode of each file, the base and head, the deletions, one state hash."""
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as origin:
             root = os.path.realpath(root)
-            base = _change(root)
+            base = _change(root, origin)
             ep = gate.record_review(root, "demo", "APPROVED", ["a.py"], [], "rev", base=base)
             with open(ep["path"], encoding="utf-8") as fh:
                 on_disk = json.load(fh)
@@ -139,9 +144,9 @@ class TestReviewEpisode(unittest.TestCase):
                     "reviewed_state_hash", "findings", "timestamp_utc", "base", "head", "deleted_files"]))
 
     def test_an_episode_without_it_is_still_read(self):
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as origin:
             root = os.path.realpath(root)
-            base = _change(root)
+            base = _change(root, origin)
             ep = gate.record_review(root, "demo", "APPROVED", ["a.py"], [], "rev", base=base)
             with open(ep["path"], encoding="utf-8") as fh:
                 data = json.load(fh)

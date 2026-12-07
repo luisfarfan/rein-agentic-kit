@@ -85,7 +85,7 @@ class B1RealVerificationInTheDriver(ShipCase):
         os.makedirs(path, exist_ok=True)
         env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                    GIT_COMMITTER_EMAIL="t@t")
-        for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "base"],
+        for args in (["init", "-q", "-b", "develop"], ["commit", "-q", "--allow-empty", "-m", "base"],
                      ["update-ref", "refs/remotes/origin/develop", "HEAD"]):
             subprocess.run(["git", "-C", path, *args], capture_output=True, env=env, check=True)
         with open(os.path.join(path, ".git", "info", "exclude"), "a", encoding="utf-8") as fh:

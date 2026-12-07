@@ -140,7 +140,7 @@ class Project(unittest.TestCase):
                         REIN_GATE_LOG_DIR=os.path.join(self.tmp, "gatelog"), HOME=self.tmp)
 
     def cmd(self, label, code=0):
-        return "echo %s >> %s; echo ok; exit %d" % (label, self.log, code)
+        return "echo %s >> %s; echo 1 passed; exit %d" % (label, self.log, code)
 
     def init(self, commands, gate_cfg=None):
         os.makedirs(self.root)
@@ -188,7 +188,7 @@ class Project(unittest.TestCase):
 
     def selective(self):
         """Commands whose affected-test strategy selects the tests a change reaches."""
-        return dict(self.plain(), testOne="echo one {target} >> %s; echo ok" % self.log)
+        return dict(self.plain(), testOne="echo one {target} >> %s; echo 1 passed" % self.log)
 
 
 class AlwaysRun(Project):
