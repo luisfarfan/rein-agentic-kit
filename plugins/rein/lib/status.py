@@ -121,7 +121,9 @@ def _verification(root: str, tree: str, reqs: list, cfg: dict, digest: str) -> d
     states = {c["state"] for c in checks}
     reasons = {"failed": "failed (%s)", "setup": "could not run (%s)", "no_tests": "ran no test",
                "missing": "no result on this tree", "owed": "not a runnable command: owed, nothing can stand for it",
-               "unobserved": "exited 0 but nothing says a test ran (unrecognised runner): declare gate.testEvidence"}
+               "unobserved": ("exited 0, and the declared gate.testEvidence did not match its output (or counted "
+                              "zero tests)" if "testEvidence" in (cfg.get("gate") or {}) else
+                              "exited 0 but nothing says a test ran (unrecognised runner): declare gate.testEvidence")}
     problems = ["%s: %s" % (c["id"], reasons[c["state"]] % c.get("outcome") if "%s" in reasons[c["state"]]
                             else reasons[c["state"]]) for c in checks if c["state"] in reasons]
     if last_unexplained is not None and float(last_unexplained.get("at") or 0) >= last_green:
@@ -154,8 +156,12 @@ def _certify(root: str, change: str, base_sha: str, head: str, verification: dic
     said = (payload or {}).get("state") or ""
     ok = _ready.certifies(payload, head)
     if said and not ok and said in ("integrated", "published"):
-        said += " for %s, not for this head %s" % (
-            str(payload["head"])[:12] if payload.get("head") else "a change by name (it echoed no head)", head[:12])
+        echoed = str(payload.get("head") or "")
+        if echoed and echoed != head and head.startswith(echoed):  # the right commit, abbreviated: not accepted
+            said += "; its head must be the full 40-character sha, not %s" % echoed
+        else:
+            said += " for %s, not for this head %s" % (
+                echoed[:12] if echoed else "a change by name (it echoed no head)", head[:12])
     for c in covered:
         c.update(state="certified" if ok else "not_observed",
                  reason="certifier: %s" % (said if said else "unreachable (%s)" % (why or "no state")))

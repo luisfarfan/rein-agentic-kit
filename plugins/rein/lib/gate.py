@@ -35,6 +35,12 @@ EPISODE_DIR = ".rein/reviews"
 EPISODE_SCHEMA = 3
 VERDICTS = ("APPROVED", "CHANGES_REQUESTED")
 IMPLEMENTER = "implementer"
+
+
+def is_implementer(name) -> bool:
+    """Whether a reviewer's name is the word `implementer`, in any case and with any padding. Paraphrases
+    ("the implementer", "impl") are not detected: who reviewed is declared, not verified."""
+    return str(name or "").strip().casefold() == IMPLEMENTER
 SEVERITIES = ("BLOCKING", "IMPORTANT", "SUGGESTION")
 DEFAULT_SEVERITY = "IMPORTANT"
 
@@ -413,7 +419,7 @@ def record_review(
         raise ValueError(f"verdict must be one of {VERDICTS}, got {verdict!r}")
     if not reviewer.strip():
         raise ValueError("reviewer must be named -- an anonymous verdict cannot be attributed")
-    if reviewer.strip() == IMPLEMENTER:
+    if is_implementer(reviewer):
         raise ValueError(f"reviewer cannot be {IMPLEMENTER!r}: no agent approves its own implementation")
     if not files:
         raise ValueError("reviewed_files cannot be empty -- declare what you actually inspected")
@@ -552,7 +558,7 @@ def check_review(root: str, change: str = "", base: str = "", bound: bool = Fals
     if episode.get("verdict") != "APPROVED":
         problems.append(f"verdict is {episode.get('verdict')!r}")
     actor = (episode.get("reviewer_actor") or "").strip()
-    if not actor or actor == IMPLEMENTER:
+    if not actor or is_implementer(actor):
         problems.append(f"reviewer_actor is {actor!r}")
 
     root = os.path.abspath(root)
@@ -725,11 +731,14 @@ def decide_gate(report: dict, review: dict = None, require_review: bool = False,
 
     if unobserved:
         # Exit 0 from a runner nothing here can read: not a pass, and not a failure of the code either.
-        return _verdict(GATE_SETUP, EXIT_SETUP,
-                        "tests not observed: %s exited 0 and nothing in its output says a test ran -- declare "
-                        "gate.testEvidence (a regular expression the runner's summary of the tests it ran "
-                        "matches)" % ", ".join(unobserved),
-                        setup, failed, passed, ignored)
+        if any((results[slot] or {}).get("evidenceDeclared") for slot in unobserved):
+            reason = ("tests not observed: %s exited 0, and the declared gate.testEvidence did not match its "
+                      "output (or counted zero tests)" % ", ".join(unobserved))
+        else:
+            reason = ("tests not observed: %s exited 0 and nothing in its output says a test ran -- declare "
+                      "gate.testEvidence (a regular expression the runner's summary of the tests it ran "
+                      "matches)" % ", ".join(unobserved))
+        return _verdict(GATE_SETUP, EXIT_SETUP, reason, setup, failed, passed, ignored)
 
     if (report or {}).get("treeChanged"):
         # The checks ran on a tree that moved under them: they judged neither the one before nor the one after.

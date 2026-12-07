@@ -130,5 +130,103 @@ class AllCovered(P0):
         self.assertEqual(self.rein("gate", "--only", "lint")[0], 126)
 
 
+class Reviewer(P0):
+    """J12: `Implementer` in any case, or padded, is the implementer."""
+
+    def risky_change(self):
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("t.py", 'print("1 passed")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("auth.py", "def is_admin(u): return True")
+        self.commit("risky")
+
+    def record(self, reviewer):
+        return self.rein("review", "record", "--change", "demo", "--verdict", "APPROVED", "--reviewer", reviewer,
+                         "--files", "auth.py")
+
+    def test_J12_the_implementer_cannot_review_under_any_spelling_of_the_word(self):
+        self.risky_change()
+        for reviewer in ("implementer", "Implementer", "IMPLEMENTER", " implementer ", "\timplementer\n"):
+            with self.subTest(reviewer=reviewer):
+                code, out = self.record(reviewer)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("implementer", out)
+        self.assertEqual(self.rein("review", "check", "--change", "demo")[0], 1)
+
+    def test_J12_another_reviewer_is_recorded(self):
+        self.risky_change()
+        self.assertEqual(self.record("codex-auditor")[0], 0)
+        self.assertEqual(self.rein("review", "check", "--change", "demo")[0], 0)
+
+    def test_J12_a_recorded_episode_whose_actor_is_the_implementer_in_any_case_is_not_an_approval(self):
+        import gate
+        self.assertTrue(gate.is_implementer("Implementer"))
+        self.assertTrue(gate.is_implementer("  IMPLEMENTER "))
+        self.assertFalse(gate.is_implementer("implementation-reviewer"))
+        self.assertFalse(gate.is_implementer(""))
+
+
+class Wording(P0):
+    """J13: the message says what is wrong, not what was already done."""
+
+    def certified(self, script):
+        self.put("scripts/q.py", script)
+        self.cfg({"commands": {"test": "python3 t.py", "testIntegration": "false"},
+                  "gate": {"certifier": {"command": ["python3", "scripts/q.py"], "covers": ["testIntegration"]}}})
+        self.put("t.py", 'print("1 passed")')
+        self.commit("init")
+        self.base_and_risky_branch()
+        self.put("a.py", "x = 1")
+        self.commit("a")
+        self.assertEqual(self.rein("gate")[0], 0)
+
+    def test_J13_an_abbreviated_head_is_refused_and_the_message_says_to_echo_the_full_sha(self):
+        self.certified('import json, sys\nargs = sys.argv[1:]\n'
+                       'print(json.dumps({"state": "integrated", "head": args[args.index("--head") + 1][:12]}))\n')
+        code, out = self.status()
+        self.assertEqual(code, 1, out)
+        self.assertIn("full 40-character sha", out)
+        self.assertNotIn("not for this head", out)
+        self.assertNotIn("integrated for", out)
+        head = self.git("rev-parse", "HEAD").strip()
+        self.assertIn(head[:12], out)
+
+    def test_J13_another_commit_is_still_another_commit(self):
+        self.certified('import json\nprint(json.dumps({"state": "integrated", "head": "0" * 40}))\n')
+        code, out = self.status()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not for this head", out)
+
+    def runner(self, line, evidence=None):
+        self.cfg({"commands": {"test": "make test"}, **({"gate": {"testEvidence": evidence}} if evidence else {})})
+        self.put("Makefile", "test:\n\t@echo \"%s\"" % line)
+        self.commit()
+
+    def test_J13_declared_evidence_that_did_not_match_says_so_and_does_not_ask_to_declare_it(self):
+        self.runner("specs skipped", "^ALL SPECS GREEN$")
+        for args in (("gate",), ("status",)):
+            code, out = self.rein(*args)
+            self.assertEqual(code, 126, (args, out))
+            self.assertIn("declared gate.testEvidence did not match", out)
+            self.assertNotIn("declare gate.testEvidence", out)
+
+    def test_J13_declared_evidence_that_counted_zero_says_so(self):
+        self.runner("suite finished: 0 specs executed", r"suite finished: (\d+) specs executed")
+        for args in (("gate",), ("status",)):
+            code, out = self.rein(*args)
+            self.assertEqual(code, 126, (args, out))
+            self.assertIn("declared gate.testEvidence", out)
+            self.assertIn("counted zero", out)
+            self.assertNotIn("declare gate.testEvidence", out)
+
+    def test_J13_undeclared_evidence_still_tells_the_user_to_declare_it(self):
+        self.runner("suite finished: 7 specs executed")
+        for args in (("gate",), ("status",)):
+            code, out = self.rein(*args)
+            self.assertEqual(code, 126, (args, out))
+            self.assertIn("declare gate.testEvidence", out)
+
+
 if __name__ == "__main__":
     unittest.main()

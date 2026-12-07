@@ -392,6 +392,9 @@ OUTCOME_NOT_OBSERVED = "not_observed"
 NOT_OBSERVED = ("the test command exited 0, but nothing in its output says a test ran (a runner REIN does not "
                 "recognise, or one that skipped every test): for another runner declare gate.testEvidence, a "
                 "regular expression its summary of the tests it ran matches")
+NOT_OBSERVED_DECLARED = ("the test command exited 0, but the declared gate.testEvidence did not match its output "
+                         "(or counted zero tests): nothing says a test ran -- fix the expression, or what the "
+                         "runner prints")
 REPORTED_FAILURE = "the runner reported failed tests, and the command exited 0 anyway (its exit code is swallowed)"
 
 
@@ -506,7 +509,8 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
                 entry["testsObserved"] = tests_observed(res.output, evidence)
                 if entry["testsObserved"] == "unrecognised":
                     entry["outcome"] = OUTCOME_NOT_OBSERVED
-                    entry["error"] = NOT_OBSERVED
+                    entry["evidenceDeclared"] = evidence is not None
+                    entry["error"] = NOT_OBSERVED_DECLARED if evidence is not None else NOT_OBSERVED
             if zero and (zero != "other" or slot not in TEST_SLOTS):
                 entry["outcome"] = _verify.OUTCOME_PROVES_NOTHING
                 entry["error"] = ("the test command printed nothing: it proves no test ran" if zero == "silent"
