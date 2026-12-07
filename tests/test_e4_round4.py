@@ -287,6 +287,30 @@ class Round6(test_p0.P0):
         self.assertEqual(affected.hidden_edits(root), ["auth.py"])
         self.assertNotEqual(self.rein("status", cwd=root)[0], 0)
 
+    def test_audit6_a_nested_repository_git_cannot_read_gives_no_identity(self):
+        import gate_cache
+        root = self.local()
+        dep = os.path.join(root, "vendor")
+        os.makedirs(dep)
+        self.git("init", "-q", cwd=dep)
+        self.put("vendor/dep.py", "VALUE = 1", root)
+        self.assertTrue(gate_cache.tree_state(root))
+        with open(os.path.join(dep, ".git", "index"), "wb") as fh:
+            fh.write(b"not an index")
+        self.assertEqual(gate_cache.tree_state(root), "")
+
+    def test_audit6_a_hidden_name_is_read_literally(self):
+        import affected
+        root = self.local()
+        self.put("a?.py", "x = 1", root)
+        self.put("a-.py", "x = 2", root)
+        self.git("add", "-A", cwd=root)
+        self.git("commit", "-q", "-m", "names", cwd=root)
+        self.git("update-index", "--assume-unchanged", "a?.py", cwd=root)
+        self.assertEqual(affected.hidden_edits(root), [])
+        self.put("a?.py", "x = 2", root)
+        self.assertEqual(affected.hidden_edits(root), ["a?.py"])
+
 
 if __name__ == "__main__":
     unittest.main()

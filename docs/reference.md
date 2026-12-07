@@ -1056,9 +1056,12 @@ A full gate run with `--no-render` on a project that asks for a rendered verific
 says `this run could not be recorded` and `rein status` finds no evidence of it. A tracked file hidden from git
 (`update-index --assume-unchanged` or `--skip-worktree`) is still part of the tree's identity and of the change:
 an edit to it (content, mode, or the file replaced by something else) is classified for risk and must be
-reviewed like any other; the files a sparse checkout leaves out are not edits. An untracked repository inside
+reviewed like any other; where `core.sparseCheckout` is on, a
+skip-worktree file that is absent is taken as left out by the sparse checkout, not as deleted (its absence still
+moves the tree's identity, and a committed deletion is classified like any other). An untracked repository inside
 the tree (a clone dropped into it, not a submodule) is part of the tree's identity, HEAD and working tree; its
-files are not classified for risk, because they are not part of this repository's change.
+files are not classified for risk, because they are not part of this repository's change, what it ignores is
+left out as in the outer tree, and when git cannot read it the tree has no identity (status cannot tell).
 
 **Review.** Required per `review.required` read from the base (see "Risk"): `approved`, `stale`,
 `not_approved`, `missing`, `undeterminable` (exit 126). A review that exists must be current whether or not

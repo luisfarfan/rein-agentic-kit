@@ -138,7 +138,9 @@ def snapshot(root: str):
                 # git lists an untracked directory as one entry only when it is a repository of its own (a
                 # clone dropped into the tree): its files are code the checks may load, so its own state counts.
                 nested = snapshot(path.rstrip("/")) if _is_repo_root(path.rstrip("/")) else None
-                h.update(b"nested:" + (nested["state"] if nested else "<unreadable>").encode())
+                if not nested:
+                    return None  # a repository git cannot read: no attestation is better than a fixed word
+                h.update(b"nested:" + nested["state"].encode())
                 if nested:
                     files.update({name.rstrip("/") + "/" + k: v for k, v in nested["files"].items()})
                     files[name.rstrip("/") + "/HEAD"] = nested["head"]

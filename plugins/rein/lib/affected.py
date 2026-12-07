@@ -670,16 +670,19 @@ def hidden_edits(root: str) -> list:
         raise RuntimeError("git ls-files failed (exit %d)" % code)
     # A sparse checkout marks every file it leaves out skip-worktree: absent there is not a deletion.
     sparse = _gitcmd.run(root, "config", "--bool", "core.sparseCheckout")[1].strip() == "true"
-    for entry in raw.split("\0"):
-        tag, name = entry[:1], entry[2:]
-        if not name or not (tag.islower() or tag == "S"):
-            continue
+    flagged = [(e[:1], e[2:]) for e in raw.split("\0") if e[2:] and (e[:1].islower() or e[:1] == "S")]
+    index = {}  # read once, by exact name: a pathspec would read `a?.py` as a pattern
+    if flagged:
+        for line in _gitcmd.run(root, "ls-files", "--stage", "-z")[1].split("\0"):
+            meta, _, path = line.partition("\t")
+            if path:
+                index[path] = meta.split()[:2]
+    for tag, name in flagged:
         present = os.path.lexists(os.path.join(root, name))
         if not present and sparse and tag in ("S", "s"):
             continue
         path = os.path.join(root, name)
-        staged = _gitcmd.run(root, "ls-files", "--stage", "-z", "--", name)[1].split("\0")[0]
-        mode, held = (staged.split()[:2] + ["", ""])[:2]
+        mode, held = (index.get(name, []) + ["", ""])[:2]
         if not present or not held:
             out.append(name)
         elif os.path.islink(path) or mode == "120000":  # a link is its text, never what it points at
@@ -689,6 +692,6 @@ def hidden_edits(root: str) -> list:
         elif not os.path.isfile(path):  # a FIFO, a device, a directory where the file was
             out.append(name)
         elif (mode == "100755") != bool(os.stat(path).st_mode & 0o111) or (
-                _gitcmd.run(root, "hash-object", "--", name)[1].strip() != held):
+                _gitcmd.run(root, "hash-object", "--", "./" + name)[1].strip() != held):
             out.append(name)
     return out
