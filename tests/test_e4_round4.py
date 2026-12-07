@@ -398,6 +398,27 @@ class Round8(test_p0.P0):
         os.makedirs(os.path.join(outer, "empty"))
         self.assertEqual(len({first, second, third, gate_cache.tree_state(root)}), 4)
 
+    def test_audit9_a_link_is_where_it_resolves_not_only_its_text(self):
+        import gate_cache
+        root = self.local()
+        outer = os.path.join(self.work, "outer")
+        for name, value in (("a1", "1"), ("a2", "2")):
+            os.makedirs(os.path.join(outer, name))
+            self.put("%s/dep.py" % name, "VALUE = " + value, outer)
+        ptr, fptr = os.path.join(self.work, "ptr"), os.path.join(self.work, "fptr")
+        os.symlink(os.path.join(outer, "a1"), ptr)
+        os.symlink(os.path.join(outer, "a1", "dep.py"), fptr)
+        os.symlink(ptr, os.path.join(outer, "latest"))  # a link whose text never changes
+        os.symlink(fptr, os.path.join(outer, "current.py"))
+        os.symlink(outer, os.path.join(root, "vendor"))
+        first = gate_cache.tree_state(root)
+        os.remove(ptr)
+        os.symlink(os.path.join(outer, "a2"), ptr)
+        second = gate_cache.tree_state(root)
+        os.remove(fptr)
+        os.symlink(os.path.join(outer, "a2", "dep.py"), fptr)
+        self.assertEqual(len({first, second, gate_cache.tree_state(root)}), 3)
+
     def test_N3_a_gate_on_a_tree_with_no_identity_certifies_nothing(self):
         root = self.local()
         dep = os.path.join(root, "vendor")

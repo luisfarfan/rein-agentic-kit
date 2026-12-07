@@ -996,7 +996,7 @@ required here still blocks. A `[full]` line that is not a command is OWED and no
 every submodule (recursively), the state of an untracked repository inside the tree, the content of a tracked
 file git was told not to look at, and the content behind a symlink that resolves outside the root: a tracked
 link, an untracked one, or a tracked path that is a link in the working tree only; every entry
-of that outside directory is named (a link with where it leads), and links inside it are followed, each
+of that outside directory is named (a link with its text and with where it resolves), and links inside it are followed, each
 directory read once. An outside directory of more than 2000 files is not read: the tree then has no identity and `rein
 status` cannot tell (exit 126), as with an untracked link to a parent of the repository. A full `rein gate` on a tree with no identity
 exits 126 too (`the tree has no identity REIN can take`): what ran cannot be bound to a tree. Where `rein status` finds hidden tracked files that differ from the commit it names them: the evidence is

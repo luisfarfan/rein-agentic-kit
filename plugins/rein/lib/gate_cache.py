@@ -69,6 +69,12 @@ NO_IDENTITY = ("the tree has no identity REIN can take: a repository inside it t
                "to a directory outside it with more than %d files" % EXTERNAL_DIR_CAP)
 
 
+def _where(real: str, target: str) -> bytes:
+    """A resolved path, relative to `target` when it is inside it (the same tree elsewhere hashes the same)."""
+    inside = real == target or real.startswith(target + os.sep)
+    return os.fsencode(os.path.relpath(real, target) if inside else real)
+
+
 def _external_digest(target: str) -> str:
     """The content of what an outside symlink points at: a file's bytes, or a directory's files; "" when
     it is too large to say (undeterminable), `<missing>` when it is not there. Links inside it are followed
@@ -87,8 +93,8 @@ def _external_digest(target: str) -> str:
             # Every directory entry is named, with where it leads when it is a link: one that is not walked
             # (its target was read already) still says which directory it is.
             h.update(os.path.relpath(path, target).encode("utf-8", "replace") + b"/\0")
-            if os.path.islink(path):
-                h.update(b"link:" + os.fsencode(os.readlink(path)) + b"\0")
+            if os.path.islink(path):  # its text, and where it ends up after every link on the way
+                h.update(b"link:" + os.fsencode(os.readlink(path)) + b"\0" + _where(real, target) + b"\0")
             if real not in visited:  # a loop, or a second way into the same directory
                 visited.add(real)
                 kept.append(name)
@@ -99,9 +105,10 @@ def _external_digest(target: str) -> str:
                 return ""
             path = os.path.join(folder, name)
             h.update(os.path.relpath(path, target).encode("utf-8", "replace") + b"\0")
+            real = os.path.realpath(path)
             if os.path.islink(path):
-                h.update(b"link:" + os.fsencode(os.readlink(path)) + b"\0")
-            h.update(_file_digest(os.path.realpath(path)).encode("utf-8") + b"\0")
+                h.update(b"link:" + os.fsencode(os.readlink(path)) + b"\0" + _where(real, target) + b"\0")
+            h.update(_file_digest(real).encode("utf-8") + b"\0")
     return h.hexdigest()
 
 
