@@ -126,5 +126,24 @@ class Unborn(test_p0.P0):
         self.assertEqual(self.status()[0], 126)
 
 
+class Audit4(unittest.TestCase):
+    def test_F1_a_very_long_line_does_not_stall_the_recognisers(self):
+        import time
+        for unit in ("1 passed, ", "1 failed, "):
+            started = time.monotonic()
+            self.assertEqual(gate_run.tests_observed(unit * 60000), "unrecognised")
+            self.assertFalse(gate_run.reported_failure(unit * 60000))
+            self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(gate_run.tests_observed("x" * 5000 + "\n3 passed in 0.10s\n"), "counted")
+
+    def test_F3_an_answer_naming_a_change_nobody_asked_about_certifies_nothing(self):
+        import integration_ready as ready
+        answer = {"state": "integrated", "head": "a" * 40, "change": "other"}
+        self.assertFalse(ready.certifies(answer, "a" * 40))
+        self.assertFalse(ready.certifies(answer, "a" * 40, "mine"))
+        self.assertTrue(ready.certifies(dict(answer, change="mine"), "a" * 40, "mine"))
+        self.assertTrue(ready.certifies({"state": "integrated", "head": "a" * 40}, "a" * 40, "mine"))
+
+
 if __name__ == "__main__":
     unittest.main()

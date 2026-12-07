@@ -589,7 +589,6 @@ def cmd_review(argv: list[str]) -> int:
             print(f"refused to record: {exc}")
             return 1
         if episode["verdict"] == "APPROVED":
-            _gate.clear_named_start(root)  # an independent reviewer has now seen this base
             _status.settle_start(root, change)
         print(f"recorded {episode['verdict']} for {episode['change'] or '(change)'} -> {episode['path']}")
         print(f"  reviewed {len(episode['reviewed_files'])} file(s), state hash {episode['reviewed_state_hash'][:16]}...")

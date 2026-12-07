@@ -1063,8 +1063,9 @@ agent can name a commit that comes after its own risky commit, and that commit i
 naming is never silent and never self-serving. The gate that records the start prints `base: the start of work
 was named with --base (<sha>). REIN cannot verify who named it or why: nothing committed up to that commit was
 judged` and does not move the start in that same run. The named commit is kept in `refs/rein/start-named`, and
-every `rein status` repeats that line (`review.namedNote` in `--json`), also after the start has moved, until an
-independent review of a change in that repository is APPROVED. If the recorded start stops being an ancestor of
+every `rein status` repeats that line (`review.namedNote` in `--json`), also after the start has moved and
+after any review is approved: a review judges the work after the named commit, never what was committed up to it.
+The line stays for as long as that ref exists; deleting it is the repository owner's decision, not REIN's. If the recorded start stops being an ancestor of
 HEAD (an amend or a rebase of it), a start has to be named again, with the same note. Whoever decides on a
 `rein status` from such a repository reads that line; a remote, or a branch off the integration branch, is what
 removes the need for anybody's word.

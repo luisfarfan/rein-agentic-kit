@@ -331,7 +331,7 @@ def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dic
         review["baseNote"] = ("base: the start of work recorded in %s (%s) -- no upstream reference exists, so "
                               "REIN did not compute it" % (_gate.START_REF, base_sha[:12]))
     named = _gate.named_start(root)
-    if named and review["state"] != "approved":
+    if named:  # no review clears it: a review judges the work after that commit, not what came before
         review["namedNote"] = _gate.NAMED_NOTE % named[:12]
     review_ok = review["state"] == "approved" or (review["state"] == "missing" and not review["required"])
     if "undeterminable" in (verification["state"], review["state"]):

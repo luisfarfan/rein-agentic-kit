@@ -254,7 +254,8 @@ def start_of_work(root: str) -> str:
 def record_start(root: str, sha: str, named: bool = False) -> bool:
     """Point `refs/rein/start` at `sha`: the commit the work in a repository with no upstream started from.
     `named`: somebody chose it with `--base`. REIN cannot verify that choice, so it is also kept in
-    `refs/rein/start-named`, where it stays (whatever the start does next) until a review is approved."""
+    `refs/rein/start-named`, where it stays whatever the start does next: a later review judges the work
+    after it, never what was committed up to it."""
     if _gitcmd.run(root, "update-ref", "-m", "rein: start of work", START_REF, sha)[0] != 0:
         return False
     if named:
@@ -263,18 +264,14 @@ def record_start(root: str, sha: str, named: bool = False) -> bool:
 
 
 def named_start(root: str) -> str:
-    """The commit somebody named as the start of work and no approved review has followed; "" when none."""
+    """The commit somebody named as the start of work; "" when nobody did."""
     code, out = _gitcmd.run(root, "rev-parse", "--verify", "--quiet", NAMED_REF + "^{commit}")
     return out.strip() if code == 0 else ""
 
 
-def clear_named_start(root: str) -> None:
-    _gitcmd.run(root, "update-ref", "-d", NAMED_REF)
-
-
 NAMED_NOTE = ("base: the start of work was named with --base (%s). REIN cannot verify who named it or why: "
-              "nothing committed up to that commit was judged. This note stays until an independent review "
-              "of a change here is approved")
+              "nothing committed up to that commit was judged, and no review of later work covers it. "
+              "This note stays for as long as %s exists" % ("%s", NAMED_REF))
 
 
 def _own_base(root: str) -> tuple:

@@ -300,7 +300,7 @@ def certifies(payload, head, change=""):
     and one that names another change than the one asked about is not an answer to the question."""
     return (isinstance(payload, dict) and payload.get("state") in ("integrated", "published")
             and bool(head) and payload.get("head") == head
-            and (not change or payload.get("change") in (None, change)))
+            and payload.get("change") in (None, change))
 
 
 def fetch(root, branch):

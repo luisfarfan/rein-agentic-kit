@@ -89,7 +89,7 @@ judges the tree against the same list (reference, "Evidence status").
   (`refs/rein/start`), judges everything since it, and moves it forward only to a clean commit whose
   `rein status` is 0. 2.5.2 judged such a repo from HEAD. REIN cannot verify the commit that is named:
   what was committed up to it is not judged, and `rein status` says so (`named with --base ... REIN
-  cannot verify`) until an independent review is approved there. With a single commit, commit the work
+  cannot verify`) from then on: no later review covers what came before that commit. With a single commit, commit the work
   first and name the first commit.
 - A test command that exits 0 must show that tests ran. REIN reads unittest, pytest, jest, vitest,
   mocha, phpunit, rspec, cargo, go and `node --test`; for any other runner declare

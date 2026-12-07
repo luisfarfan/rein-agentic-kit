@@ -408,13 +408,22 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 def _plain(output) -> str:
     """The output as a person reads it: no colour codes (a runner colours its summary when CI forces it),
-    no carriage returns. Every pattern here is linear in it: a line start, then spaces and tabs only."""
+    no carriage returns."""
     return _ANSI.sub("", output).replace("\r", "") if isinstance(output, str) else ""
+
+
+SUMMARY_LINE_MAX = 400
+
+
+def _summaries(output) -> str:
+    """The lines short enough to be a runner's summary. The counted patterns backtrack over a line's repeated
+    `N word, ` groups, so the time they take grows with the square of the line: a bounded line bounds it."""
+    return "\n".join(line for line in _plain(output).split("\n") if len(line) <= SUMMARY_LINE_MAX)
 
 
 def reported_failure(output) -> bool:
     """Whether a recognised runner's own summary says a test failed."""
-    text = _plain(output)
+    text = _summaries(output)
     return any(p.search(text) for p in _REPORTED_FAILURE)
 
 
@@ -427,12 +436,12 @@ def _all_skipped(text: str) -> bool:
 def tests_observed(output, evidence=None) -> str:
     """`counted` when a recognised runner's summary says tests ran, `declared` when the project's own
     `gate.testEvidence` matches, else `unrecognised`."""
-    text = _plain(output)
+    text = _summaries(output)
     counted = any(p.search(text) for p in _COUNTED) or any(  # rspec: examples that ran, not pending ones
         int(m.group(1)) > int(m.group(2) or 0) for m in _RSPEC.finditer(text))
     if counted and not _all_skipped(text):
         return "counted"
-    return "declared" if _declared.tests_evidenced(evidence, text) else "unrecognised"
+    return "declared" if _declared.tests_evidenced(evidence, _plain(output)) else "unrecognised"
 
 
 CAUSE_TAIL_LINES = 4

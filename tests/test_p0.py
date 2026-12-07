@@ -548,7 +548,8 @@ class ReviewBase(P0):
         self.assertEqual(code, 0, out)
         code, out = self.rein("status", cwd=root)
         self.assertEqual(code, 0, out)
-        self.assertNotIn("named with --base", out)  # an independent reviewer has seen the base
+        # Audit 4, F2: the review judged the work after the named commit, not what was committed up to it.
+        self.assertIn("named with --base (%s). REIN cannot verify" % start[:12], out)
         self.assertEqual(self.git("rev-parse", "refs/rein/start", cwd=root).strip(),
                          self.git("rev-parse", "HEAD", cwd=root).strip())  # reviewed and green: now history
 
