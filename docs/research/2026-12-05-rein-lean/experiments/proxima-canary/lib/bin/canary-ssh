@@ -1,0 +1,24 @@
+#!/bin/sh
+# Stands for `ssh git@github.com <git-upload-pack|git-receive-pack> 'owner/repo.git'`: serves the
+# bare repositories under $CANARY_REMOTES instead. It never starts ssh and never opens a socket.
+log="${CANARY_REMOTES:-/nonexistent}/../ssh.log"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o|-p|-i|-l|-F|-c|-J) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+host=${1:-}; shift || :
+cmd="$*"
+[ "$host" = "git@github.com" ] || { echo "canary-ssh: refusing host '$host'" >&2; exit 255; }
+[ -d "${CANARY_REMOTES:-}" ] || { echo "canary-ssh: CANARY_REMOTES is not set" >&2; exit 255; }
+op=${cmd%% *}
+path=${cmd#* }
+path=${path#\'}; path=${path%\'}
+case "$op" in git-upload-pack|git-receive-pack) ;; *) echo "canary-ssh: refusing '$op'" >&2; exit 255 ;; esac
+case "$path" in luisfarfan/proxima-*.git) ;; *) echo "canary-ssh: refusing path '$path'" >&2; exit 255 ;; esac
+name=${path#luisfarfan/}
+[ -d "$CANARY_REMOTES/$name" ] || { echo "canary-ssh: no remote $name" >&2; exit 255; }
+echo "$op $name" >> "$log"
+exec git "${op#git-}" "$CANARY_REMOTES/$name"

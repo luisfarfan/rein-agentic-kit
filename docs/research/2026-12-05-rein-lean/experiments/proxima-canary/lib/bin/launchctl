@@ -1,0 +1,8 @@
+#!/bin/sh
+# The hooks only ask whether the queue's launchd job is installed (`launchctl print gui/<uid>/com.proxima.integration-api`).
+# The canary has no launchd: it answers "installed" for exactly that question and refuses everything else.
+echo "launchctl $*" >> "${CANARY_REMOTES:-/dev/null}/../launchctl.log"
+case "$1 $2" in
+  "print gui/"*) case "$2" in gui/*/com.proxima.integration-api) exit 0 ;; esac ;;
+esac
+exit 1

@@ -140,13 +140,27 @@ the execution engine); repos migrate one by one.
   `ship.riskyPaths` becomes `review.riskyPaths`. `tracker`, `commands.testAffected`,
   `gate.angularIterationMax` and `worktree.enabled`/`prefix` are deleted. All are configuration
   errors now, so a repo that is not migrated stops with exit 126 and a message naming the fix.
+- Angular repos (proxima-admin, proxima-hub and proxima-pos declare `gate.affected: "angular"` today):
+  2.5.2 followed the TypeScript and component-resource graph, so editing a service also ran the specs
+  of the components that import it. 3.0 with nothing declared runs only the sibling spec of a changed
+  file (and the whole `test` command for a template, a stylesheet or a file with no spec): a task gate
+  no longer reaches transitive dependents. Certification is not weaker (the full run once per
+  integrated candidate is the certifier's), but the iteration loop is. Migrate each of these repos with
+  `gate.affected: "full"`, or with its own command that reproduces the graph; do not migrate one on
+  the default selection. Measured in `experiments/proxima-canary/RESULTS.md`.
 - `gate.certifier`, `gate.integrationBranch` and `review.*` are read from the base commit: a
   migration takes effect once it is merged to the integration branch.
 - Certifier hook: `rein status` calls `<gate.certifier.command> status <change> --head <sha>` and counts
   a covered check only when the JSON answer says `integrated`/`published` and carries `"head": "<that
-  sha>"`. Engineering's hook must accept `--head` and report the state of that commit (is it contained in
-  what the queue integrated or published), echoing it in `head`; until it does, a covered check reads
-  `certifier: integrated for a change by name`, not observed, exit 1.
+  sha>"`. Engineering's branch `rein-3-contract` implements it in the queue and in `candidate-handoff.py`:
+  `head` of the answer is the reviewed commit the queue or the pin recorded, never the argument, and
+  `integrated` for an asked commit needs the proof of that exact candidate (a recorded CI run, the
+  candidate reachable from origin/develop); the 2.5.2 form `status <change>` answers as before. The
+  per-repo hook scripts that pass `--head` are in Engineering's `docs/rein-3/hooks/`, not applied to
+  any repo yet. Against a hook that ignores `--head`, a covered check reads `certifier: integrated for
+  a change by name`, not observed, exit 1.
+- On the integrated head, `rein status` stands: the check is certified, and the review the queue
+  required stays valid when what entered the base is the reviewed content itself.
 - Execution engine: 3.0 sets only `REIN_EXEC_REPORT`, `REIN_EXEC_FRESH`, `REIN_EXEC_QUEUE_TIMEOUT`
   and `REIN_EXEC_RUN_TIMEOUT` (no `PROXIMA_EXEC_*` mirror). The engine must read `REIN_EXEC_*`.
 - Review episodes are schema 3 (sha256 and git mode per file, deleted files). The queue on

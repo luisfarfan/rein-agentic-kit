@@ -1,0 +1,10 @@
+name: CI
+on:
+  push:
+    branches: [develop, 'verification/**']
+jobs:
+  Verify:
+    runs-on: [self-hosted, m5-ci]
+    steps:
+      - name: Upload unit verification inputs
+        run: echo canary
