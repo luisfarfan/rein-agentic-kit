@@ -675,7 +675,9 @@ def engine_env(w, extra=None):
     return env
 
 
-ENGINE_CONFIG = lambda cfg: {"commands": {"lint": f"python3 {ENGINE} run --profile iteration -- sh -c 'echo lint-ok'"},
+ENGINE_CONFIG = lambda cfg: {"commands": {"lint": f"python3 {ENGINE} run --profile iteration -- sh -c 'echo lint-ok'",
+                                          # a full gate with no test command is 126 (it shows nothing about the tests)
+                                          "test": "echo 1 passed in 0.01s"},
                              "gate": {"integrationBranch": "develop", "execution": {"slots": {"lint": "report"}, "queueTimeoutSeconds": 30}}}
 
 
@@ -686,7 +688,7 @@ def x1a(w):
     log = sorted((w.run.workdir / "rein-gate-log").rglob("*.jsonl")) if (w.run.workdir / "rein-gate-log").exists() else []
     reports = sorted(w.dir.glob("**/*report*.json")) + sorted(Path(w.run.workdir / "rein-state").rglob("*report*.json"))
     ok = done.code == 0 and "queue_timeout" not in done.text and "admission_error" not in done.text
-    return dict(setup="REIN 3.0 `rein gate` with lint = `execution_engine.py run --profile iteration -- ...` and gate.execution.slots.lint = report",
+    return dict(setup="REIN 3.0 `rein gate` with lint = `execution_engine.py run --profile iteration -- ...`, gate.execution.slots.lint = report and a stand-in test command",
                 expected="REIN sets REIN_EXEC_*; the engine reads them, runs the payload and writes the report REIN requires: gate exit 0",
                 observed=f"gate exit {done.code}: {' | '.join(done.text.strip().splitlines()[-3:])[:230]}", ok=ok)
 
