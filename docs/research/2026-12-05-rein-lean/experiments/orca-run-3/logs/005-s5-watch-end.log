@@ -1,0 +1,4 @@
+FINISHED s5-ask: audit approved; delivery reviewed (not integrated yet)
+tasks: T001 done
+rein3-ship-canary: delivery reviewed (not integrated yet): 3b1a142da4e7 is not in origin/main (e83e53e4cbf0)
+  evidence: rein status /Users/luisfarfan/orca/workspaces/rein3-ship-canary/s5-ask --change s5-ask

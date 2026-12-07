@@ -1,0 +1,50 @@
+14:06:54
+T001's worker (ctx_db0f05a86236): stopped
+T002's worker (ctx_f94736bebd8b): stopped
+cancelled s6-two: nothing was approved and no worktree was removed. `rein done s6-two` closes it (worktrees with work that is not integrated stay)
+cancel rc=0
+14:07:07
+== procs after
+(end procs)
+== terminals after
+term_de04ebf9 rein ship s6-two /Users/luisfarfan/Developer/sandbox/rein3-ship-canary None
+== /Users/luisfarfan/orca/workspaces/rein3-ship-canary/s6-two
+?? calc/lists.py
+?? tests/test_lists.py
+c6e7f1c chore: s6 plan, two repos
+status: /Users/luisfarfan/orca/workspaces/rein3-ship-canary/s6-two (change s6-two)
+  tree     : ede84888709d  head c6e7f1c123a4
+  verification: missing
+    lint               no result on this tree
+    test               no result on this tree
+    verify#1           no result on this tree  python3 -m unittest tests.test_lists
+    no gate evidence is recorded for this tree; lint: no result on this tree; test: no result on this tree; verify#1: no result on this tree
+  review      : not required (no declared risk and no risky path)
+  not judged: rein3-quick-canary -- the plan names repos no root was given for (rein status <root> <root>...)
+=> evidence is missing or stale
+  note: The base is HEAD, the recorded start of work: only the uncommitted work is judged.
+  note: Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline certified it. Git-ignored files, the process environment, installed toolchains and external services are not part of a tree's identity. A declared certifier is asked, never assumed.
+status rc=
+== /Users/luisfarfan/orca/workspaces/rein3-quick-canary/s6-two
+?? calc/strs.py
+?? tests/test_strs.py
+8863e09 feat(auth): add is_guest
+status: /Users/luisfarfan/orca/workspaces/rein3-quick-canary/s6-two (change s6-two)
+  tree     : 9d89a1c40259  head 8863e0954a73
+  verification: missing
+    lint               no result on this tree
+    test               no result on this tree
+    no gate evidence is recorded for this tree; lint: no result on this tree; test: no result on this tree
+  review      : not required (no declared risk and no risky path)
+=> evidence is missing or stale
+  note: The base is HEAD, the recorded start of work: only the uncommitted work is judged.
+  note: Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline certified it. Git-ignored files, the process environment, installed toolchains and external services are not part of a tree's identity. A declared certifier is asked, never assumed.
+  note: A review binds the files it declares and the changed files; an interaction with code the reviewer did not declare as context and that lies outside the plan Paths is covered only by the certification of the composed candidate. This is not a guarantee of semantic validity.
+status rc=
+FINISHED s6-two: audit none: the run was cancelled (`rein ship <change> --cancel`)
+tasks: T001 cancelled, T002 cancelled
+  evidence: rein status /Users/luisfarfan/orca/workspaces/rein3-quick-canary/s6-two --change s6-two
+  evidence: rein status /Users/luisfarfan/orca/workspaces/rein3-ship-canary/s6-two --change s6-two
+watch-once rc=0
+rein ship --cancel: s6-two already finished (audit cancelled); `rein done s6-two` closes it
+cancel-again rc=1

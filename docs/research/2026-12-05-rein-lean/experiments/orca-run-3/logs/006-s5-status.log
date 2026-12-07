@@ -1,0 +1,10 @@
+status: /Users/luisfarfan/orca/workspaces/rein3-ship-canary/s5-ask (change s5-ask)
+  tree     : ffa0d56b357d  head 3b1a142da4e7
+  verification: passed
+    lint               passed
+    test               passed
+    verify#1           passed  python3 -m unittest tests.test_temp
+  review      : approved coverage=covered
+=> evidence stands for this tree
+  note: Everything REIN records is a local attestation: it says what ran here, on this tree, not that a pipeline certified it. Git-ignored files, the process environment, installed toolchains and external services are not part of a tree's identity. A declared certifier is asked, never assumed.
+  note: A review binds the files it declares and the changed files; an interaction with code the reviewer did not declare as context and that lies outside the plan Paths is covered only by the certification of the composed candidate. This is not a guarantee of semantic validity.

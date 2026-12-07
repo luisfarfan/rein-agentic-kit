@@ -1,0 +1,3 @@
+QUESTION /Users/luisfarfan/orca/workspaces/rein3-quick-canary/quick-add-a-pure-function-clamp-x-lo q1
+question: product: Cuando clamp(x, lo, hi) recibe lo > hi, ¿debe lanzar ValueError o intercambiar las cotas (swap) y seguir? Haré lo que respondas.
+answer with: rein quick answer /Users/luisfarfan/orca/workspaces/rein3-quick-canary/quick-add-a-pure-function-clamp-x-lo "<text>"
