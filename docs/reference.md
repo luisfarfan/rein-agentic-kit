@@ -64,7 +64,10 @@ rein watch <change> [--root <plan repo>] [--once | --timeout <seconds>] [--skip 
                  # FINISHED (audit result, task statuses, delivery per repo and the worktree to run
                  # `rein status` on) or STOPPED (driver not running), then exits 0. A question with no
                  # driver alive says so, with the command that resumes it. `--once` with nothing pending
-                 # prints RUNNING (phase, tasks, the same per-repo lines) and exits 1. Untimed, the whole wait costs no model turn. Whether its exit
+                 # prints RUNNING (phase, tasks, the same per-repo lines) and exits 1; when the driver recorded
+                 # its pid and is gone it prints STOPPED and exits 0 instead. A watcher started after the
+                 # driver died says STOPPED within two polls (a driver never seen and with no recorded pid
+                 # gets a two-minute startup grace). Untimed, the whole wait costs no model turn. Whether its exit
                  # resumes an agent is the host's contract (SHIP-WATCH.md). Nothing is hidden across restarts.
                  # --timeout (0 < seconds <= 300): WAITING/exit 0 after that polling window,
                  # followed by a `status:` line per automatic capacity wait (nothing to answer).
@@ -733,6 +736,14 @@ checkout (`CLAUDE.local.md`, local `.claude/rules/`) does not reach it. The brie
 worktree"), `rein context` flags them (`LOCAL ONLY`), and a Ship run says so once per repo in its log. REIN copies
 nothing: commit the rule files workers must follow. Orca's own worktree setup script may copy more; REIN cannot see
 that, and only counts what the base ref holds.
+
+**How a Ship worker waits for you.** The ship driver is a program, not an agent, and Orca answers a worker whose
+coordinator is not an agent at work with a notice to decide by itself, seconds after it asks. The worker's brief
+therefore says that this notice is not your answer and how to wait for it (`orca orchestration ask --resume
+<messageId>`, then `orca orchestration check`, until a `Re: Question` arrives); your `rein answer` reaches it as that
+reply. A worker that ignores the brief and finishes anyway leaves a question nobody waits for: its gate is dropped
+and `rein answer` says there is nothing pending. Observed on Orca 1.4.280; Quick uses REIN's own `quick ask` and is
+not affected.
 
 **Question class.** The worker prefixes its question: `orca orchestration ask --question "<class>: <text>"` (Quick:
 `rein quick ask "<class>: <text>"`), with `operational` (environment, tooling, how to run something), `scope` (what is
