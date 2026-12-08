@@ -323,3 +323,40 @@ sh docs/research/2026-12-05-rein-lean/experiments/proxima-canary/run.sh \
 ```
 
 Informes y registros crudos: `docs/research/2026-12-05-rein-lean/experiments/`.
+
+## 13. Después de la certificación: un falso verde encontrado al publicar
+
+El candidato `16918ba` entró a `main` como `86397d6` y se etiquetó `rein--v3.0.0`. La corrida de publicación
+de esa etiqueta no publicó nada: su job de tests en Linux con Python 3.9 falló en
+`test_C6_a_tracked_file_under_dot_rein_is_part_of_the_tree`, y los jobs de build y de PyPI se saltaron. El
+mismo commit había pasado el CI dos veces, así que parecía una prueba inestable. No lo era.
+
+**El fallo, que es del runtime.** `rein status` no escribe en el repositorio: le da a git una copia privada de
+`.git/index`. La copia se hacía con `shutil.copyfile` y quedaba con la hora de la copia. Git sólo confía en
+los metadatos de un archivo cuando el archivo es más viejo que el índice; si se escribió en el mismo segundo,
+compara el contenido. Con una copia fechada después, un archivo rastreado editado **con el mismo tamaño** en
+el **mismo segundo** en que se escribió el índice real se veía sin cambios, y `rein status` respondía
+`evidence stands` (exit 0) para un árbol cuyo contenido había cambiado. `rein gate` lee el índice real y no
+estaba afectado. Existe desde que existe `rein status` (`468eff0`); las auditorías 3 a 13 y las rondas E4 no
+lo encontraron. Hace falta una edición a velocidad de máquina (un agente o un script que commitea y reescribe
+enseguida); una persona no llega a hacerlo en un segundo.
+
+**La corrección.** La copia conserva la hora del índice original, leída del mismo descriptor del que se
+copian los bytes (`plugins/rein/lib/status.py`, `read_only_git`). Git decide entonces igual que sobre el
+índice real. `tests/test_p0.py::test_C7_...` lo reproduce de forma determinista: en esta Mac falla 3 de 3
+veces con el código de `86397d6` y pasa 3 de 3 con la corrección.
+
+**Verificación.**
+
+- Suite completa en el worktree con la corrección: `Ran 2422 tests in 900.147s`, `OK (skipped=9)` (macOS,
+  Python 3.13). Linux con Python 3.9 y 3.12: el CI del PR de la corrección.
+- Revisión independiente, una ronda acotada a este cambio: **APPROVED**
+  (`docs/research/2026-12-05-rein-lean/experiments/AUDIT-3.0-14.md`). Un menor: la prueba nueva se salta, en
+  vez de fallar, si una máquina no logra escribir dos archivos y el índice dentro de un segundo en cinco
+  intentos. No verificó Linux ni Python 3.9.
+- No se repitieron E4, Orca real ni la suite en un checkout separado sobre este commit. El canario con
+  Engineering corrió sobre `86397d6`, antes de la corrección: 56 de 56 y 266 pruebas de Engineering con
+  `rein-3-contract` en `6503ac37`.
+
+**Etiqueta.** `rein--v3.0.0` apuntaba a `86397d6` y no llegó a publicar nada (PyPI no tiene 3.0.0). Se mueve
+al commit de `main` que incluye esta corrección; la versión sigue siendo 3.0.0.

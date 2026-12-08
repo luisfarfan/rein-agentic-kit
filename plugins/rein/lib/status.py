@@ -256,7 +256,11 @@ def read_only_git(root: str):
     """Git, for the length of the block, can neither take optional locks nor refresh `root`'s real index.
 
     `git status` and `git diff` rewrite `.git/index` when a file's stat info changed but not its content.
-    That is harmless to the tree and still a write, so `root` gets a private copy of the index instead."""
+    That is harmless to the tree and still a write, so `root` gets a private copy of the index instead.
+
+    The copy keeps the time the index was written. Git trusts a file's stat info only when the file is older
+    than the index, and reads the content of one written in the same second; a copy stamped "now" would make
+    every entry look older, and an edit of the same size in that second would go unseen."""
     saved = os.environ.get("GIT_OPTIONAL_LOCKS")
     scratch, key = "", os.path.realpath(root)
     try:
@@ -265,8 +269,12 @@ def read_only_git(root: str):
         index = index.strip() if code == 0 else ""
         if index and os.path.isfile(index):
             scratch = tempfile.mkdtemp(prefix="rein-status-")
-            shutil.copyfile(index, os.path.join(scratch, "index"))
-            _gitcmd.PRIVATE_INDEX[key] = os.path.join(scratch, "index")
+            private = os.path.join(scratch, "index")
+            with open(index, "rb") as src, open(private, "wb") as dst:
+                written = os.fstat(src.fileno())  # of the very bytes copied: git replaces the index by rename
+                shutil.copyfileobj(src, dst)
+            os.utime(private, ns=(written.st_atime_ns, written.st_mtime_ns))
+            _gitcmd.PRIVATE_INDEX[key] = private
         yield
     finally:
         if saved is None:
