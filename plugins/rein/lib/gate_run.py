@@ -24,6 +24,7 @@ import inspect
 import json
 import os
 import re
+import sys
 import time
 from typing import Callable
 
@@ -122,6 +123,24 @@ def read_plan(root: str, resolved: dict, change: str = "", base_cfg=None, base: 
         return _plan.no_plan(change, "", _config_keys.problem(resolved))
     doc = _plan.read_plan(root, change=change, configured=configured)
     return with_base_plan(root, doc, base) if base and doc["path"] else doc
+
+
+def run_labels(doc: dict, change: str = "", task: str = "") -> dict:
+    """What an admitted check is told the run is for (gate_execution.labels). The change: the one named
+    (`--change`), else the plan's own `# Change:` header; never a guess such as the directory name. The
+    task: the one named (`--task`), unless the plan read here has no such task, which leaves it ""."""
+    doc = doc or {}
+    if not change and doc.get("exists"):
+        try:
+            with open(doc["path"], encoding="utf-8", errors="replace") as fh:
+                change = _plan.change_name_from_text(fh.read())
+        except OSError:
+            change = ""
+    if task and doc.get("exists") and task not in {t.get("id") for t in doc.get("tasks") or []}:
+        print("gate: the plan at %s has no task %s: REIN_EXEC_TASK is left empty" % (doc["path"], task),
+              file=sys.stderr)
+        task = ""
+    return _execution.labels(change, task)
 
 
 def with_base_plan(root: str, doc: dict, base: str) -> dict:
@@ -475,7 +494,8 @@ def cause_of(entry: dict) -> str:
 
 def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], env: dict = None,
               run: Callable = _verify.run_one, history_repo: str = "",
-              skipped: dict = None, prepare: str = "", resolved: dict | None = None) -> dict:
+              skipped: dict = None, prepare: str = "", resolved: dict | None = None,
+              labels: dict | None = None) -> dict:
     """Run `[(slot, command, configured)]` in order; after the first slot that is not ok, skip the rest.
 
     `timeout_for(slot, configured)` is each slot's budget. A slot whose outcome is anything but
@@ -489,7 +509,10 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
 
     The tree is identified after `prepare` and again after the last check. The report carries
     `treeState` and `head` when they are the same; when they are not it carries `treeChanged` and the
-    files that changed during the run, and no `treeState`: the run is evidence for neither tree."""
+    files that changed during the run, and no `treeState`: the run is evidence for neither tree.
+
+    `labels` (gate_execution.labels) go to each admitted check, never into `env`: they name the run, and
+    the evidence (`envDigest`) does not depend on them."""
     results: dict = {}
     stopped_by = ""
     unprepared = ""  # why gate.prepare failed, once it did
@@ -505,7 +528,8 @@ def run_steps(root: str, steps: list, timeout_for: Callable[[str, str], float], 
             except ValueError as exc:
                 return _verify.CommandResult(slot, configured, False, _verify.OUTCOME_NOT_INVOCABLE,
                                              None, [], 0, error=str(exc), executed_command=command)
-            extra.update(execution=execution, execution_slot=execution_slot)
+            extra.update(execution=execution, execution_slot=execution_slot,
+                         labels=labels or _execution.labels())
         return call_with(run, slot, command, root, budget,
                          configured=configured, env=env or None, **extra)
 

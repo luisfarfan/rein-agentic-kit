@@ -179,6 +179,7 @@ rein gate        # ✅ did they PASS — 0 green · 1 the code is wrong · 126 t
                  # --keep-policy keeps it. --require-review also demands a current APPROVED review (--change).
                  # rein gate [root] [--only id,id] [--timeout <seconds>] [--json] [--no-render]
                  #           [--repo <name>] [--env-root <plan repo>] [--change <name>] [--base <ref>]
+                 #           [--task <id>]  (labels the run for gate.execution: REIN_EXEC_TASK; selects nothing)
                  #           [--render <evidence.json>] [--browser-tools <t1,t2>] [--url <dev-server url>]
                  # A malformed gate.alwaysRun / gate.areas / gate.certifier / gate.testEvidence, or a value of
                  # the wrong type anywhere in flow.config.json, is exit 126 naming the key (in every command
@@ -446,6 +447,21 @@ command already invokes one managed job and propagates its outcome. REIN then se
 `verification` only when the plan's Verification commands are suitable for
 direct admission. Use `report` for this slot if those commands already each run
 one managed job. Keep any project-local runner scripts in `gate.protected`.
+
+Every admitted command, in either form, also gets two labels that say what the run
+is for. They decide nothing in REIN and are never part of the gate's env evidence
+(`env`, `envDigest`); an unadmitted command does not get them. Both are always set,
+to `""` when the gate does not know them, so a runner reads them unconditionally
+(a value inherited from the caller is replaced):
+
+| Variable | Value |
+|---|---|
+| `REIN_EXEC_CHANGE` | the plan change: `--change <name>`, else the plan's own `# Change:` header; `""` with neither (never the directory name) |
+| `REIN_EXEC_TASK` | the plan task (`T003`): `rein gate --task <id>`, which `rein ship` passes to each task's gate; `""` without it, or when the plan read here has no such task (a note on stderr) |
+
+`--task` must look like a plan task id (`T` and 1-4 digits; exit 2 otherwise). It
+selects no check: `--tier task` still chooses what runs. Where no plan is readable
+(a worker worktree of another repo), the id the caller gave is passed on.
 
 The runner writes a JSON report with `state`, `exit_code`, `queue_s` and `run_s`.
 A queue timeout returns `queue_timeout` with exit 75 and zero execution time. A

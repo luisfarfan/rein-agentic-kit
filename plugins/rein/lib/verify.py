@@ -367,7 +367,7 @@ def _communicate(proc, timeout, cancel):
 def run_one(
     slot: str, command: str, cwd: str, timeout: float = DEFAULT_TIMEOUT, configured: str | None = None,
     env: dict | None = None, execution: object = None, execution_slot: str = "", cancel=None,
-    fresh: bool = False,
+    fresh: bool = False, labels: dict | None = None,
 ) -> CommandResult:
     """Actually invoke `command` in `cwd` via the shell, once, with a hard timeout.
 
@@ -384,6 +384,8 @@ def run_one(
 
     `env`, when given, is laid over this process's environment (a worktree's
     `gate.env`, see gate_env); without it the command inherits it unchanged.
+
+    `labels` (gate_execution.labels: the plan change and task) reach an admitted command only.
     """
     configured_cmd = command if configured is None else configured
     started = time.monotonic()
@@ -407,7 +409,7 @@ def run_one(
             if admitted:
                 folder = resources.enter_context(tempfile.TemporaryDirectory(prefix="rein-execution-"))
                 report = Path(folder) / "result.json"
-                invocation, budget_env = admitted.invocation(command, timeout, report)
+                invocation, budget_env = admitted.invocation(command, timeout, report, labels)
                 env = {**(env or {}), **budget_env}
                 watchdog += admitted.queue_seconds + _execution.WATCHDOG_GRACE
 

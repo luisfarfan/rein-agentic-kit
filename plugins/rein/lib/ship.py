@@ -781,7 +781,7 @@ def _gate_process(argv: list, timeout: float, cancel=None):
 def default_gate_runner(path: str, timeout: float = 900.0, *,
                         repo: str = "", env_root: str = "", tier: str = "", base: str = "",
                         cancel=None, keep_policy: bool = False, defer_full_test: bool = False,
-                        change: str = "") -> tuple:
+                        change: str = "", task: str = "") -> tuple:
     """`rein gate <path> --json --timeout <s> [--change <name>]`, with this process's Python and this checkout's bin.
 
     `timeout` is the per-command budget `rein gate` gives each configured command;
@@ -794,6 +794,8 @@ def default_gate_runner(path: str, timeout: float = 900.0, *,
     argv = [sys.executable, BIN, "gate", path, "--json", "--timeout", "%g" % timeout]
     if change:  # a plan.path with {change} cannot be read without it (exit 126)
         argv += ["--change", change]
+    if task:  # labels the run for gate.execution (REIN_EXEC_TASK); selects nothing
+        argv += ["--task", task]
     if repo:
         argv += ["--repo", repo]
     if env_root:
@@ -2153,7 +2155,8 @@ class _Driver:
             if no_base:
                 return sd.GateVerdict(task_id, 126, no_base, dispatch_id)
             try:
-                code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, change=self.state.change, **tier)
+                code, out = call_with(runner, path, timeout, repo=repo, env_root=root, cancel=cancel, change=self.state.change,
+                                      task=task_id, **tier)
             except OSError as exc:
                 code, out = 126, "gate could not run: %s" % exc
             gate_code = code  # the gate's own: the Verification and the guard may change `code`
