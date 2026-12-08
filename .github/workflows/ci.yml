@@ -39,4 +39,5 @@ jobs:
           ln -s "$RUNNER_TEMP/pytest-env/bin/pytest" "$RUNNER_TEMP/pytest-bin/pytest"
           export PATH="$RUNNER_TEMP/pytest-bin:$PATH"
           command -v pytest  # without it the tests would be skipped and this step would pass
-          python3 -m unittest tests.test_check_evidence -v
+          # discover, as the suite runs: the module imports helpers that live beside it in tests/
+          python3 -m unittest discover -s tests -p 'test_check_evidence.py' -v

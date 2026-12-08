@@ -54,7 +54,7 @@ class CheckEvidence(ShipCase):
         task = drv.state.tasks["T001"]
         task.status, task.dispatch_id = "gating", "d1"
         task.verification = "`pytest -q -p no:cacheprovider %s`" % ("test_gate.py" if same else "test_check.py")
-        drv.gate_runner = lambda p, timeout=None, **kw: ship.default_gate_runner(p, 60)
+        drv.gate_runner = lambda p, timeout=None, **kw: ship.default_gate_runner(p, 60, **kw)
         with mock.patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "1"}), \
                 mock.patch.object(ship, "run_task_verification", REAL_VERIFICATION), \
                 mock.patch.object(ship._guard, "run_guard", side_effect=lambda fn, *a, **kw: ([], "")):
