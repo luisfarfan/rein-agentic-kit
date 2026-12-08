@@ -1,0 +1,368 @@
+{
+  "audit_allowed": [
+    [
+      "claude",
+      "sonnet"
+    ]
+  ],
+  "audit_base": "d954a38bf0497466980bc055325674fa4795f331",
+  "audit_basis": "normal:preferred",
+  "audit_dispatch": "",
+  "audit_excluded": [],
+  "audit_guard_before": {
+    "bases": {
+      "~/orca/workspaces/rein3-ship-canary/s5p-ask": "origin/main"
+    },
+    "config": {
+      "~/orca/workspaces/rein3-ship-canary/s5p-ask": {
+        "files": {},
+        "patterns": [
+          "flow.config.json",
+          "conftest.py",
+          "*/conftest.py",
+          "pytest.ini",
+          "*/pytest.ini",
+          "tox.ini",
+          "*/tox.ini",
+          "vitest.config.*",
+          "*/vitest.config.*",
+          "jest.config.*",
+          "*/jest.config.*",
+          "playwright.config.*",
+          "*/playwright.config.*",
+          "karma.conf.*",
+          "*/karma.conf.*"
+        ]
+      }
+    },
+    "outside": {
+      "~/Developer/sandbox/rein3-ship-canary": {
+        "head": "d954a38bf0497466980bc055325674fa4795f331",
+        "paths": {
+          ".rein/ship/archive/alpha.gates.jsonl": "c82709757de6ad8603eabb560ceff4e9c7b763a9",
+          ".rein/ship/archive/alpha.json": "a282fb9376fcf1e2159a83510032563bd3bb7db1",
+          ".rein/ship/beta.json": "61191dfa2fb39c87c77135c14761bee5253bdba0"
+        },
+        "refs": [
+          "31f4ba4eb6898f051519186497c2b1a75ddec13f",
+          "3b1a142da4e7cfaa5847eebaa16da9a520d05ed8",
+          "add9239a956a68d38e17e6c6a7e990acaacc5e6d",
+          "c6e7f1c123a42cc51b2fae59b31ecb78f52673f7",
+          "d954a38bf0497466980bc055325674fa4795f331"
+        ]
+      }
+    }
+  },
+  "audit_guard_held": {},
+  "audit_identity": "reported",
+  "audit_observed": {
+    "dispatch": "ctx_4116812bec3f",
+    "episode": "~/orca/workspaces/rein3-ship-canary/s5p-ask/.rein/reviews/20261207T224515Z-s5p-ask/episode.json",
+    "reviewed_state_hash": "03e74f7d3ce7a15a0b17781d8177ea997472215debc436f0df47708d4a0baad4",
+    "reviewer": "audit-c4681351cfd04f25",
+    "verdict": "APPROVED"
+  },
+  "audit_requested": "claude/sonnet",
+  "audit_result": "approved",
+  "audit_reviewed": true,
+  "audit_root": "~/orca/workspaces/rein3-ship-canary/s5p-ask",
+  "audit_rounds": 0,
+  "audit_start_basis": "normal:preferred",
+  "audit_started_at": 0.0,
+  "audit_starting": "",
+  "audit_strict": true,
+  "audit_token": "<REDACTED>",
+  "certification_deferred": {},
+  "change": "s5p-ask",
+  "change_bases": {
+    "rein3-ship-canary": "d954a38bf0497466980bc055325674fa4795f331"
+  },
+  "changed_files": [
+    "rein3-ship-canary/calc/names.py",
+    "rein3-ship-canary/tests/test_names.py"
+  ],
+  "deferred_unrun": {},
+  "delivery": "reviewed",
+  "delivery_heads": {
+    "rein3-ship-canary": "31f4ba4eb6898f051519186497c2b1a75ddec13f"
+  },
+  "delivery_repos": {
+    "rein3-ship-canary": {
+      "detail": "approved; no integration handoff",
+      "state": "reviewed"
+    }
+  },
+  "driver_pid": 11533,
+  "extra_audit_rounds": 0,
+  "fix_round_base": {},
+  "gates": {},
+  "implementer_agents": [
+    "claude"
+  ],
+  "integration_bases": {},
+  "launched_agents": [
+    "claude"
+  ],
+  "owner_decisions": [
+    {
+      "answer": "Last, First: show the surname first, then a comma and a space, then the first name (for example Lovelace, Ada).",
+      "class": "product",
+      "gate": "gate_62142dee453e",
+      "kind": "question",
+      "question": "product: Must display_name(first, last) show the name as \"First Last\" or \"Last, First\" (surname first)?",
+      "task_id": "T001"
+    }
+  ],
+  "paused": false,
+  "pending_changed_files": [],
+  "pending_findings": [],
+  "pending_gates": [],
+  "pending_verdict": {},
+  "phase": "done",
+  "plan_path": "~/Developer/sandbox/rein3-ship-canary/plans/s5p-ask.md",
+  "previous_blocking": [],
+  "quota_before": {
+    "claude": {
+      "_observation_age_seconds": 23.24872326850891,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": "max_20x",
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          10080,
+          1797271199969
+        ]
+      },
+      "session": null,
+      "weekly": 31
+    },
+    "codex": {
+      "_observation_age_seconds": 32.53172326087952,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": "plus",
+        "session": [
+          300,
+          1796695723000
+        ],
+        "weekly": [
+          10080,
+          1797036769000
+        ]
+      },
+      "session": 3,
+      "weekly": 32
+    },
+    "cursor": {
+      "_observation_age_seconds": 33.9327232837677,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "grok": {
+      "_observation_age_seconds": 33.95072317123413,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "kimi": {
+      "_observation_age_seconds": 33.93372321128845,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "minimax": {
+      "_observation_age_seconds": 33.93972325325012,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "muse": {
+      "_observation_age_seconds": 33.929723262786865,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "opencodeGo": {
+      "_observation_age_seconds": 33.92672324180603,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    },
+    "zcode": {
+      "_observation_age_seconds": 33.95072317123413,
+      "_quota_checked": true,
+      "_quota_epoch": {
+        "plan": null,
+        "session": [
+          null,
+          null
+        ],
+        "weekly": [
+          null,
+          null
+        ]
+      },
+      "_quota_unusable": "usage is unknown",
+      "session": null,
+      "weekly": null
+    }
+  },
+  "reinVersion": "3.0.0.dev0",
+  "repo_gate_fails": {},
+  "repo_gate_reds": {},
+  "repo_gates": {
+    "rein3-ship-canary": "passed"
+  },
+  "repo_rechecked": [],
+  "run_id": "run_137edc37379a",
+  "tasks": {
+    "T001": {
+      "active": true,
+      "agent": "claude",
+      "allowed": [
+        [
+          "claude",
+          "sonnet"
+        ]
+      ],
+      "attempts": 0,
+      "audit_findings": "",
+      "check_blocked": "",
+      "check_retries": 0,
+      "deferred": [],
+      "deps": [],
+      "dispatch_id": "",
+      "dispatches": 1,
+      "failure_sig": "",
+      "gate": "",
+      "gate_base": "d954a38bf0497466980bc055325674fa4795f331",
+      "gate_config": false,
+      "human_review": false,
+      "id": "T001",
+      "identity": "reported",
+      "last_failure": "",
+      "launch_head": "d954a38bf0497466980bc055325674fa4795f331",
+      "launched_at": 0.0,
+      "model": "sonnet",
+      "orca_deps": [],
+      "orca_task_id": "task_e2230770754e",
+      "outside_before": {
+        "~/Developer/sandbox/rein3-ship-canary": {
+          "head": "d954a38bf0497466980bc055325674fa4795f331",
+          "paths": {
+            ".rein/ship/archive/alpha.gates.jsonl": "c82709757de6ad8603eabb560ceff4e9c7b763a9",
+            ".rein/ship/archive/alpha.json": "a282fb9376fcf1e2159a83510032563bd3bb7db1",
+            ".rein/ship/beta.json": "61191dfa2fb39c87c77135c14761bee5253bdba0"
+          },
+          "refs": [
+            "3b1a142da4e7cfaa5847eebaa16da9a520d05ed8",
+            "add9239a956a68d38e17e6c6a7e990acaacc5e6d",
+            "c6e7f1c123a42cc51b2fae59b31ecb78f52673f7",
+            "d954a38bf0497466980bc055325674fa4795f331"
+          ]
+        }
+      },
+      "outside_held": {},
+      "own_ignore": [],
+      "rechecked": false,
+      "refused": "",
+      "repo": "rein3-ship-canary",
+      "requested": "claude/sonnet",
+      "stall_answered": "",
+      "started_at": 1796683496.0108879,
+      "starting": "",
+      "status": "done",
+      "stop_unconfirmed": "",
+      "strict": true,
+      "touched": [
+        "calc/names.py",
+        "tests/test_names.py"
+      ],
+      "type": "implementation",
+      "verification": "`python3 -m unittest tests.test_names`",
+      "verifications": []
+    }
+  },
+  "worktree_paths": {
+    "rein3-ship-canary": "~/orca/workspaces/rein3-ship-canary/s5p-ask"
+  },
+  "worktrees": {
+    "rein3-ship-canary": "1ff7749d-ddcb-434d-9644-aa53d9448ab2::~/orca/workspaces/rein3-ship-canary/s5p-ask"
+  }
+}

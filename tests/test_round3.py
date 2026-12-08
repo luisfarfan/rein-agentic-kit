@@ -3,6 +3,7 @@ for quick done nor ship; R2 a placeholder inside a shell script string is substi
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import subprocess
 import sys
@@ -129,7 +130,7 @@ class Ship(ShipCase):
     def gates(self):
         done = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task" and not done:
                 done.append(1)
                 sweep(self.qa)
@@ -169,7 +170,7 @@ class ScriptContext(unittest.TestCase):
                 fh.write(body)
 
     def run_template(self, template):
-        cmd = affected.expand_target(template.replace("PY", sys.executable), ["test_a.py", "test_b.py"])
+        cmd = affected.expand(template.replace("PY", sys.executable), "{target}", ["test_a.py", "test_b.py"])
         return subprocess.run(cmd, shell=True, cwd=self.tmp, capture_output=True, text=True)
 
     def test_sh_c_single_quotes_run_every_target_and_the_failing_one_fails(self):
@@ -183,15 +184,15 @@ class ScriptContext(unittest.TestCase):
         self.assertIn("Ran 2 tests", proc.stderr)
 
     def test_a_path_with_spaces_inside_the_script_stays_one_argument(self):
-        cmd = affected.expand_target("sh -c 'printf \"%s|\" {target}'", ["a b.py", "c.py"])
+        cmd = affected.expand("sh -c 'printf \"%s|\" {target}'", "{target}", ["a b.py", "c.py"])
         out = subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout
         self.assertEqual(out, "a b.py|c.py|")
 
     def test_the_plain_forms_are_unchanged(self):
-        self.assertEqual(affected.expand_target("pytest -q {target}", ["a", "b"]), "pytest -q a b")
-        self.assertEqual(affected.expand_target("ng test --include={target}", ["a", "b"]),
+        self.assertEqual(affected.expand("pytest -q {target}", "{target}", ["a", "b"]), "pytest -q a b")
+        self.assertEqual(affected.expand("ng test --include={target}", "{target}", ["a", "b"]),
                          "ng test --include=a --include=b")
-        self.assertEqual(affected.expand_target('ng test --include="{target}"', ["a", "b"]),
+        self.assertEqual(affected.expand('ng test --include="{target}"', "{target}", ["a", "b"]),
                          'ng test --include="a" --include="b"')
 
 

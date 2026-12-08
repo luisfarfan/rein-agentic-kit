@@ -7,6 +7,7 @@ verifications get it directly.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import sys
@@ -56,7 +57,7 @@ class TestDriverEnv(ShipCase):
     def test_gates_verifications_and_briefs_get_the_worktree_env(self):
         seen = []
 
-        def gates(path, unit_only, timeout=None, **kw):
+        def gates(path, timeout=None, **kw):
             seen.append(kw)
             return 0, "ok"
         fake = FakeOrca(self.root)
@@ -81,7 +82,7 @@ class TestDriverEnv(ShipCase):
         os.remove(os.path.join(self.root, "flow.config.json"))
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit()
-        self.run_ship(fake, lambda path, unit_only, timeout=None, **kw: (0, "ok"))
+        self.run_ship(fake, lambda path, timeout=None, **kw: (0, "ok"))
         self.assertTrue(all(not env for env in self.verify_env))
         self.assertFalse(any("export " in t["spec"] or "rein env" in t["spec"] for t in fake.tasks.values()))
 
@@ -94,9 +95,10 @@ class TestAuditGateCommand(ShipCase):
     def test_the_audit_brief_carries_the_gate_command_of_each_worktree(self):
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit()
-        self.run_ship(fake, lambda path, unit_only, timeout=None, **kw: (0, "ok"))
+        self.run_ship(fake, lambda path, timeout=None, **kw: (0, "ok"))
         audit = next(t["spec"] for t in fake.tasks.values() if "rein-audit" in t["spec"])
         api = self.wtpath("proxima-api")
-        self.assertIn("gate %s --repo proxima-api --env-root %s --tier full" % (api, os.path.abspath(self.root)),
-                      audit)
-        self.assertIn("gate %s --repo proxima-admin" % self.wtpath("proxima-admin"), audit)
+        # The default `rein gate` is the whole gate: 3.0 has no `--tier full` for the auditor to pass.
+        self.assertIn("gate %s --change demo --repo proxima-api --env-root %s`" % (api, os.path.abspath(self.root)), audit)
+        self.assertNotIn("--tier full", audit)
+        self.assertIn("gate %s --change demo --repo proxima-admin" % self.wtpath("proxima-admin"), audit)

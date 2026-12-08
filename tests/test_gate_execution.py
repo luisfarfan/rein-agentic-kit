@@ -1,6 +1,7 @@
 """Admission runner integration uses an explicit sidecar and preserves coverage."""
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shlex
@@ -35,9 +36,8 @@ if args:
     run_budget = float(flags[flags.index("--run-timeout") + 1])
 else:
     report = os.environ["REIN_EXEC_REPORT"]
-    assert report == os.environ["PROXIMA_EXEC_REPORT"]  # older runners still work
-    queue_budget = float(os.environ["PROXIMA_EXEC_QUEUE_TIMEOUT"])
-    run_budget = float(os.environ["PROXIMA_EXEC_RUN_TIMEOUT"])
+    queue_budget = float(os.environ["REIN_EXEC_QUEUE_TIMEOUT"])
+    run_budget = float(os.environ["REIN_EXEC_RUN_TIMEOUT"])
     command = ["sh", "-c", "touch payload; exit 0"]
 
 queue_s = 0.1
@@ -52,6 +52,7 @@ else:
     code = subprocess.call(command)
     state, run_s = ("passed" if code == 0 else "failed"), 0.01
 Path(report).write_text(json.dumps({"state": state, "exit_code": code, "queue_s": queue_s, "run_s": run_s}))
+print("1 passed in 0.01s")  # a test check that prints nothing proves no test ran; one no runner summary names is not observed
 sys.exit(code)
 """
 
@@ -125,7 +126,7 @@ class GateExecutionTest(unittest.TestCase):
         code, payload = self.gate({"test": command})
         self.assertEqual(code, 0, payload)
         self.assertTrue((self.root / "payload").exists())
-        code, payload = self.gate({"test": "true"})
+        code, payload = self.gate({"test": "echo ok"})
         self.assertEqual(code, 126, payload)
         self.assertIn("no valid admission report", payload["report"]["results"]["test"]["error"])
 
@@ -152,151 +153,37 @@ class GateExecutionTest(unittest.TestCase):
         self.assertEqual(report["results"]["test"]["outcome"], "not_invocable", report)
         self.assertFalse((self.root / "payload").exists())
 
-    def test_history_uses_run_duration_and_governed_pass_is_not_reused(self):
+    def test_history_uses_run_duration_and_a_governed_pass_is_run_again(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / ".gitignore").write_text("cache/\nlogs/\n")  # this test's own state, not the tree judged
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        counts = Path(outside.name) / "counts"
+        command = "printf ran >> %s" % shlex.quote(str(counts))
         for _ in range(2):
-            code, result = self.gate({"test": "printf ran >> counts"})
+            code, result = self.gate({"test": command})
             self.assertEqual(code, 0, result)
         repo = self.root.name
-        self.assertEqual(gate_cache.recent_passes(repo, "test", "printf ran >> counts"), [0.01, 0.01])
-        self.assertEqual((self.root / "counts").read_text(), "ranran")
+        self.assertEqual(gate_cache.recent_passes(repo, "test", command), [0.01, 0.01])
+        self.assertEqual(counts.read_text(), "ranran", "every gate runs: there is no result cache")
         self.assertFalse(result["report"]["results"]["test"].get("cached"))
-
-    def outside_runner(self):
-        """The engine outside the repo (as a sibling harness's is): only its identity binds it."""
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        engine = Path(folder.name) / "engine.py"
-        engine.write_text(RUNNER)
-        self.config["runner"] = [sys.executable, str(engine)]
-        self.config["cache"] = True  # the repo opts in to the governed cache
-        # The cache and the gate log live under this test's root: not part of the tree being judged.
-        (self.root / ".gitignore").write_text("cache/\nlogs/\n")
-        return Path(folder.name), engine
-
-    def test_a_governed_pass_is_reused_on_the_same_tree_engine_and_tools(self):
-        outside, _engine = self.outside_runner()
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
-        for _ in range(2):
-            code, result = self.gate({"test": command})
-            self.assertEqual(code, 0, result)
-        self.assertEqual((outside / "counts").read_text(), "ran", "the second gate was answered from the cache")
-        self.assertTrue(result["report"]["results"]["test"].get("cached"))
-
-    def test_without_the_opt_in_a_governed_pass_is_never_cached(self):
-        outside, _engine = self.outside_runner()
-        del self.config["cache"]
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
-        for _ in range(2):
-            code, result = self.gate({"test": command})
-            self.assertEqual(code, 0, result)
-        self.assertEqual((outside / "counts").read_text(), "ranran")
-        self.assertFalse(result["report"]["results"]["test"].get("cached"))
-
-    def gate_with_inputs(self, commands, inputs, env=None):
-        cfg = {"commands": commands, "gate": {"execution": self.config, "cacheInputs": inputs}}
-        (self.root / "flow.config.json").write_text(json.dumps(cfg))
-        result = subprocess.run([sys.executable, str(REIN), "gate", str(self.root), "--json"],
-                                env={**os.environ, **(env or {})}, capture_output=True, text=True, check=False)
-        return result.returncode, json.loads(result.stdout)
-
-    def test_a_declared_ignored_input_that_changes_is_a_miss(self):
-        outside, _engine = self.outside_runner()
-        (self.root / ".gitignore").write_text("cache/\nlogs/\n.env.test\n")
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
-        inputs = {"files": [".env.test"]}
-        (self.root / ".env.test").write_text("DB=a\n")
-        for _ in range(2):
-            self.assertEqual(self.gate_with_inputs({"test": command}, inputs)[0], 0)
-        self.assertEqual((outside / "counts").read_text(), "ran", "unchanged inputs: a hit")
-        (self.root / ".env.test").write_text("DB=b\n")
-        code, result = self.gate_with_inputs({"test": command}, inputs)
-        self.assertEqual(code, 0, result)
-        self.assertEqual((outside / "counts").read_text(), "ranran", "a changed ignored input reruns")
-
-    def test_a_declared_version_that_changes_is_a_miss(self):
-        outside, _engine = self.outside_runner()
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
-        version = outside / "version"
-        version.write_text("node 22.1\n")
-        inputs = {"versions": ["cat %s" % shlex.quote(str(version))]}
-        for _ in range(2):
-            self.assertEqual(self.gate_with_inputs({"test": command}, inputs)[0], 0)
-        self.assertEqual((outside / "counts").read_text(), "ran")
-        version.write_text("node 22.2\n")
-        self.assertEqual(self.gate_with_inputs({"test": command}, inputs)[0], 0)
-        self.assertEqual((outside / "counts").read_text(), "ranran")
-        # A version command that fails is never answered from the cache.
-        inputs = {"versions": ["false"]}
-        for _ in range(2):
-            self.assertEqual(self.gate_with_inputs({"test": command}, inputs)[0], 0)
-        self.assertEqual((outside / "counts").read_text(), "ranranranran")
-
-    def test_another_engine_version_is_not_answered_from_the_cache(self):
-        outside, engine = self.outside_runner()
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
-        self.assertEqual(self.gate({"test": command})[0], 0)
-        engine.write_text(RUNNER + "\n# engine 2\n")
-        code, result = self.gate({"test": command})
-        self.assertEqual(code, 0, result)
-        self.assertEqual((outside / "counts").read_text(), "ranran")
-        self.assertFalse(result["report"]["results"]["test"].get("cached"))
-
-    def test_another_tool_is_not_answered_from_the_cache(self):
-        outside, _engine = self.outside_runner()
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        bin_dir = outside / "bin"
-        bin_dir.mkdir()
-        tool = bin_dir / "mytool"
-        tool.write_text("#!/bin/sh\nprintf ran >> %s\n" % shlex.quote(str(outside / "counts")))
-        tool.chmod(0o755)
-        env = {"PATH": "%s:%s" % (bin_dir, os.environ.get("PATH", ""))}
-        self.assertEqual(self.gate({"test": "mytool"}, env=env)[0], 0)
-        tool.write_text(tool.read_text() + "# upgraded\n")
-        os.utime(tool, ns=(time.time_ns(), time.time_ns() + 5_000_000_000))
-        self.assertEqual(self.gate({"test": "mytool"}, env=env)[0], 0)
-        self.assertEqual((outside / "counts").read_text(), "ranran")
-
-    def test_a_queue_timeout_is_never_stored(self):
-        outside, _engine = self.outside_runner()
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        command = "printf ran >> %s" % shlex.quote(str(outside / "counts"))
-        code, _ = self.gate({"test": command}, env={"STATE": "queue_timeout"})
-        self.assertEqual(code, 126)
-        code, result = self.gate({"test": command})
-        self.assertEqual(code, 0, result)
-        self.assertFalse(result["report"]["results"]["test"].get("cached"))
-        self.assertEqual((outside / "counts").read_text(), "ran")
-
-    def test_only_a_completed_engine_pass_is_storable(self):
-        ok = {"outcome": "ok", "exitCode": 0, "executionState": "passed"}
-        self.assertEqual(gate_cache.storable_execution_pass(ok), "")
-        self.assertEqual(gate_cache.storable_execution_pass(dict(ok, reusedEvidence=True, evidenceKey="a" * 64)), "")
-        self.assertIn("unknown provenance", gate_cache.storable_execution_pass(dict(ok, reusedEvidence=True)))
-        self.assertIn("passed with exit 0", gate_cache.storable_execution_pass({"outcome": "ok", "exitCode": 0}))
-        self.assertIn("not a pass", gate_cache.storable_execution_pass(dict(ok, outcome="failed")))
 
     def test_outer_bound_covers_queue_and_prepare(self):
-        cfg = {"commands": {"test": "true"}, "gate": {"execution": self.config, "prepare": "true"}}
+        cfg = {"commands": {"test": "echo ok"}, "gate": {"execution": self.config, "prepare": "true"}}
         (self.root / "flow.config.json").write_text(json.dumps(cfg))
         expected = 2 * 21 + 0.2 + gate_execution.WATCHDOG_GRACE
-        self.assertAlmostEqual(ship.gate_outer_bound(str(self.root), True, 21), expected)
+        self.assertAlmostEqual(ship.gate_outer_bound(str(self.root), 21, tier="task"), expected)
+        # The default tier also runs the plan's `[full]` lines, which are not known here: two more timeouts.
+        self.assertAlmostEqual(ship.gate_outer_bound(str(self.root), 21), expected + 2 * 21)
 
-    def test_integration_and_release_preserve_legacy_full_coverage(self):
-        commands = {"test": "true", "testIntegration": "touch released"}
-        code, payload = self.gate(commands, "--tier", "integration")
+    def test_the_default_gate_runs_the_integration_slot_and_only_can_leave_it_out(self):
+        commands = {"test": "echo 1 passed in 0.01s", "testIntegration": "touch released; echo 1 passed in 0.01s"}
+        code, payload = self.gate(commands, "--only", "test")
         self.assertEqual(code, 0, payload)
         self.assertFalse((self.root / "released").exists())
-        for tier in ("release", "full"):
-            code, payload = self.gate(commands, "--tier", tier)
-            self.assertEqual(code, 0, payload)
-            self.assertTrue((self.root / "released").exists())
-            (self.root / "released").unlink()
+        code, payload = self.gate(commands)
+        self.assertEqual(code, 0, payload)
+        self.assertTrue((self.root / "released").exists())
 
     def test_explicit_cancellation_kills_command(self):
         cancelled = threading.Event()
@@ -310,50 +197,6 @@ class GateExecutionTest(unittest.TestCase):
         self.assertFalse((self.root / "payload").exists())
 
 
-    def test_plan_uses_the_tasks_own_exact_report_slot(self):
-        clone = self.root / "product-clone"
-        product = self.root / "product"
-        subprocess.run(["git", "init", "-q", str(clone)], check=True)
-        subprocess.run(["git", "-C", str(clone), "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture", "--allow-empty"], check=True)
-        subprocess.run(["git", "-C", str(clone), "worktree", "add", "--quiet", "--detach", str(product)], check=True)
-        command = shlex.join([sys.executable, str(self.runner)])
-        (self.root / "flow.config.json").write_text(json.dumps({
-            "gate": {"execution": {"slots": {"verification": "heavy"}}},
-            "plan": {"source": "tasks-md", "path": "tasks.md", "repos": {"product": "product"}},
-        }))
-        (product / "flow.config.json").write_text(json.dumps({
-            "commands": {"test": command},
-            "gate": {"execution": {"queueTimeoutSeconds": 0.2, "slots": {"test": "report"}}},
-        }))
-        (self.root / "tasks.md").write_text(
-            f"- [ ] T001 Probe\n  - Repo: product\n  - Verification: `{command}`\n")
-        args = [sys.executable, str(REIN), "verify", str(self.root), "--plan", "--json"]
-        run = subprocess.run(args, capture_output=True, text=True)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        result = json.loads(run.stdout)["results"]["T001"]
-        self.assertEqual(result["executionState"], "passed")
-        self.assertEqual(Path(result["root"]), product.resolve())
-        self.assertTrue((product / "payload").exists())
-        self.assertFalse((self.root / "payload").exists())
-
-        (product / "payload").unlink()
-        run = subprocess.run(args, env={**os.environ, "STATE": "queue_timeout"}, capture_output=True, text=True)
-        self.assertEqual(run.returncode, 75, run.stdout + run.stderr)
-        payload = json.loads(run.stdout)
-        self.assertEqual((payload["waiting"], payload["unusable"]), (["T001"], []))
-        self.assertFalse((product / "payload").exists())
-
-        plan = self.root / "flow.config.json"
-        config = json.loads(plan.read_text())
-        config["plan"]["repos"] = {"product": "product-clone"}
-        plan.write_text(json.dumps(config))
-        run = subprocess.run(args, capture_output=True, text=True)
-        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        result = json.loads(run.stdout)["results"]["T001"]
-        self.assertIn("linked Git worktree", result["reason"])
-        self.assertFalse((clone / "payload").exists())
-
     def test_targeted_verification_forwards_only_canonical_arguments(self):
         config = {"slots": {"testOne": "report", "verification": "iteration"}}
         commands = {"testOne": "mise run test:one -- {target}"}
@@ -364,48 +207,6 @@ class GateExecutionTest(unittest.TestCase):
         commands = {"testOne": "mise run test:one -- --include={target}"}
         command = "mise run test:one -- --include=src/a.spec.ts --include=src/b.spec.ts"
         self.assertEqual(gate_execution.verification_slot(config, commands, command), "testOne")
-
-    def test_angular_affected_batches_use_their_declared_admission_contract(self):
-        one = "printf 'small %s\\n' --include={target}"
-        broad = "printf 'broad %s\\n' --include={target}"
-        commands = {"test": "true", "testOne": one, "testAffected": broad}
-        self.config["slots"].update(testOne="iteration", affected="heavy")
-        resolved = {"root": str(self.root), "commands": commands,
-                    "gate": {"affected": "angular", "angularIterationMax": 1, "execution": self.config}}
-        targets = ["src/a.spec.ts", "src/b.spec.ts"]
-        calls = []
-
-        def capture(*args, execution, execution_slot, **kwargs):
-            calls.append((execution_slot, gate_execution.admission(execution, execution_slot).profile))
-            return verify.run_one(*args, execution=execution, execution_slot=execution_slot, **kwargs)
-
-        for selected, expected in ((targets[:1], ("testOne", "iteration")), (targets, ("affected", "heavy"))):
-            with patch.object(gate_run._affected.angular_impact, "source_targets", return_value=(selected, "", "")):
-                plan = gate_run.plan(str(self.root), resolved, "task", changed=["src/changed.ts"])
-            result = gate_run.run_steps(str(self.root), plan["steps"], lambda *_: 20,
-                                        resolved=resolved, run=capture)["results"]["test"]
-            self.assertEqual(calls.pop(), expected)
-            self.assertEqual(result["executionState"], "passed", result)
-
-        full = gate_run.plan(str(self.root), resolved, "integration")
-        self.assertEqual(full["steps"], [("test", commands["test"], commands["test"])])
-        self.assertEqual(verify.verify_commands(resolved, only={"testAffected"})["results"]["testAffected"]["outcome"],
-                         verify.OUTCOME_SKIPPED)
-
-    def test_broad_target_verification_preserves_report_only_contract(self):
-        commands = {"testOne": "mise run test:one -- --include={target}",
-                    "testAffected": "mise run test:affected:heavy -- --include={target}"}
-        self.config["slots"].update(testOne="iteration", affected="report")
-        command = "mise run test:affected:heavy -- --include=src/a.spec.ts --include=src/b.spec.ts"
-        self.assertEqual(gate_execution.verification_slot(self.config, commands, command), "affected")
-        self.assertEqual(gate_execution.verification_slot(self.config, commands, command + " && true"), "verification")
-        for profile in (None, "iteration"):
-            if profile is None:
-                self.config["slots"].pop("affected")
-            else:
-                self.config["slots"]["affected"] = profile
-            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "non-iteration"):
-                gate_execution.verification_slot(self.config, commands, command)
 
     def test_receipt_metadata_never_substitutes_for_a_pass(self):
         receipt = self.root / "report.json"
@@ -421,14 +222,12 @@ class GateExecutionTest(unittest.TestCase):
             gate_execution.read_report(receipt, 1)
 
 
-    def test_plan_requires_fresh_output_and_refuses_a_reused_report(self):
+    def test_a_run_that_requires_fresh_output_refuses_a_reused_report(self):
         fixture = """
 import json, os
 from pathlib import Path
-expect_fresh = os.environ["PROXIMA_EXEC_FRESH"]
-if not os.getenv("IGNORE_FRESH"):
-    print("no tests ran")
-Path(os.environ["PROXIMA_EXEC_REPORT"]).write_text(json.dumps({
+expect_fresh = os.environ["REIN_EXEC_FRESH"]
+Path(os.environ["REIN_EXEC_REPORT"]).write_text(json.dumps({
     "state": "passed", "exit_code": 0, "queue_s": 0, "run_s": 0,
     "evidence_key": "a" * 64, "reused": bool(os.getenv("IGNORE_FRESH")),
 }))
@@ -436,14 +235,14 @@ Path(os.environ["PROXIMA_EXEC_REPORT"]).write_text(json.dumps({
         self.runner.write_text(fixture)
         command = shlex.join([sys.executable, str(self.runner)])
         execution = {"slots": {"test": "report"}}
-        task = {"id": "T001", "verification": f"`{command}`"}
         with patch.dict(os.environ, {"IGNORE_FRESH": ""}):
-            result = verify.verify_plan(str(self.root), [task], execution=execution, commands={"test": command})
-        self.assertEqual(result["results"]["T001"]["outcome"], "proves_nothing")
+            result = verify.run_one("verification", command, str(self.root), 30, execution=execution,
+                                    execution_slot="test", fresh=True)
+        self.assertEqual(result.outcome, verify.OUTCOME_OK)
         with patch.dict(os.environ, {"IGNORE_FRESH": "1"}):
-            result = verify.verify_plan(str(self.root), [task], execution=execution, commands={"test": command})
-        self.assertEqual(result["results"]["T001"]["outcome"], "not_invocable")
-        self.assertFalse(result["allUsable"])
+            result = verify.run_one("verification", command, str(self.root), 30, execution=execution,
+                                    execution_slot="test", fresh=True)
+        self.assertEqual(result.outcome, verify.OUTCOME_NOT_INVOCABLE)
 
 
 if __name__ == "__main__":

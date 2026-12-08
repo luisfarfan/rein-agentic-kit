@@ -1,0 +1,5 @@
+# 17:44:38 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein answer s5p-ask --root ~/Developer/sandbox/rein3-ship-canary
+gate_62142dee453e (question) task T001
+  question: product: Must display_name(first, last) show the name as "First Last" or "Last, First" (surname first)?
+  options: (free text)
+# 17:44:39 rc=0

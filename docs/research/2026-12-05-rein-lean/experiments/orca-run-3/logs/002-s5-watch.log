@@ -1,0 +1,3 @@
+QUESTION gate_c08579d6121e (question) task T001
+question: product: Must the ValueError messages in calc/temp.py (c_to_f / f_to_c below absolute zero) be in English or Spanish?
+options: (free text)

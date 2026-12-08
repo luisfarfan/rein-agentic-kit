@@ -1,0 +1,4 @@
+agent: claude
+model: sonnet (requested; Orca does not report which one a Quick implementer runs)
+workspace: /Users/luisfarfan/orca/workspaces/rein3-quick-canary/quick-add-a-pure-function-clamp-x-lo
+tab: term_0ed97ad1-ec5e-44c9-ad29-32e73b0b3ffe

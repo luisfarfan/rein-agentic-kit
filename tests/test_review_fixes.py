@@ -5,6 +5,7 @@ Every driver case here runs the REAL task-verification runner (ShipCase stubs it
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import subprocess
@@ -75,9 +76,20 @@ class B1PlanVerificationField(unittest.TestCase):
 class B1RealVerificationInTheDriver(ShipCase):
     def setUp(self):
         super().setUp()
-        ship.run_task_verification = self._saved[3]  # the real runner, not ShipCase's stub
+        ship.run_task_verification = self._saved[1]  # the real runner, not ShipCase's stub
         for repo in ("proxima-api", "proxima-admin"):
-            os.makedirs(self.wtpath(repo), exist_ok=True)
+            self.make_checkout(self.wtpath(repo))
+
+    def make_checkout(self, path):
+        """A worktree the real guard and a 3.0 review can read: one commit, `origin/develop` on it."""
+        os.makedirs(path, exist_ok=True)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@t")
+        for args in (["init", "-q", "-b", "develop"], ["commit", "-q", "--allow-empty", "-m", "base"],
+                     ["update-ref", "refs/remotes/origin/develop", "HEAD"]):
+            subprocess.run(["git", "-C", path, *args], capture_output=True, env=env, check=True)
+        with open(os.path.join(path, ".git", "info", "exclude"), "a", encoding="utf-8") as fh:
+            fh.write(".seen\n")  # the verification's own marker is not part of the change the auditor reviews
 
     def ship_one(self, verification, type_=""):
         self.write_plan(one_task_plan(verification, type_))
@@ -122,11 +134,14 @@ class B1RealVerificationInTheDriver(ShipCase):
         self.assertIn("task verification", workers[1]["spec"])
 
     def test_command_not_found_burns_no_retry(self):
+        """A check that cannot start is no verdict on the code: no retry is spent on the worker, and the
+        task is not passed on the gate alone -- the owner is asked (e2e D04)."""
         code, fake, workers = self.ship_one("`rein-no-such-tool-xyz --check` devuelve 0")
-        self.assertEqual(code, 0, self.out)
+        self.assertEqual(code, 1, self.out)
         self.assertEqual(len(workers), 1, self.out)
         self.assertIn("could not run", self.out)
-        self.assertEqual(fake.gates, [])
+        self.assertIn("the owner is asked", self.out)
+        self.assertEqual(len(fake.gates), 1, self.out)
 
 
 class LateStartAnswer(FakeOrca):
@@ -484,21 +499,6 @@ class AuditExcludeDriver(ShipCase):
         self.assertTrue(any("a provider ship.auditExclude excludes" in g["question"] for g in fake.gates))
         self.assertEqual(len(self.audit_starts(fake)), 2, self.out)
         self.assertEqual(code, 0, self.out)
-
-
-class VerifyPlanProseTest(unittest.TestCase):
-    def test_verify_plan_never_runs_prose(self):
-        import verify
-        with tempfile.TemporaryDirectory() as root:
-            report = verify.verify_plan(root, [
-                {"id": "T1", "verification": "Chrome: precio > 0 en /pagar",
-                 "verificationRaw": "Chrome: precio > 0 en /pagar"},
-                {"id": "T2", "verification": "true", "verificationRaw": "`true` devuelve 0"},
-            ])
-            self.assertEqual(os.listdir(root), [])  # prose created no file
-            text = json.dumps(report)
-            self.assertIn("not run", text)
-            self.assertIn('"command": "true"', text)
 
 
 if __name__ == "__main__":

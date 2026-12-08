@@ -1,0 +1,4 @@
+# 17:51:34 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein ship c-cancel --root ~/Developer/sandbox/rein3-ship-canary --cancel
+T001's worker (ctx_a93a47863fb1): stopped
+cancelled c-cancel: nothing was approved and no worktree was removed. `rein done c-cancel` closes it (worktrees with work that is not integrated stay)
+# 17:51:37 rc=0

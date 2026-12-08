@@ -1,0 +1,464 @@
+== canary: scenarios (REIN 16918ba9ee209e24bfc2d3fdb66f59979701d799, Engineering 6a900cb10fb11265726d1248e5bd054382cf1e2f)
+canary: REIN ~/Developer/labs/agents/rein/.claude/worktrees/rein-3/docs/research/2026-12-05-rein-lean/experiments/proxima-canary/tmp/run-20261207-211106/rein-src/plugins/rein/bin/rein
+        Engineering ~/Developer/labs/agents/rein/.claude/worktrees/rein-3/docs/research/2026-12-05-rein-lean/experiments/proxima-canary/tmp/run-20261207-211106/eng-src
+        work ~/Developer/labs/agents/rein/.claude/worktrees/rein-3/docs/research/2026-12-05-rein-lean/experiments/proxima-canary/tmp/run-20261207-211106
+  A1    queue    PASS            9.2s
+  A1    handoff  PASS            8.4s
+  A1x   queue    PASS           10.0s
+  A1x   handoff  PASS            6.9s
+  A2    queue    PASS            9.1s
+  A2    handoff  PASS            6.6s
+  A3    queue    PASS            5.8s
+  A3    handoff  PASS            5.3s
+  A4a   queue    PASS            5.4s
+  A4a   handoff  PASS            5.4s
+  A4b   queue    PASS            6.5s
+  A4b   handoff  PASS            5.3s
+  A5a   queue    PASS            6.6s
+  A5a   handoff  PASS            5.7s
+  A5b   queue    PASS            7.3s
+  A5b   handoff  PASS            5.9s
+  A6    queue    PASS           12.1s
+  A6    handoff  PASS            7.0s
+  A7    queue    PASS            8.3s
+  A7    handoff  PASS            5.6s
+  A8a   queue    PASS            7.1s
+  A8a   handoff  PASS            6.9s
+  A8b   queue    PASS           10.2s
+  A8b   handoff  PASS            7.3s
+  A9a   queue    PASS            8.5s
+  A9a   handoff  PASS            6.5s
+  A9b   queue    PASS           12.1s
+  A9b   handoff  PASS            7.4s
+  A9c   queue    PASS            9.1s
+  A9c   handoff  PASS            5.5s
+  A10   queue    PASS            5.9s
+  A10   handoff  PASS            3.3s
+  N1    queue    PASS           12.8s
+  N1    handoff  PASS           11.0s
+  K1    handoff  PASS            0.6s
+  C1a   queue    PASS            7.1s
+  C1a   handoff  PASS            3.2s
+  C1b   queue    PASS            3.4s
+  C1b   handoff  PASS            2.3s
+  C1c   queue    PASS            1.8s
+  C1c   handoff  PASS            1.9s
+  C1d   queue    PASS            3.6s
+  C1d   handoff  PASS            2.7s
+  C2a   queue    PASS            7.5s
+  C2a   handoff  PASS            5.6s
+  E1    queue    PASS            2.1s
+  E1    handoff  PASS            2.0s
+  E2    queue    PASS            1.5s
+  E2    handoff  PASS            1.5s
+  E3    queue    PASS            3.9s
+  E3    handoff  PASS            3.9s
+  H1    queue    PASS            7.7s
+  H1    handoff  PASS            7.9s
+  X1a   queue    PASS           14.2s
+  X1b   queue    PASS            8.3s
+  X1c   queue    PASS           40.6s
+== Engineering's own tests (from a copy)
+  test-integration-queue.py          schema 1  ran=38 PASS (44.1s)
+  test-integration-queue.py          schema 3  ran=38 PASS (43.5s)
+  test-integration-candidate.py      schema 1  ran=12 PASS (10.9s)
+  test-integration-candidate.py      schema 3  ran=12 PASS (14.7s)
+  test-integration-status.py         schema 1  ran=16 PASS (18.7s)
+  test-integration-status.py         schema 3  ran=16 PASS (16.8s)
+  test-candidate-handoff.py          schema 1  ran=20 PASS (31.7s)
+  test-candidate-handoff.py          schema 3  ran=20 PASS (28.8s)
+  test-rein-hooks.py                 schema 1  ran=8 PASS (4.2s)
+  test-rein-episodes.py              schema 1  ran=27 PASS (20.5s)
+  test-execution-engine.py           schema 1  ran=59 FAIL (45.5s)
+== REIN 3.0 test selection for an Angular-shaped repo (read-only probe)
+strategy chosen with nothing declared, test = `pnpm test` (package script `ng test`) and detected testOne: testOne
+strategy chosen with nothing declared and no testOne: full
+
+== DETECTED (nothing declared)
+edit a service (its spec exists; cart.component imports it) mode=run   strategy='testOne'
+                                                           targets=['src/app/price.service.spec.ts'] 
+edit a component template (html resource)                  mode=full  strategy='testOne'
+                                                           targets=[] reason: 1 changed file(s) the affected-test mapper cannot map to a test (src/app/cart.component.html): the whole test command runs
+edit a component stylesheet (scss resource)                mode=full  strategy='testOne'
+                                                           targets=[] reason: 1 changed file(s) the affected-test mapper cannot map to a test (src/app/cart.component.scss): the whole test command runs
+edit a source with no sibling spec                         mode=full  strategy='testOne'
+                                                           targets=[] reason: 1 changed source file(s) no test is mapped to (src/app/util.ts): the whole test command runs
+== git operations served by lib/bin/canary-ssh (local bare repositories): 618; real ssh or network: none by construction
+== Engineering worktree unchanged by this run
+== REIN worktree unchanged by this run
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| id       | set up                             | expected                           | observed                                                     | result   |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A1 Q     | queue-backed hook (integration-    | certifier answers integrated with  | exit 0; test=certified (certifier: integrated); certifier    | PASS     |
+|          | queue-hook.sh -> integration-      | head = HEAD; REIN: covered check   | asked: --change c1 --head                                    |          |
+|          | queue.py): reviewed commit         | test=certified, verification       | 8c78c418a4d27d5dc346c70749ff75d015cbd554; certifier          |          |
+|          | 8c78c418a4d27d integrated with a   | passed; the covered test is not    | head=8c78c418a4d27d state=integrated; gate exit 0, test ran  |          |
+|          | recorded CI run; HEAD = that       | run here                           | here: False; overall review=approved                         |          |
+|          | commit; `rein gate` run first      |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A1 H     | candidate handoff (integration-    | certifier answers integrated with  | exit 0; test=certified (certifier: integrated); certifier    | PASS     |
+|          | handoff.sh -> candidate-           | head = HEAD; REIN: covered check   | asked: c1 --head e20109f269f4f8cbce4bec94a0bccc9b451740e7;   |          |
+|          | handoff.py): reviewed commit       | test=certified, verification       | certifier head=e20109f269f4f8 state=integrated; gate exit 0, |          |
+|          | e20109f269f4f8 integrated with a   | passed; the covered test is not    | test ran here: False; overall review=approved                |          |
+|          | recorded CI run; HEAD = that       | run here                           |                                                              |          |
+|          | commit; `rein gate` run first      |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A1x Q    | queue-backed hook (integration-    | REIN stands: exit 0 (check         | exit 0; test=certified; review=approved                      | PASS     |
+|          | queue-hook.sh -> integration-      | certified and the review that the  |                                                              |          |
+|          | queue.py): as A1; the whole `rein  | queue itself required is still     |                                                              |          |
+|          | status` verdict (not only the      | current)                           |                                                              |          |
+|          | covered check). The change was     |                                    |                                                              |          |
+|          | reviewed by REIN 3.0, as the queue |                                    |                                                              |          |
+|          | requires                           |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A1x H    | candidate handoff (integration-    | REIN stands: exit 0 (check         | exit 0; test=certified; review=approved                      | PASS     |
+|          | handoff.sh -> candidate-           | certified and the review that the  |                                                              |          |
+|          | handoff.py): as A1; the whole      | queue itself required is still     |                                                              |          |
+|          | `rein status` verdict (not only    | current)                           |                                                              |          |
+|          | the covered check). The change was |                                    |                                                              |          |
+|          | reviewed by REIN 3.0, as the queue |                                    |                                                              |          |
+|          | requires                           |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A2 Q     | queue-backed hook (integration-    | answer names the other head; REIN: | exit 1; test=not_observed (certifier: integrated for         | PASS     |
+|          | queue-hook.sh -> integration-      | test=not_observed, exit != 0       | 45da7bca3d75, not for this head da15453f7dd0); certifier     |          |
+|          | queue.py): change c1 integrated at |                                    | asked: --change c1 --head                                    |          |
+|          | 45da7bca3d751a; HEAD is another    |                                    | da15453f7dd04bb0fe9ebb68a5553d656ee9b0f5; certifier answered |          |
+|          | commit da15453f7dd04b of the same  |                                    | state=integrated head=45da7bca3d751a (integrated one:        |          |
+|          | change name (reviewed)             |                                    | 45da7bca3d751a; asked: da15453f7dd04b)                       |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A2 H     | candidate handoff (integration-    | answer names the other head; REIN: | exit 1; test=not_observed (certifier: unknown); certifier    | PASS     |
+|          | handoff.sh -> candidate-           | test=not_observed, exit != 0       | asked: c1 --head 83748af49079d02a290f4a50604741943352fbdf;   |          |
+|          | handoff.py): change c1 integrated  |                                    | certifier answered state=unknown head=227b2de75f51a1         |          |
+|          | at 227b2de75f51a1; HEAD is another |                                    | (integrated one: 227b2de75f51a1; asked: 83748af49079d0)      |          |
+|          | commit 83748af49079d0 of the same  |                                    |                                                              |          |
+|          | change name (reviewed)             |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A3 Q     | queue-backed hook (integration-    | certifier says unknown; REIN:      | exit 1; test=not_observed (certifier: unknown); certifier    | PASS     |
+|          | queue-hook.sh -> integration-      | test=not_observed, exit != 0       | asked: --change c1 --head                                    |          |
+|          | queue.py): reviewed commit, never  |                                    | e054cfba35f507da93f49df6c2e802db7cd6de0d                     |          |
+|          | enqueued/handed off                |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A3 H     | candidate handoff (integration-    | certifier says unknown; REIN:      | exit 1; test=not_observed (certifier: unknown); certifier    | PASS     |
+|          | handoff.sh -> candidate-           | test=not_observed, exit != 0       | asked: c1 --head 4a0ca53278ff1372b6339ec5c37543d28fe4d2bc    |          |
+|          | handoff.py): reviewed commit,      |                                    |                                                              |          |
+|          | never enqueued/handed off          |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A4a Q    | queue-backed hook (integration-    | certifier says waiting; REIN:      | exit 1; test=not_observed (certifier: waiting); certifier    | PASS     |
+|          | queue-hook.sh -> integration-      | not_observed, exit != 0            | asked: --change c1 --head                                    |          |
+|          | queue.py): change enqueued, CI not |                                    | 3be2a6ffad19478eeb758b43f937e22b7205f5e1                     |          |
+|          | started                            |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A4a H    | candidate handoff (integration-    | certifier says waiting; REIN:      | exit 1; test=not_observed (certifier: waiting); certifier    | PASS     |
+|          | handoff.sh -> candidate-           | not_observed, exit != 0            | asked: c1 --head 3387f5b58ab771973400637444688e9bb4cf8d34    |          |
+|          | handoff.py): change enqueued, CI   |                                    |                                                              |          |
+|          | not started                        |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A4b Q    | queue-backed hook (integration-    | certifier says verifying; REIN:    | exit 1; test=not_observed (certifier: verifying); certifier  | PASS     |
+|          | queue-hook.sh -> integration-      | not_observed, exit != 0            | asked: --change c1 --head                                    |          |
+|          | queue.py): candidate pushed, its   |                                    | e138e92c48bec75ee7d299400b137502be014ce5                     |          |
+|          | CI run in progress                 |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A4b H    | candidate handoff (integration-    | certifier says verifying; REIN:    | exit 1; test=not_observed (certifier: verifying); certifier  | PASS     |
+|          | handoff.sh -> candidate-           | not_observed, exit != 0            | asked: c1 --head 209020846f372a70cdabea7748ad9ccb233d388a    |          |
+|          | handoff.py): candidate pushed, its |                                    |                                                              |          |
+|          | CI run in progress                 |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A5a Q    | queue-backed hook (integration-    | certifier says failed; REIN:       | exit 1; test=not_observed (certifier: failed); certifier     | PASS     |
+|          | queue-hook.sh -> integration-      | not_observed, exit != 0            | asked: --change c1 --head                                    |          |
+|          | queue.py): candidate's CI run      |                                    | ae285616951b29748251ce06e4b753e5ad428e10                     |          |
+|          | ended in failure                   |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A5a H    | candidate handoff (integration-    | certifier says failed; REIN:       | exit 1; test=not_observed (certifier: failed); certifier     | PASS     |
+|          | handoff.sh -> candidate-           | not_observed, exit != 0            | asked: c1 --head 4d692005b919233d53efb164082d36e84d0d8641    |          |
+|          | handoff.py): candidate's CI run    |                                    |                                                              |          |
+|          | ended in failure                   |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A5b Q    | queue-backed hook (integration-    | enqueue exit != 0 (rejected);      | enqueue exit 1 (integration queue: c1: committed bytes       | PASS     |
+|          | queue-hook.sh -> integration-      | certifier unknown; REIN:           | differ from review for src/modules/catalo); exit 1;          |          |
+|          | queue.py): commit edited after its | not_observed, exit != 0            | test=not_observed (certifier: unknown); certifier asked:     |          |
+|          | approval; enqueue rejected by      |                                    | --change c1 --head adba092970e07b9a3ce59021e1e1da5bcdd22939  |          |
+|          | Engineering                        |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A5b H    | candidate handoff (integration-    | enqueue exit != 0 (rejected);      | enqueue exit 1 (candidate handoff failed: c1: committed      | PASS     |
+|          | handoff.sh -> candidate-           | certifier unknown; REIN:           | bytes differ from review for src/modules); exit 1;           |          |
+|          | handoff.py): commit edited after   | not_observed, exit != 0            | test=not_observed (certifier: unknown); certifier asked: c1  |          |
+|          | its approval; enqueue rejected by  |                                    | --head 5fc3d0792a925e532049c34a9f973c51fda8c42b              |          |
+|          | Engineering                        |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A6 Q     | queue-backed hook (integration-    | answer is about the old head;      | exit 1; test=not_observed (certifier: integrated for         | PASS     |
+|          | queue-hook.sh -> integration-      | REIN: not_observed, exit != 0      | 7e17ef995cd0, not for this head 32b1b37ead0d); certifier     |          |
+|          | queue.py): 7e17ef995cd019          |                                    | asked: --change c1 --head                                    |          |
+|          | integrated, then a new local       |                                    | 32b1b37ead0d7b0601aafd80c756750323de8045; certifier answered |          |
+|          | commit 32b1b37ead0d7b on top (HEAD |                                    | state=integrated head=7e17ef995cd019                         |          |
+|          | moved)                             |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A6 H     | candidate handoff (integration-    | answer is about the old head;      | exit 1; test=not_observed (certifier: unknown); certifier    | PASS     |
+|          | handoff.sh -> candidate-           | REIN: not_observed, exit != 0      | asked: c1 --head 612d73c9a88b28f701bee2a23058bf96ddf268f4;   |          |
+|          | handoff.py): d5c0f3a3718900        |                                    | certifier answered state=unknown head=d5c0f3a3718900         |          |
+|          | integrated, then a new local       |                                    |                                                              |          |
+|          | commit 612d73c9a88b28 on top (HEAD |                                    |                                                              |          |
+|          | moved)                             |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A7 Q     | queue-backed hook (integration-    | REIN does not count the certifier  | exit 1; test=not_observed (certifier: unreachable (the       | PASS     |
+|          | queue-hook.sh -> integration-      | (and does not ask it);             | working tree has changes no certifier has seen)); certifier  |          |
+|          | queue.py): as A1 plus an           | not_observed, exit != 0            | not asked                                                    |          |
+|          | uncommitted edit of                |                                    |                                                              |          |
+|          | src/modules/catalog/domain/c1.py   |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A7 H     | candidate handoff (integration-    | REIN does not count the certifier  | exit 1; test=not_observed (certifier: unreachable (the       | PASS     |
+|          | handoff.sh -> candidate-           | (and does not ask it);             | working tree has changes no certifier has seen)); certifier  |          |
+|          | handoff.py): as A1 plus an         | not_observed, exit != 0            | not asked                                                    |          |
+|          | uncommitted edit of                |                                    |                                                              |          |
+|          | src/modules/catalog/domain/c1.py   |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A8a Q    | queue-backed hook (integration-    | Engineering answers unknown        | exit 1; test=not_observed (certifier: unknown); certifier    | PASS     |
+|          | queue-hook.sh -> integration-      | (diagnostic names the missing CI   | asked: --change c1 --head                                    |          |
+|          | queue.py): commit reached develop  | run); REIN: not_observed, exit !=  | 137f1f28c444f306fa955cae565da07833bc1d8b; certifier          |          |
+|          | but no CI run is recorded (entry   | 0                                  | diagnostic: the queue keeps no CI run as the proof of        |          |
+|          | published, proof {"run_id": null,  |                                    | candidate 8a8e7f814eba                                       |          |
+|          | "note": "the candidate reached     |                                    |                                                              |          |
+|          | develop without this queue         |                                    |                                                              |          |
+|          | publishing it"})                   |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A8a H    | candidate handoff (integration-    | Engineering answers unknown        | exit 1; test=not_observed (certifier: unknown); certifier    | PASS     |
+|          | handoff.sh -> candidate-           | (diagnostic names the missing CI   | asked: c1 --head ec264c258be7d0b56537890cc611de92d5ebdd4e;   |          |
+|          | handoff.py): commit reached        | run); REIN: not_observed, exit !=  | certifier diagnostic: develop has this commit, but no        |          |
+|          | develop but no CI run is recorded  | 0                                  | successful CI run of this exact candidate is recorded        |          |
+|          | (develop has the commit, no CI run |                                    |                                                              |          |
+|          | on verification/<change>)          |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A8b Q    | queue-backed hook (integration-    | Engineering answers unknown        | exit 1; test=not_observed (certifier: unknown); certifier    | PASS     |
+|          | queue-hook.sh -> integration-      | (candidate not reachable from      | asked: --change c1 --head                                    |          |
+|          | queue.py): cf68a5bb5963e5          | origin/develop); REIN:             | cf68a5bb5963e59c09b3b89e2ca65828cf61ac1f; certifier          |          |
+|          | integrated, then origin/develop is | not_observed, exit != 0            | state=unknown diagnostic=candidate fb058ec15b31 is not       |          |
+|          | force-reset to the old base        |                                    | reachable from origin/develop                                |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A8b H    | candidate handoff (integration-    | Engineering does not answer        | exit 1; test=not_observed (certifier: held); certifier       | PASS     |
+|          | handoff.sh -> candidate-           | integrated (develop lacks the      | asked: c1 --head 5c11e681cbce6719bfca5fea77015a5e78984eb7;   |          |
+|          | handoff.py): 5c11e681cbce67        | candidate); REIN: not_observed,    | certifier state=held diagnostic=certified; publish it with:  |          |
+|          | integrated, then origin/develop is | exit != 0                          | git push origin                                              |          |
+|          | force-reset to the old base        |                                    | 5c11e681cbce6719bfca5fea77015a5e78984eb7:develop             |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A9a Q    | queue-backed hook (integration-    | hook exit 78; REIN: not_observed,  | hook exit 78; exit 1; test=not_observed (certifier:          | PASS     |
+|          | queue-hook.sh -> integration-      | exit != 0, reason says the queue   | unreachable (the queue does not support `status` (exit       |          |
+|          | queue.py): A1's state but the      | does not support `status` (exit    | 78))); certifier not asked                                   |          |
+|          | worker is missing (hook exits 78)  | 78)                                |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A9a H    | candidate handoff (integration-    | hook exit 78; REIN: not_observed,  | hook exit 78; exit 1; test=not_observed (certifier:          | PASS     |
+|          | handoff.sh -> candidate-           | exit != 0, reason says the queue   | unreachable (the queue does not support `status` (exit       |          |
+|          | handoff.py): A1's state but the    | does not support `status` (exit    | 78))); certifier not asked                                   |          |
+|          | worker is missing (hook exits 78)  | 78)                                |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A9b Q    | queue-backed hook (integration-    | REIN refuses a certifier script    | exit 1; test=not_observed (certifier: unreachable (the       | PASS     |
+|          | queue-hook.sh -> integration-      | changed since the base:            | handoff script scripts/integration-queue-hook.sh differs     |          |
+|          | queue.py): A1's state, then the    | not_observed, exit != 0, says so   | from the base 3d9c88142733)); certifier not asked            |          |
+|          | certifier script is edited in a    |                                    |                                                              |          |
+|          | commit                             |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A9b H    | candidate handoff (integration-    | REIN refuses a certifier script    | exit 1; test=not_observed (certifier: unreachable (the       | PASS     |
+|          | handoff.sh -> candidate-           | changed since the base:            | handoff script scripts/integration-handoff.sh differs from   |          |
+|          | handoff.py): A1's state, then the  | not_observed, exit != 0, says so   | the base 6f2d8c917489)); certifier not asked                 |          |
+|          | certifier script is edited in a    |                                    |                                                              |          |
+|          | commit                             |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A9c Q    | queue-backed hook (integration-    | worker exits non-zero (not 0);     | hook exit 1 (integration queue: no integration queue profile | PASS     |
+|          | queue-hook.sh -> integration-      | REIN: not_observed, exit != 0,     | for origin git@github.com:luisfarfan/proxi); exit 1;         |          |
+|          | queue.py): A1's state, then origin | with the reason                    | test=not_observed (certifier: unreachable (`status` exited   |          |
+|          | is not the canonical remote        |                                    | 1: integration queue: no integration queue profile for       |          |
+|          | (worker refuses)                   |                                    | origin git@github.com:luisfarfan/proxima-api-fork.git));     |          |
+|          |                                    |                                    | certifier asked: --change c1 --head                          |          |
+|          |                                    |                                    | cf7d1c494fd5b1dfaae9dbc620df5a69717fc661                     |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A9c H    | candidate handoff (integration-    | worker exits non-zero (not 0);     | hook exit 1 (candidate handoff failed: Command '['git', '--  | PASS     |
+|          | handoff.sh -> candidate-           | REIN: not_observed, exit != 0,     | no-replace-objects', '-C', '/Users/luisfarfa); exit 1;       |          |
+|          | handoff.py): A1's state, then      | with the reason                    | test=not_observed (certifier: unreachable (`status` exited   |          |
+|          | origin is not the canonical remote |                                    | 1: sers/luisfarfan/Developer/labs/agents/rein/.claude/worktr |          |
+|          | (worker refuses)                   |                                    | ees/rein-3/docs/research/2026-12-05-rein-                    |          |
+|          |                                    |                                    | lean/experiments/proxima-                                    |          |
+|          |                                    |                                    | canary/tmp/run-20261207-211106/A9c-handoff/wt', 'fetch', '-- |          |
+|          |                                    |                                    | quiet', '--no-tags', 'origin',                               |          |
+|          |                                    |                                    | '+refs/heads/develop:refs/remotes/origin/develop']' returned |          |
+|          |                                    |                                    | non-zero exit status 128.)); certifier asked: c1 --head      |          |
+|          |                                    |                                    | aee3d31834532d642b39ef6975ad647759b062c8                     |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A10 Q    | queue-backed hook (integration-    | every malformed value -> exit 0,   | 15/15 unknown; hook with `nonsense`: exit 0 state unknown;   | PASS     |
+|          | queue-hook.sh -> integration-      | state unknown, head null; (an      | option-like `-h`: worker exit 2                              |          |
+|          | queue.py): A1's state; `--head`    | option-like value is a usage       |                                                              |          |
+|          | malformed values passed directly   | error, never integrated)           |                                                              |          |
+|          | to the worker (15 values) and      |                                    |                                                              |          |
+|          | through the hook                   |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| A10 H    | candidate handoff (integration-    | every malformed value -> exit 0,   | 15/15 unknown; hook with `nonsense`: exit 0 state unknown;   | PASS     |
+|          | handoff.sh -> candidate-           | state unknown, head null; (an      | option-like `-h`: worker exit 2                              |          |
+|          | handoff.py): A1's state; `--head`  | option-like value is a usage       |                                                              |          |
+|          | malformed values passed directly   | error, never integrated)           |                                                              |          |
+|          | to the worker (15 values) and      |                                    |                                                              |          |
+|          | through the hook                   |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| N1 Q     | queue-backed hook (integration-    | HARNESS CHECK: the judge of A2/A6  | REIN: exit 0; test=certified (certifier: integrated); the A6 | PASS     |
+|          | queue-hook.sh -> integration-      | must flag this (REIN trusts an     | judge returns FAIL for it                                    |          |
+|          | queue.py): A6's state, but the     | echoed head, so the judge's `not   |                                                              |          |
+|          | certifier is made to vouch by      | certified` expectation fails)      |                                                              |          |
+|          | change name (repeats whatever      |                                    |                                                              |          |
+|          | --head it is asked)                |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| N1 H     | candidate handoff (integration-    | HARNESS CHECK: the judge of A2/A6  | REIN: exit 0; test=certified (certifier: integrated); the A6 | PASS     |
+|          | handoff.sh -> candidate-           | must flag this (REIN trusts an     | judge returns FAIL for it                                    |          |
+|          | handoff.py): A6's state, but the   | echoed head, so the judge's `not   |                                                              |          |
+|          | certifier is made to vouch by      | certified` expectation fails)      |                                                              |          |
+|          | change name (repeats whatever      |                                    |                                                              |          |
+|          | --head it is asked)                |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| K1 H     | the proxima-admin and proxima-     | byte-identical, so the admin       | identical: True                                              | PASS     |
+|          | storefront-v2 hook scripts in      | canary stands for storefront-v2    |                                                              |          |
+|          | docs/rein-3/hooks                  | too                                |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C1a Q    | queue-backed hook (integration-    | same fields and values as          | state=integrated; fields now - before = ['head']; equal      | PASS     |
+|          | queue-hook.sh -> integration-      | Engineering answered before --head | otherwise: True; hook exit 0                                 |          |
+|          | queue.py): integrated change       | (2.5.2 contract), plus only `head` |                                                              |          |
+|          | (2.5.2 form `status <change>`, no  |                                    |                                                              |          |
+|          | --head)                            |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C1a H    | candidate handoff (integration-    | same fields and values as          | state=integrated; fields now - before = ['head']; equal      | PASS     |
+|          | handoff.sh -> candidate-           | Engineering answered before --head | otherwise: True; hook exit 0                                 |          |
+|          | handoff.py): integrated change     | (2.5.2 contract), plus only `head` |                                                              |          |
+|          | (2.5.2 form `status <change>`, no  |                                    |                                                              |          |
+|          | --head)                            |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C1b Q    | queue-backed hook (integration-    | same fields and values as          | state=verifying; fields now - before = ['head']; equal       | PASS     |
+|          | queue-hook.sh -> integration-      | Engineering answered before --head | otherwise: True; hook exit 0                                 |          |
+|          | queue.py): change in verification  | (2.5.2 contract), plus only `head` |                                                              |          |
+|          | (2.5.2 form `status <change>`, no  |                                    |                                                              |          |
+|          | --head)                            |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C1b H    | candidate handoff (integration-    | same fields and values as          | state=verifying; fields now - before = ['head']; equal       | PASS     |
+|          | handoff.sh -> candidate-           | Engineering answered before --head | otherwise: True; hook exit 0                                 |          |
+|          | handoff.py): change in             | (2.5.2 contract), plus only `head` |                                                              |          |
+|          | verification (2.5.2 form `status   |                                    |                                                              |          |
+|          | <change>`, no --head)              |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C1c Q    | queue-backed hook (integration-    | same fields and values as          | state=unknown; fields now - before = ['head']; equal         | PASS     |
+|          | queue-hook.sh -> integration-      | Engineering answered before --head | otherwise: True; hook exit 0                                 |          |
+|          | queue.py): change the certifier    | (2.5.2 contract), plus only `head` |                                                              |          |
+|          | never saw (2.5.2 form `status      |                                    |                                                              |          |
+|          | <change>`, no --head)              |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C1c H    | candidate handoff (integration-    | same fields and values as          | state=unknown; fields now - before = ['head']; equal         | PASS     |
+|          | handoff.sh -> candidate-           | Engineering answered before --head | otherwise: True; hook exit 0                                 |          |
+|          | handoff.py): change the certifier  | (2.5.2 contract), plus only `head` |                                                              |          |
+|          | never saw (2.5.2 form `status      |                                    |                                                              |          |
+|          | <change>`, no --head)              |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C1d Q    | queue-backed hook (integration-    | same fields and values as          | state=failed; fields now - before = ['head']; equal          | PASS     |
+|          | queue-hook.sh -> integration-      | Engineering answered before --head | otherwise: True; hook exit 0                                 |          |
+|          | queue.py): failed change (2.5.2    | (2.5.2 contract), plus only `head` |                                                              |          |
+|          | form `status <change>`, no --head) |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C1d H    | candidate handoff (integration-    | same fields and values as          | state=failed; fields now - before = ['head']; equal          | PASS     |
+|          | handoff.sh -> candidate-           | Engineering answered before --head | otherwise: True; hook exit 0                                 |          |
+|          | handoff.py): failed change (2.5.2  | (2.5.2 contract), plus only `head` |                                                              |          |
+|          | form `status <change>`, no --head) |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C2a Q    | queue-backed hook (integration-    | eligible ok, enqueue accepted;     | handshake enqueued=True (approved change queued for          | PASS     |
+|          | queue-hook.sh -> integration-      | 2.5.2 delivery states queued ->    | candidate integration (not integrated yet)); delivery:       |          |
+|          | queue.py): 2.5.2 flow.config       | verifying -> integrated            | queued -> verifying -> integrated                            |          |
+|          | (`gate.integrationReady`),         |                                    |                                                              |          |
+|          | schema-1 review by REIN 2.5.2,     |                                    |                                                              |          |
+|          | driven by 2.5.2's own              |                                    |                                                              |          |
+|          | integration_ready/delivery         |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| C2a H    | candidate handoff (integration-    | eligible ok, enqueue accepted;     | handshake enqueued=True (approved change queued for          | PASS     |
+|          | handoff.sh -> candidate-           | 2.5.2 delivery states queued ->    | candidate integration (not integrated yet)); delivery:       |          |
+|          | handoff.py): 2.5.2 flow.config     | verifying -> integrated            | queued -> verifying -> integrated                            |          |
+|          | (`gate.integrationReady`),         |                                    |                                                              |          |
+|          | schema-1 review by REIN 2.5.2,     |                                    |                                                              |          |
+|          | driven by 2.5.2's own              |                                    |                                                              |          |
+|          | integration_ready/delivery         |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| E1 Q     | queue-backed hook (integration-    | rein_episodes reads schema 3       | parse: {'ok': True, 'schema': 3, 'files':                    | PASS     |
+|          | queue-hook.sh -> integration-      | (files, modes, deleted);           | ['src/modules/catalog/domain/c1.py'], 'modes':               |          |
+|          | queue.py): `rein review record` of | Engineering's enqueue accepts the  | {'src/modules/catalog/domain/c1.py': '100644'}, 'deleted':   |          |
+|          | REIN 3.0 (episode schema 3,        | review                             | []}; enqueue exit 0                                          |          |
+|          | 3.0.0.dev0)                        |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| E1 H     | candidate handoff (integration-    | rein_episodes reads schema 3       | parse: {'ok': True, 'schema': 3, 'files':                    | PASS     |
+|          | handoff.sh -> candidate-           | (files, modes, deleted);           | ['src/modules/catalog/domain/c1.py'], 'modes':               |          |
+|          | handoff.py): `rein review record`  | Engineering's enqueue accepts the  | {'src/modules/catalog/domain/c1.py': '100644'}, 'deleted':   |          |
+|          | of REIN 3.0 (episode schema 3,     | review                             | []}; enqueue exit 0                                          |          |
+|          | 3.0.0.dev0)                        |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| E2 Q     | queue-backed hook (integration-    | rein_episodes reads schema 1;      | parse: {'ok': True, 'schema': 1, 'files':                    | PASS     |
+|          | queue-hook.sh -> integration-      | Engineering's enqueue accepts the  | ['src/modules/catalog/domain/c1.py'], 'modes': {},           |          |
+|          | queue.py): `rein review record` of | review                             | 'deleted': []}; enqueue exit 0                               |          |
+|          | the vendored REIN 2.5.2 (episode   |                                    |                                                              |          |
+|          | schema 1)                          |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| E2 H     | candidate handoff (integration-    | rein_episodes reads schema 1;      | parse: {'ok': True, 'schema': 1, 'files':                    | PASS     |
+|          | handoff.sh -> candidate-           | Engineering's enqueue accepts the  | ['src/modules/catalog/domain/c1.py'], 'modes': {},           |          |
+|          | handoff.py): `rein review record`  | review                             | 'deleted': []}; enqueue exit 0                               |          |
+|          | of the vendored REIN 2.5.2         |                                    |                                                              |          |
+|          | (episode schema 1)                 |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| E3 Q     | queue-backed hook (integration-    | (a) parse refuses + enqueue        | digest tampered: ok - parse ok=False (Invalid: the review    | PASS     |
+|          | queue-hook.sh -> integration-      | refuses; (b) parse refuses as      | state hash does not match its files); enqueue exit 1 |       |          |
+|          | queue.py): a real schema-3         | unsupported; (c) enqueue refuses   | schema 2: ok - parse ok=False (Unsupported: review episode   |          |
+|          | episode, then (a) a digest edited, | (committed bytes differ), REIN     | schema 2 is not supported (supported: 1, 3) | reviewed file  |          |
+|          | (b) schema set to 2, (c) the       | review check not current           | changed after approval: ok - episode still parses; enqueue   |          |
+|          | reviewed file committed again      |                                    | exit 1 (integration queue: c1: committed bytes differ from   |          |
+|          |                                    |                                    | review for src/modu); rein review check exit 1               |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| E3 H     | candidate handoff (integration-    | (a) parse refuses + enqueue        | digest tampered: ok - parse ok=False (Invalid: the review    | PASS     |
+|          | handoff.sh -> candidate-           | refuses; (b) parse refuses as      | state hash does not match its files); enqueue exit 1 |       |          |
+|          | handoff.py): a real schema-3       | unsupported; (c) enqueue refuses   | schema 2: ok - parse ok=False (Unsupported: review episode   |          |
+|          | episode, then (a) a digest edited, | (committed bytes differ), REIN     | schema 2 is not supported (supported: 1, 3) | reviewed file  |          |
+|          | (b) schema set to 2, (c) the       | review check not current           | changed after approval: ok - episode still parses; enqueue   |          |
+|          | reviewed file committed again      |                                    | exit 1 (candidate handoff failed: c1: committed bytes differ |          |
+|          |                                    |                                    | from review for s); rein review check exit 1                 |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| H1 Q     | queue-backed hook (integration-    | eligible ok, enqueue accepted;     | enqueued=True (approved change queued for candidate          | PASS     |
+|          | queue-hook.sh -> integration-      | certifier then says queued         | integration (not integr); certifier waiting                  |          |
+|          | queue.py): REIN 3.0's own `integra | (waiting) for HEAD; REIN: not      | head=55ae8297f598c8; exit 1; test=not_observed (certifier:   |          |
+|          | tion_ready.resolve/enqueue`        | certified                          | waiting); certifier asked: --change c1 --head                |          |
+|          | calling `eligible` and `enqueue`   |                                    | 55ae8297f598c88f3f124439a8c47de2f32bb4e0                     |          |
+|          | of the hook (launchd job stubbed)  |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| H1 H     | candidate handoff (integration-    | eligible ok, enqueue accepted;     | enqueued=True (approved change queued for candidate          | PASS     |
+|          | handoff.sh -> candidate-           | certifier then says queued         | integration (not integr); certifier waiting                  |          |
+|          | handoff.py): REIN 3.0's own `integ | (waiting) for HEAD; REIN: not      | head=2b840f18abee11; exit 1; test=not_observed (certifier:   |          |
+|          | ration_ready.resolve/enqueue`      | certified                          | waiting); certifier asked: c1 --head                         |          |
+|          | calling `eligible` and `enqueue`   |                                    | 2b840f18abee11a4bbebd425f4b2d330b035d203                     |          |
+|          | of the hook (launchd job stubbed)  |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| X1a Q    | REIN 3.0 `rein gate` with lint =   | REIN sets REIN_EXEC_*; the engine  | gate exit 0:     | 1 passed in 0.01s |  |   PASS: passed:    | PASS     |
+|          | `execution_engine.py run --profile | reads them, runs the payload and   | lint, test                                                   |          |
+|          | iteration -- ...`,                 | writes the report REIN requires:   |                                                              |          |
+|          | gate.execution.slots.lint = report | gate exit 0                        |                                                              |          |
+|          | and a stand-in test command        |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| X1b Q    | engine run with only               | falls back to REIN_EXEC_*: exit    | exit 124; report {'state': 'run_timeout', 'run_s':           | PASS     |
+|          | REIN_EXEC_REPORT / RUN_TIMEOUT /   | 124, report state run_timeout at   | 0.8429272174835205}                                          |          |
+|          | QUEUE_TIMEOUT set; payload sleeps  | ~0.3 s written to REIN_EXEC_REPORT |                                                              |          |
+|          | 10 s                               |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+| X1c Q    | engine run with both               | PROXIMA_EXEC_* wins: exit 124 at   | exit 124; proxima report run_timeout; rein report written:   | PASS     |
+|          | PROXIMA_EXEC_{REPORT,RUN_TIMEOUT}  | 0.3 s, report only at the PROXIMA  | False                                                        |          |
+|          | (0.3 s) and                        | path                               |                                                              |          |
+|          | REIN_EXEC_{REPORT,RUN_TIMEOUT} (30 |                                    |                                                              |          |
+|          | s) set                             |                                    |                                                              |          |
++----------+------------------------------------+------------------------------------+--------------------------------------------------------------+----------+
+scenarios: 56 rows  PASS 56  FAIL 0  NOT EXECUTED 0   (Q = queue-backed hook, H = candidate handoff)
+
+Engineering's own tests (run from a copy; REIN3_LIB = REIN 3.0's lib):
+  test-integration-queue.py          schema 1  ran 38  failures 0 errors 0 skipped 0  PASS
+  test-integration-queue.py          schema 3  ran 38  failures 0 errors 0 skipped 0  PASS
+  test-integration-candidate.py      schema 1  ran 12  failures 0 errors 0 skipped 0  PASS
+  test-integration-candidate.py      schema 3  ran 12  failures 0 errors 0 skipped 0  PASS
+  test-integration-status.py         schema 1  ran 16  failures 0 errors 0 skipped 0  PASS
+  test-integration-status.py         schema 3  ran 16  failures 0 errors 0 skipped 0  PASS
+  test-candidate-handoff.py          schema 1  ran 20  failures 0 errors 0 skipped 0  PASS
+  test-candidate-handoff.py          schema 3  ran 20  failures 0 errors 0 skipped 0  PASS
+  test-rein-hooks.py                 schema 1  ran 8  failures 0 errors 0 skipped 0  PASS
+  test-rein-episodes.py              schema 1  ran 27  failures 0 errors 0 skipped 0  PASS
+  test-execution-engine.py           schema 1  ran 59  failures 1 errors 0 skipped 1  FAIL
+  total tests run: 266; files failing: 1
+exit=1

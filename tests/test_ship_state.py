@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import tempfile
@@ -26,7 +27,7 @@ def _task(id, checked=False, repo="", deps=None, **kw):
     return t
 
 
-def _plan(*tasks, path="/r/openspec/changes/c1/tasks.md", change="c1"):
+def _plan(*tasks, path="/r/plans/c1/tasks.md", change="c1"):
     return {"change": change, "path": path, "tasks": list(tasks)}
 
 
@@ -34,7 +35,7 @@ class FromPlanTests(unittest.TestCase):
     def test_from_plan_marks_checked_done(self):
         st = ship_state.from_plan(_plan(_task("T001", True), _task("T002", deps=["T001"])), "api")
         self.assertEqual(st.change, "c1")
-        self.assertEqual(st.plan_path, "/r/openspec/changes/c1/tasks.md")
+        self.assertEqual(st.plan_path, "/r/plans/c1/tasks.md")
         self.assertEqual(st.tasks["T001"].status, "done")
         self.assertEqual(st.tasks["T002"].status, "pending")
         self.assertEqual(st.tasks["T002"].deps, ["T001"])
@@ -105,13 +106,13 @@ class PersistenceTests(unittest.TestCase):
     def test_audit_supervision_fields_round_trip_and_old_files_load(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "s.json")
-            state = ShipState(change="c", plan_path="p", audit_started_at=12.5, audit_baseline="x@1",
+            state = ShipState(change="c", plan_path="p", audit_started_at=12.5, audit_token="audit-x",
                               audit_result="skipped",
                               pending_gates=[{"task_id": None, "kind": "audit_timeout", "question": "q", "options": []}])
             ship_state.save(state, path)
             loaded = ship_state.load(path)
-            self.assertEqual((loaded.audit_started_at, loaded.audit_baseline, loaded.audit_result),
-                             (12.5, "x@1", "skipped"))
+            self.assertEqual((loaded.audit_started_at, loaded.audit_token, loaded.audit_result),
+                             (12.5, "audit-x", "skipped"))
             self.assertEqual(loaded.pending_gates[0]["kind"], "audit_timeout")
             self.assertEqual(ShipState(change="c", plan_path="p").pending_gates, [])
 
@@ -119,20 +120,31 @@ class PersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(ship_state.load(os.path.join(d, "nope.json")))
 
-    def test_load_corrupt_quarantines_and_raises(self):
+    def test_load_corrupt_raises_and_leaves_the_file_alone(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "s.json")
             with open(p, "w") as fh:
                 fh.write("{broken")
-            with self.assertRaises(ship_state.ShipStateCorrupt) as cm:
-                ship_state.load(p)
+            for _ in range(2):  # reading twice changes nothing either
+                with self.assertRaises(ship_state.ShipStateCorrupt) as cm:
+                    ship_state.load(p)
+                self.assertIn(p, str(cm.exception))
+                self.assertEqual(os.listdir(d), ["s.json"])
+                with open(p, "rb") as fh:
+                    self.assertEqual(fh.read(), b"{broken")
+
+    def test_quarantine_is_the_explicit_repair(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.json")
+            with open(p, "w") as fh:
+                fh.write("{broken")
+            moved = ship_state.quarantine(p)
             self.assertFalse(os.path.exists(p))
-            moved = [n for n in os.listdir(d) if n.startswith("s.json.corrupt-")]
-            self.assertEqual(len(moved), 1)
-            self.assertIn(moved[0], str(cm.exception))
-            with open(os.path.join(d, moved[0])) as fh:
+            self.assertTrue(os.path.basename(moved).startswith("s.json.corrupt-"))
+            with open(moved) as fh:
                 self.assertEqual(fh.read(), "{broken")
             self.assertIsNone(ship_state.load(p))
+            self.assertEqual(ship_state.quarantine(p), p)  # nothing to move: reports the path, raises nothing
 
     def test_load_wrong_shape_is_corrupt(self):
         with tempfile.TemporaryDirectory() as d:
@@ -143,14 +155,13 @@ class PersistenceTests(unittest.TestCase):
                 ship_state.load(p)
 
     def test_state_path_is_per_change(self):
-        self.assertEqual(
-            ship_state.state_path("/r", "add-cart"), os.path.join("/r", ".rein", "ship", "add-cart.json"))
+        self.assertEqual(ship_state.state_path("/r", "add-cart"), os.path.join(_state.ship("/r"), "add-cart.json"))
         self.assertNotEqual(ship_state.state_path("/r", "a"), ship_state.state_path("/r", "b"))
 
     def test_state_path_cannot_escape_the_ship_directory(self):
         for change in ("../x", "a/b", "..", "", "."):
             path = ship_state.state_path("/r", change)
-            self.assertEqual(os.path.dirname(path), os.path.join("/r", ".rein", "ship"), change)
+            self.assertEqual(os.path.dirname(path), _state.ship("/r"), change)
 
     def test_from_plan_prefers_the_requested_change_name(self):
         plan = _plan(_task("T001"), change="")

@@ -1,0 +1,4 @@
+FINISHED s7-kill: audit approved; delivery reviewed (not integrated yet)
+tasks: T001 done
+rein3-ship-canary: delivery reviewed (not integrated yet): add9239a956a is not in origin/main (611268875594)
+  evidence: rein status /Users/luisfarfan/orca/workspaces/rein3-ship-canary/s7-kill --change s7-kill

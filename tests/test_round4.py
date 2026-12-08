@@ -7,6 +7,7 @@ glued to {target} repeats per file inside `sh -c '...'` too. M2 the acceptance i
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import subprocess
@@ -108,7 +109,7 @@ class ShipRetry(Round3Ship):
     def test_an_automatic_retry_after_a_guard_rejection_does_not_clean_the_slate(self):
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(1)
                 if len(calls) == 1:  # the first worker writes a file in the other checkout
@@ -128,7 +129,7 @@ class ShipRetry(Round3Ship):
     def test_restoring_the_external_checkout_lets_the_retry_close(self):
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(1)
                 if len(calls) == 1:
@@ -154,7 +155,7 @@ class ScriptFlag(unittest.TestCase):
             fh.write("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
 
     def argv(self, template, targets):
-        cmd = affected.expand_target(template.replace("PROBE", "%s %s" % (sys.executable, self.probe)), targets)
+        cmd = affected.expand(template.replace("PROBE", "%s %s" % (sys.executable, self.probe)), "{target}", targets)
         out = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=self.tmp).stdout
         return json.loads(out.strip().splitlines()[-1])
 

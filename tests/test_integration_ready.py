@@ -1,3 +1,4 @@
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import subprocess
 import sys
@@ -20,7 +21,9 @@ class IntegrationReadyTest(unittest.TestCase):
         self.hook.write_text('case "$1" in eligible) exit 0 ;; *) exit 75 ;; esac\n')
         self.config = self.root / "flow.config.json"
         self.command = ("sh", "scripts/queue.sh")
-        self.config.write_text(json.dumps({"gate": {"integrationReady": self.command}}))
+        # The fixture's host default is not develop while origin/develop exists: declared, never guessed.
+        self.config.write_text(json.dumps({"gate": {"certifier": {"command": list(self.command), "covers": ["test"]},
+                                                    "integrationBranch": "develop"}}))
         self.git("init", "-q")
         self.git("add", ".")
         self.git("-c", "user.name=Tester", "-c", "user.email=tester@example.com",
@@ -87,10 +90,10 @@ class IntegrationReadyTest(unittest.TestCase):
         self.assertIn("no worktree or base", resolve("", "HEAD")[1])
         self.assertIn("is not a commit here", resolve(self.root, "no-such-ref")[1])
         self.config.write_text(json.dumps({"gate": {}}))
-        self.assertEqual(resolve(self.root, self.commit("no handoff")), ((), "gate.integrationReady is not configured"))
-        self.config.write_text(json.dumps({"gate": {"integrationReady": "sh scripts/queue.sh"}}))
-        self.assertIn("malformed", resolve(self.root, self.commit("a string"))[1])
-        self.config.write_text(json.dumps({"gate": {"integrationReady": ["true"]}}))
+        self.assertEqual(resolve(self.root, self.commit("no handoff")), ((), "gate.certifier is not configured"))
+        self.config.write_text(json.dumps({"gate": {"certifier": "sh scripts/queue.sh"}}))
+        self.assertIn("must be an object", resolve(self.root, self.commit("a string"))[1])
+        self.config.write_text(json.dumps({"gate": {"certifier": {"command": ["true"], "covers": ["test"]}}}))
         self.assertIn("names no repo script", resolve(self.root, self.commit("no script"))[1])
         self.config.write_text("{not json")
         self.assertIn("does not parse", resolve(self.root, self.commit("broken"))[1])
@@ -103,7 +106,7 @@ class IntegrationReadyTest(unittest.TestCase):
         self.assertIn("develop is held: run 42 red", why)
 
     def test_the_integration_branch_is_configurable(self):
-        self.config.write_text(json.dumps({"gate": {"integrationReady": list(self.command),
+        self.config.write_text(json.dumps({"gate": {"certifier": {"command": list(self.command), "covers": ["test"]},
                                                     "integrationBranch": "main"}}))
         base = self.commit("on develop only")
         command, why = integration_ready.resolve(self.root, base)
@@ -120,6 +123,24 @@ class IntegrationReadyTest(unittest.TestCase):
         self.assertIn("differs from the base", messages[0])
 
 
+class CertifierConfigTest(unittest.TestCase):
+    def test_a_declared_certifier_reads_its_command_and_what_it_covers(self):
+        got = integration_ready.certifier({"gate": {"certifier": {"command": ["sh", "q.sh"],
+                                                                   "covers": [" test ", "full#2"]}}})
+        self.assertEqual(got, {"command": ["sh", "q.sh"], "covers": ["test", "full#2"], "errors": []})
+
+    def test_nothing_declared_reads_as_empty(self):
+        self.assertEqual(integration_ready.certifier({}), {"command": [], "covers": [], "errors": []})
+        self.assertEqual(integration_ready.certifier(None)["command"], [])
+
+    def test_a_malformed_certifier_declares_nothing(self):
+        for block in ("sh q.sh", {"command": "sh q.sh"}, {"command": []}, {"command": ["sh", ""]},
+                      {"command": ["sh"], "covers": "test"}, {"command": ["sh"], "covers": [" "]}):
+            got = integration_ready.certifier({"gate": {"certifier": block}})
+            self.assertEqual(got["command"], [], block)
+            self.assertTrue(got["errors"], block)
+
+
 class FinishReportsEveryRepo(unittest.TestCase):
     def test_one_failed_handoff_does_not_skip_the_others(self):
         import ship
@@ -131,10 +152,7 @@ class FinishReportsEveryRepo(unittest.TestCase):
                                  integration_bases={"api": "a" * 40, "admin": "b" * 40})
         drv.change, drv.dry_run, drv.said = "c", True, []
         drv.say = drv.ring = drv.said.append
-        for name in ("restore_launch_profiles", "release_leases"):
-            setattr(drv, name, lambda: None)
         drv.limits = lambda: {}
-        drv.token_report = lambda delta=None: None
         drv.client = mock.Mock()
         calls = []
 

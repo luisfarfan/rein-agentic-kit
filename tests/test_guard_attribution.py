@@ -9,6 +9,7 @@ owner when the caller asks for one, never a failure and never silence."""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import shutil
 import subprocess
@@ -164,7 +165,7 @@ class Ship(ShipCase):
             return out
         fake._answer = answer
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 switch_head(qa)  # another orchestrator, meanwhile
             return 0, "ok"

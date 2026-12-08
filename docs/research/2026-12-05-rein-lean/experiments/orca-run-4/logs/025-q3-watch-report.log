@@ -1,0 +1,2 @@
+REPORT ~/orca/workspaces/rein3-quick-canary/quick-add-a-pure-function-percent-pa r1
+Agregué percent(part, whole) en calc/mathx.py: devuelve 100 * part / whole como float, o None cuando whole == 0. Agregué PercentTest en tests/test_mathx.py con 3 tests: casos normales, tipo float y whole == 0 devuelve None. Corrí solo PercentTest (tests afectados): 3 tests, OK. Commit 9053a08 feat(mathx): add percent, returning None when whole == 0. Sin push, merge ni PR. No toqué la config de los gates.

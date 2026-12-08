@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -104,12 +105,10 @@ class Env(unittest.TestCase):
         git(main, "worktree", "add", "-q", "-b", "feature", path, "origin/develop")
         return path
 
-    def plan_repo(self, openspec=True):
+    def plan_repo(self):
         root = os.path.join(self.tmp, "plan")
         self.clone(self.origin, root)
         git(root, "checkout", "-q", "-B", "develop", "origin/develop")
-        if openspec:
-            commit_file(root, "openspec/changes/%s/proposal.md" % CHANGE, "p\n", "plan")
         os.makedirs(os.path.join(root, ".rein"), exist_ok=True)
         with open(os.path.join(root, ".gitignore"), "w") as fh:
             fh.write(".rein/\n")
@@ -118,8 +117,8 @@ class Env(unittest.TestCase):
         self.root = root
         return root
 
-    def state(self, root, paths, phase="done"):
-        data = {"change": CHANGE, "plan_path": root, "phase": phase,
+    def state(self, root, paths, phase="done", audit_result="approved"):
+        data = {"change": CHANGE, "plan_path": root, "phase": phase, "audit_result": audit_result,
                 "worktrees": {r: "id::" + p for r, p in paths.items()}, "worktree_paths": paths}
         sp = ship_state.state_path(root, CHANGE)
         os.makedirs(os.path.dirname(sp), exist_ok=True)
@@ -132,11 +131,19 @@ class Env(unittest.TestCase):
         orca = orca or FakeOrca(repos=[{"displayName": "api", "worktreeBaseRef": "origin/develop"}])
         client = OrcaClient(executable="ORCA", runner=orca)
         code = ship_done.run_done(root, CHANGE, client, dry_run=dry, yes=yes, driver_alive=lambda c: alive,
-                                  today="2026-10-20", say=self.say, env=env or {})
+                                  say=self.say, env=env or {})
         return code, orca
 
 
 class DoneTests(Env):
+    def test_rein_done_words_an_owner_accept_as_such(self):
+        root = self.plan_repo()
+        self.state(root, {}, audit_result="owner_accepted")
+        code, _ = self.run_done(root, dry=True)
+        self.assertEqual(code, 0, self.text())
+        self.assertIn("accepted by the owner without an approving audit", self.text())
+        self.assertNotIn("Ship audit: approved", self.text())
+
     def test_phase_not_done_refuses(self):
         root = self.plan_repo()
         wt = self.worktree()
@@ -145,6 +152,19 @@ class DoneTests(Env):
         self.assertEqual(code, 1)
         self.assertEqual(orca.rm_paths(), [])
         self.assertIn("phase", self.text())
+
+    def test_an_audit_that_is_not_approved_removes_nothing(self):
+        root = self.plan_repo()
+        wt = self.worktree()
+        for audit in ("", "rejected", "skipped"):
+            with self.subTest(audit=audit):
+                self.out.clear()
+                self.state(root, {"api": wt}, audit_result=audit)
+                code, orca = self.run_done(root)
+                self.assertEqual(code, 1)
+                self.assertEqual(orca.rm_paths(), [])
+                self.assertTrue(os.path.isdir(wt))
+                self.assertIn("no approved audit", self.text())
 
     def test_driver_alive_refuses(self):
         root = self.plan_repo()
@@ -162,7 +182,7 @@ class DoneTests(Env):
         ship_done.sw.driver_alive = lambda change, **kw: seen.append((change, kw)) or True
         self.addCleanup(setattr, ship_done.sw, "driver_alive", real)
         client = OrcaClient(executable="ORCA", runner=FakeOrca())
-        code = ship_done.run_done(root, CHANGE, client, today="2026-10-20", say=self.say, env={})
+        code = ship_done.run_done(root, CHANGE, client, say=self.say, env={})
         self.assertEqual(code, 1)
         self.assertEqual(seen, [(CHANGE, {"root": root})])
 
@@ -186,8 +206,7 @@ class DoneTests(Env):
     def test_rein_dir_is_not_dirty(self):
         root = self.plan_repo()
         wt = self.worktree()
-        os.makedirs(os.path.join(wt, ".rein"))
-        with open(os.path.join(wt, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(wt), "w") as fh:
             fh.write("{}")
         self.state(root, {"api": wt})
         code, orca = self.run_done(root)
@@ -232,30 +251,12 @@ class DoneTests(Env):
         self.assertEqual(orca.rm_paths(), [wt])
         self.assertEqual([c[4] for c in orca.closed()], ["t1"])
         self.assertIn("already gone", self.text())
-        archive = os.path.join(root, "openspec", "changes", "archive", "2026-10-20-" + CHANGE)
-        self.assertTrue(os.path.isfile(os.path.join(archive, "proposal.md")))
-        self.assertFalse(os.path.exists(os.path.join(root, "openspec", "changes", CHANGE)))
-        msg = git(root, "log", "-1", "--format=%B").strip()
-        self.assertEqual(msg, "docs(openspec): archive %s" % CHANGE)
-        self.assertNotIn("Co-Authored", msg)
+        self.assertEqual(git(root, "log", "-1", "--format=%s").strip(), "ignore", "the plan repo gets no commit")
         self.assertEqual(git(root, "status", "--porcelain").strip(), "")
-        self.assertIn("push", self.text())
         self.assertFalse(os.path.exists(ship_state.state_path(root, CHANGE)))
-        self.assertTrue(os.path.isfile(os.path.join(root, ".rein", "ship", "archive", CHANGE + ".json")))
+        self.assertTrue(os.path.isfile(os.path.join(_state.ship(root), "archive", CHANGE + ".json")))
         self.assertFalse(os.path.exists(ship_state.answers_dir(root, CHANGE)))
 
-    def test_archive_commit_touches_only_the_move(self):
-        root = self.plan_repo()
-        wt = self.worktree()
-        with open(os.path.join(root, "unrelated.txt"), "w") as fh:
-            fh.write("u")
-        git(root, "add", "unrelated.txt")
-        self.state(root, {"api": wt})
-        code, _ = self.run_done(root)
-        self.assertEqual(code, 0, self.text())
-        files = git(root, "show", "--name-only", "--format=", "HEAD").split()
-        self.assertTrue(all("openspec/changes" in f for f in files), files)
-        self.assertIn("A  unrelated.txt", git(root, "status", "--porcelain"))
 
     def test_dry_run_removes_nothing(self):
         root = self.plan_repo()
@@ -266,7 +267,6 @@ class DoneTests(Env):
         self.assertEqual(orca.rm_paths(), [])
         self.assertEqual(orca.closed(), [])
         self.assertTrue(os.path.isfile(ship_state.state_path(root, CHANGE)))
-        self.assertTrue(os.path.isdir(os.path.join(root, "openspec", "changes", CHANGE)))
         self.assertIn(wt, self.text())
 
     def test_dry_run_reports_blockers(self):
@@ -277,15 +277,6 @@ class DoneTests(Env):
         code, _ = self.run_done(root, dry=True)
         self.assertEqual(code, 1)
 
-    def test_existing_archive_folder_blocks(self):
-        root = self.plan_repo()
-        wt = self.worktree()
-        os.makedirs(os.path.join(root, "openspec", "changes", "archive", "2026-10-20-" + CHANGE))
-        self.state(root, {"api": wt})
-        code, orca = self.run_done(root)
-        self.assertEqual(code, 1)
-        self.assertEqual(orca.rm_paths(), [])
-        self.assertIn("archive", self.text())
 
     def test_orca_error_continues_and_exits_126(self):
         root = self.plan_repo()
@@ -297,16 +288,9 @@ class DoneTests(Env):
         self.assertEqual(orca.rm_paths(), [a, b])
         self.assertIn("cannot remove", self.text())
 
-    def test_no_openspec_skips_archive(self):
-        root = self.plan_repo(openspec=False)
-        wt = self.worktree()
-        self.state(root, {"api": wt})
-        code, _ = self.run_done(root)
-        self.assertEqual(code, 0, self.text())
-        self.assertFalse(os.path.exists(os.path.join(root, "openspec", "changes", "archive")))
 
     def test_falls_back_to_main_when_no_develop(self):
-        root = self.plan_repo(openspec=False)
+        root = self.plan_repo()
         subprocess.run(["git", "-C", self.origin, "branch", "-m", "develop", "main"], check=True)
         path = os.path.join(self.tmp, "wtm")
         main = os.path.join(self.tmp, "wtm-main")
@@ -321,8 +305,7 @@ class DoneTests(Env):
 class QuickCloseBase(Env):
     def record(self, workspace, base="develop", at_base=True):
         sha = git(workspace, "rev-parse", "HEAD").strip()
-        os.makedirs(os.path.join(workspace, ".rein"), exist_ok=True)
-        with open(os.path.join(workspace, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(workspace), "w") as fh:
             json.dump({"repo": "api", "workspace": workspace, "base": base, "base_sha": sha}, fh)
 
     def quick_wt(self, name="quick-fix"):
@@ -361,7 +344,7 @@ class QuickCloseTests(QuickCloseBase):
         code, orca = self.close(arg=path)
         self.assertEqual(code, 1)
         self.assertEqual(orca.rm_paths(), [])
-        self.assertTrue(os.path.isfile(os.path.join(path, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(path)))
 
     def test_unmerged_blocks(self):
         path, _ = self.linked("fix")
@@ -386,7 +369,7 @@ class QuickCloseTests(QuickCloseBase):
         code, orca = self.close(arg=main)
         self.assertEqual(code, 0, self.text())
         self.assertEqual(orca.rm_paths(), [])
-        self.assertFalse(os.path.exists(os.path.join(main, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(main)))
         self.assertTrue(os.path.isdir(main))
 
     def test_here_record_unmerged_is_kept(self):
@@ -397,7 +380,7 @@ class QuickCloseTests(QuickCloseBase):
         commit_file(main, "new.txt")
         code, _ = self.close(arg=main)
         self.assertEqual(code, 1)
-        self.assertTrue(os.path.isfile(os.path.join(main, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(main)))
 
     def test_no_argument_scans_orca_worktrees_and_cwd(self):
         a, _ = self.linked("a")
@@ -414,8 +397,8 @@ class QuickCloseTests(QuickCloseBase):
         code, orca = self.close(cwd=here, orca=orca)
         self.assertEqual(code, 1)
         self.assertEqual(orca.rm_paths(), [a])
-        self.assertFalse(os.path.exists(os.path.join(here, ".rein", "quick.json")))
-        self.assertTrue(os.path.isfile(os.path.join(b, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(here)))
+        self.assertTrue(os.path.isfile(_state.record(b)))
         self.assertIn(b, self.text())
 
     def test_argument_by_name(self):
@@ -432,14 +415,14 @@ class QuickCloseTests(QuickCloseBase):
         code, orca = self.close(arg=a, dry=True)
         self.assertEqual(code, 0)
         self.assertEqual(orca.rm_paths(), [])
-        self.assertTrue(os.path.isfile(os.path.join(a, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(a)))
 
     def test_orca_error_is_126(self):
         a, _ = self.linked("a")
         self.record(a)
         code, _ = self.close(arg=a, orca=FakeOrca(fail_rm=(a,)))
         self.assertEqual(code, 126)
-        self.assertTrue(os.path.isfile(os.path.join(a, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(a)))
 
     def test_unknown_argument(self):
         code, _ = self.close(arg="nope")
@@ -556,7 +539,6 @@ class DoneSafetyTests(Env):
         self.assertEqual(code, 126)
         self.assertTrue(os.path.isfile(sp))
         self.assertTrue(os.path.isdir(ship_state.answers_dir(root, CHANGE)))
-        self.assertTrue(os.path.isdir(os.path.join(root, "openspec", "changes", CHANGE)))
         self.assertEqual(orca.closed(), [])
 
     def test_retry_after_everything_is_gone_is_idempotent(self):
@@ -565,7 +547,7 @@ class DoneSafetyTests(Env):
         self.state(root, {"api": a})
         code, _ = self.run_done(root)
         self.assertEqual(code, 0, self.text())
-        # a second run: worktree gone, plan already archived, state restored by a retry
+        # a second run: worktree gone, state restored by a retry
         shutil.rmtree(a)
         self.state(root, {"api": a})
         self.out.clear()
@@ -573,43 +555,6 @@ class DoneSafetyTests(Env):
         self.assertEqual(code, 0, self.text())
         self.assertEqual(orca.rm_paths(), [])
         self.assertIn("already", self.text())
-
-    def test_plan_repo_detached_blocks_before_removing(self):
-        root = self.plan_repo()
-        wt = self.worktree()
-        git(root, "checkout", "-q", "--detach")
-        self.state(root, {"api": wt})
-        code, orca = self.run_done(root)
-        self.assertEqual(code, 1)
-        self.assertEqual(orca.rm_paths(), [])
-        self.assertIn("branch", self.text())
-
-    def test_untracked_plan_blocks_before_removing(self):
-        root = self.plan_repo(openspec=False)
-        os.makedirs(os.path.join(root, "openspec", "changes", CHANGE))
-        with open(os.path.join(root, "openspec", "changes", CHANGE, "proposal.md"), "w") as fh:
-            fh.write("p")
-        wt = self.worktree()
-        self.state(root, {"api": wt})
-        code, orca = self.run_done(root)
-        self.assertEqual(code, 1)
-        self.assertEqual(orca.rm_paths(), [])
-        self.assertIn("tracked", self.text())
-
-    def test_rejected_commit_restores_the_move(self):
-        root = self.plan_repo()
-        wt = self.worktree()
-        hook = os.path.join(root, ".git", "hooks", "pre-commit")
-        with open(hook, "w") as fh:
-            fh.write("#!/bin/sh\necho rejected >&2\nexit 1\n")
-        os.chmod(hook, 0o755)
-        sp = self.state(root, {"api": wt})
-        code, _ = self.run_done(root)
-        self.assertEqual(code, 126)
-        self.assertTrue(os.path.isfile(os.path.join(root, "openspec", "changes", CHANGE, "proposal.md")))
-        self.assertFalse(os.path.exists(os.path.join(root, "openspec", "changes", "archive")))
-        self.assertEqual(git(root, "status", "--porcelain").strip(), "")
-        self.assertTrue(os.path.isfile(sp))
 
 
 class NoiseTests(Env):
@@ -668,14 +613,14 @@ class NoiseTests(Env):
         path = os.path.join(self.tmp, "quick-x")
         git(main, "worktree", "add", "-q", "-b", "quick-x", path, "origin/develop")
         sha = git(path, "rev-parse", "HEAD").strip()
-        self.write(path, ".rein/quick.json", json.dumps({"base": "ship/some-change", "base_sha": "0" * 40}))
+        _state.write_record(path, json.dumps({"base": "ship/some-change", "base_sha": "0" * 40}))
         client = OrcaClient(executable="ORCA", runner=FakeOrca())
         code = ship_done.run_quick_close(path, client, cwd=self.tmp, say=self.say)
         self.assertEqual(code, 0, self.text())
         self.assertIn("origin/develop", self.text())
         # an unmerged commit still blocks under the fallback ref
         self.out.clear()
-        self.write(path, ".rein/quick.json", json.dumps({"base": "ship/some-change", "base_sha": "0" * 40}))
+        _state.write_record(path, json.dumps({"base": "ship/some-change", "base_sha": "0" * 40}))
         commit_file(path, "new.txt")
         code = ship_done.run_quick_close(path, client, cwd=self.tmp, say=self.say)
         self.assertEqual(code, 1)
@@ -773,8 +718,7 @@ class MergeIntegrationTests(Env):
         path = os.path.join(self.tmp, "quick-m")
         git(main, "worktree", "add", "-q", "-b", "quick-m", path, "origin/develop")
         sha = git(path, "rev-parse", "HEAD").strip()
-        os.makedirs(os.path.join(path, ".rein"))
-        with open(os.path.join(path, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(path), "w") as fh:
             json.dump({"base": "develop", "base_sha": sha}, fh)
         self.advance_develop()
         git(path, "fetch", "-q", "origin")
@@ -786,7 +730,7 @@ class MergeIntegrationTests(Env):
         client = OrcaClient(executable="ORCA", runner=FakeOrca())
         code = ship_done.run_quick_close(path, client, cwd=self.tmp, say=self.say)
         self.assertEqual(code, 1, self.text())
-        self.assertTrue(os.path.isfile(os.path.join(path, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(path)))
 
     def no_merge_tree(self, path, *args):
         if args[:1] == ("merge-tree",):
@@ -886,7 +830,7 @@ class WarningScopeTests(QuickCloseBase):
         code, orca = self.close(arg=main)
         self.assertEqual(code, 0, self.text())
         self.assertNotIn("WARNING", self.text())
-        self.assertFalse(os.path.exists(os.path.join(main, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(main)))
         self.assertTrue(os.path.isfile(os.path.join(main, ".env")))
 
     def test_warnings_of_a_kept_target_do_not_block_others(self):
@@ -916,7 +860,7 @@ class WarningScopeTests(QuickCloseBase):
         self.assertEqual(orca.rm_paths(), [c])
         self.assertIn("WARNING", self.text())
         self.assertIn("--yes", self.text())
-        self.assertTrue(os.path.isfile(os.path.join(a, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(a)))
 
     def test_os_junk_is_not_warned(self):
         a, _ = self.linked("a")
@@ -939,7 +883,7 @@ class WarningScopeTests(QuickCloseBase):
         self.assertNotIn("WARNING", self.text())
 
 
-class ArchiveGuardTests(Env):
+class OwnTabTests(Env):
     def test_own_tab_is_left_open(self):
         root = self.plan_repo()
         wt = self.worktree()
@@ -952,57 +896,6 @@ class ArchiveGuardTests(Env):
         self.assertIn("left the tab", self.text())
         self.assertFalse(os.path.exists(ship_state.state_path(root, CHANGE)))
 
-    def test_plan_root_on_any_branch_archives_there_and_names_it(self):
-        # Owner decision (review I1): plan roots live on develop or on feature worktrees.
-        root = self.plan_repo()
-        before = git(root, "rev-parse", "HEAD").strip()
-        git(root, "checkout", "-q", "-b", "topic")
-        wt = self.worktree()
-        self.state(root, {"api": wt})
-        code, orca = self.run_done(root)
-        self.assertEqual(code, 0, self.text())
-        self.assertEqual(orca.rm_paths(), [wt])
-        self.assertIn("committed on topic", self.text())
-        self.assertEqual(git(root, "rev-parse", "--abbrev-ref", "HEAD").strip(), "topic")
-        self.assertEqual(git(root, "log", "-1", "--format=%s").strip(), "docs(openspec): archive %s" % CHANGE)
-        self.assertNotEqual(git(root, "rev-parse", "HEAD").strip(), before)
-        self.assertFalse(os.path.isdir(os.path.join(root, "openspec", "changes", CHANGE)))
-
-    def test_untracked_file_in_the_plan_folder_blocks(self):
-        root = self.plan_repo()
-        with open(os.path.join(root, "openspec", "changes", CHANGE, "notes.md"), "w") as fh:
-            fh.write("draft\n")
-        wt = self.worktree()
-        self.state(root, {"api": wt})
-        code, orca = self.run_done(root)
-        self.assertEqual(code, 1, self.text())
-        self.assertEqual(orca.rm_paths(), [])
-        self.assertIn("uncommitted", self.text())
-
-    def test_uncommitted_plan_edits_block(self):
-        root = self.plan_repo()
-        with open(os.path.join(root, "openspec", "changes", CHANGE, "proposal.md"), "a") as fh:
-            fh.write("- [x] done\n")
-        wt = self.worktree()
-        self.state(root, {"api": wt})
-        code, orca = self.run_done(root)
-        self.assertEqual(code, 1, self.text())
-        self.assertEqual(orca.rm_paths(), [])
-        self.assertIn("uncommitted", self.text())
-        self.assertEqual(git(root, "log", "-1", "--format=%s").strip(), "ignore")
-
-    def test_plan_root_mid_merge_blocks(self):
-        root = self.plan_repo()
-        head = git(root, "rev-parse", "HEAD").strip()
-        with open(os.path.join(root, ".git", "MERGE_HEAD"), "w") as fh:
-            fh.write(head + "\n")
-        wt = self.worktree()
-        self.state(root, {"api": wt})
-        code, orca = self.run_done(root)
-        self.assertEqual(code, 1, self.text())
-        self.assertEqual(orca.rm_paths(), [])
-        self.assertIn("merge", self.text())
-
 
 class QuickCloseSafetyTests(QuickCloseBase):
     def test_non_quick_linked_worktree_only_loses_its_record(self):
@@ -1014,7 +907,7 @@ class QuickCloseSafetyTests(QuickCloseBase):
         code, orca = self.close(arg=path)
         self.assertEqual(code, 0, self.text())
         self.assertEqual(orca.rm_paths(), [])
-        self.assertFalse(os.path.exists(os.path.join(path, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(path)))
         self.assertTrue(os.path.isdir(path))
 
     def test_orca_main_flag_never_removed(self):
@@ -1072,193 +965,3 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class DonePushTests(Env):
-    """`rein done --push` (opt-in) pushes the plan-archive commit to the current branch; without it,
-    nothing is pushed."""
-
-    def run_push(self, root, push=True, dry=False):
-        orca = FakeOrca(repos=[{"displayName": "api", "worktreeBaseRef": "origin/develop"}])
-        self.orca = orca
-        client = OrcaClient(executable="ORCA", runner=orca)
-        return ship_done.run_done(root, CHANGE, client, dry_run=dry, push=push, driver_alive=lambda c: False,
-                                  today="2026-10-20", say=self.say, env={})
-
-    def remote_head(self):
-        return git(self.origin, "rev-parse", "develop").strip()
-
-    def plan_repo(self, openspec=True):
-        """The plan repo in sync with its upstream: only the archive commit is ever ahead of it."""
-        root = super().plan_repo(openspec)
-        git(root, "push", "-q", "origin", "develop")
-        return root
-
-    def test_push_sends_the_archive_commit_to_the_current_branch(self):
-        root = self.plan_repo()
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root), 0, self.text())
-        self.assertEqual(self.remote_head(), git(root, "rev-parse", "HEAD").strip())
-        self.assertIn("pushed", self.text())
-
-    def test_without_push_nothing_is_pushed(self):
-        root = self.plan_repo()
-        before = self.remote_head()
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root, push=False), 0, self.text())
-        self.assertEqual(self.remote_head(), before)
-
-    def test_dry_run_pushes_nothing(self):
-        root = self.plan_repo()
-        before = self.remote_head()
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root, dry=True), 0, self.text())
-        self.assertEqual(self.remote_head(), before)
-        self.assertIn("would push", self.text())
-
-    def test_a_rejected_push_keeps_the_local_commit_and_says_so(self):
-        root = self.plan_repo()
-        git(self.seed, "pull", "-q", "--ff-only", "origin", "develop")
-        commit_file(self.seed, "other", "x\n", "someone else pushed")
-        git(self.seed, "push", "-q", "origin", "develop")  # the plan repo is now behind: non-fast-forward
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root), 126, self.text())
-        self.assertEqual(git(root, "log", "-1", "--format=%s").strip(), "docs(openspec): archive %s" % CHANGE)
-        self.assertIn("could not push", self.text())
-        self.assertIn("done: %s closed" % CHANGE, self.text())
-
-    def test_the_cli_takes_push(self):
-        import importlib.machinery
-        import importlib.util
-        here = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(os.path.dirname(here), "plugins", "rein", "bin", "rein")
-        spec = importlib.util.spec_from_loader("rein_cli_push", importlib.machinery.SourceFileLoader("rein_cli_push", path))
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        seen = {}
-        saved = cli._done.run_done
-        self.addCleanup(setattr, cli._done, "run_done", saved)
-        cli._done.run_done = lambda root, change, client, **kw: seen.update(kw) or 0
-        self.assertEqual(cli.cmd_done([CHANGE, "--push"]), 0)
-        self.assertTrue(seen.get("push"))
-        self.assertEqual(cli.cmd_done([CHANGE]), 0)
-        self.assertFalse(seen.get("push"))
-
-
-class DonePushGuardTests(DonePushTests):
-    """--push sends only the plan-archive commit, only from the plan repo, only to the branch of
-    the same name, and never to main of a repo that has develop. A refused push is a blocker
-    found before anything is removed or committed."""
-
-    def plan_repo(self, openspec=True):
-        root = super().plan_repo(openspec)
-        git(root, "push", "-q", "origin", "develop:main")  # the remote has main and develop, both with the plan
-        return root
-
-    def remote(self, branch):
-        return git(self.origin, "rev-parse", branch).strip()
-
-    def refused(self, root, wt, needle):
-        before = {b: self.remote(b) for b in ("main", "develop")}
-        self.assertEqual(self.run_push(root), 1, self.text())
-        self.assertIn(needle, self.text())
-        self.assertEqual({b: self.remote(b) for b in ("main", "develop")}, before, "nothing was pushed")
-        self.assertEqual(self.orca.rm_paths(), [], "nothing was removed")
-        self.assertTrue(os.path.isdir(wt))
-        self.assertTrue(os.path.isdir(os.path.join(root, "openspec", "changes", CHANGE)), "nothing was archived")
-        self.assertTrue(os.path.exists(ship_state.state_path(root, CHANGE)))
-
-    def test_an_upstream_of_another_name_is_refused(self):
-        root = self.plan_repo()
-        git(root, "fetch", "-q", "origin")
-        git(root, "checkout", "-q", "-b", "archive-work", "--track", "origin/main")
-        wt = self.worktree()
-        self.state(root, {"api": wt})
-        self.refused(root, wt, "same name")
-
-    def test_local_product_commits_are_never_pushed_with_the_archive(self):
-        root = self.plan_repo()
-        commit_file(root, "src/product.py", "x = 1\n", "feat: product change still local")
-        wt = self.worktree()
-        self.state(root, {"api": wt})
-        self.refused(root, wt, "feat: product change still local")
-
-    def test_the_push_carries_exactly_the_archive_commit(self):
-        root = self.plan_repo()
-        before = self.remote("develop")
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root), 0, self.text())
-        self.assertEqual(self.remote("develop"), git(root, "rev-parse", "HEAD").strip())
-        self.assertEqual(git(root, "rev-parse", "HEAD^").strip(), before)
-        self.assertEqual(git(self.origin, "log", "-1", "--format=%s", "develop").strip(),
-                         "docs(openspec): archive %s" % CHANGE)
-
-    def test_the_dry_run_reports_a_refused_push(self):
-        root = self.plan_repo()
-        commit_file(root, "src/product.py", "x = 1\n", "feat: local")
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root, dry=True), 1, self.text())
-        self.assertIn("blocker", self.text())
-
-
-class DoneWithoutPushMessage(Env):
-    def test_it_names_a_git_push_not_an_option_that_no_longer_applies(self):
-        root = self.plan_repo()
-        self.state(root, {"api": self.worktree()})
-        code, _ = self.run_done(root)
-        self.assertEqual(code, 0, self.text())
-        self.assertNotIn("--push", self.text())  # the state is archived: `rein done --push` would find none
-        self.assertIn("git -C %s push" % root, self.text())
-
-
-
-class DonePushProtectedBranchTests(DonePushTests):
-    """--push never pushes to main, master or qa, in any repo: the change is closed and archived as
-    usual, and the exact git push is printed for the owner or the orchestrator to run."""
-
-    def on_branch(self, name, pushurl=""):
-        """A plan repo on `name`, in sync with origin/<name>; `pushurl` sends pushes elsewhere."""
-        root = self.plan_repo()
-        git(root, "push", "-q", "origin", "develop:%s" % name)
-        git(root, "fetch", "-q", "origin")
-        git(root, "checkout", "-q", "-B", name, "origin/%s" % name)
-        if pushurl:
-            git(root, "config", "remote.origin.pushurl", pushurl)
-        return root
-
-    def closed_without_push(self, root, name, remotes):
-        before = {r: git(r, "rev-parse", name).strip() for r in remotes}
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root), 0, self.text())
-        self.assertEqual({r: git(r, "rev-parse", name).strip() for r in remotes}, before, "nothing was pushed")
-        sha = git(root, "rev-parse", "HEAD").strip()
-        self.assertEqual(git(root, "log", "-1", "--format=%s").strip(), "docs(openspec): archive %s" % CHANGE)
-        self.assertIn("git -C %s push origin %s:refs/heads/%s" % (root, sha, name), self.text())
-        self.assertIn("done: %s closed" % CHANGE, self.text())
-
-    def test_main_master_and_qa_are_never_pushed(self):
-        for name in ("main", "master", "qa"):
-            with self.subTest(name):
-                self.setUp()
-                self.closed_without_push(self.on_branch(name), name, [self.origin])
-
-    def test_a_push_url_to_another_repo_changes_nothing(self):
-        # B2: the guard asked the fetch URL while git pushed to `pushurl`, a repo with develop.
-        product = os.path.join(self.tmp, "product.git")
-        subprocess.run(["git", "clone", "-q", "--bare", self.origin, product], check=True, capture_output=True)
-        root = self.on_branch("main", pushurl=product)
-        git(root, "push", "-q", product, "main")  # both remotes start at the same main
-        self.closed_without_push(root, "main", [self.origin, product])
-
-    def test_the_dry_run_says_it_would_not_push(self):
-        root = self.on_branch("main")
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root, dry=True), 0, self.text())
-        self.assertIn("would not push", self.text())
-        self.assertIn("main", self.text())
-
-    def test_another_branch_still_pushes_only_the_archive(self):
-        root = self.on_branch("release-plan")
-        before = git(self.origin, "rev-parse", "release-plan").strip()
-        self.state(root, {"api": self.worktree()})
-        self.assertEqual(self.run_push(root), 0, self.text())
-        self.assertEqual(git(self.origin, "rev-parse", "release-plan").strip(), git(root, "rev-parse", "HEAD").strip())
-        self.assertEqual(git(root, "rev-parse", "HEAD^").strip(), before)

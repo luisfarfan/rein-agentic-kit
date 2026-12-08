@@ -114,7 +114,7 @@ class TestGateCliEnv(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = os.path.join(tmp, "Feature-WT")
             _write_config(root, {"stack": "python", "gate": {"env": {"REIN_T_DB": "t_{worktree}_{repo}"}},
-                                 "commands": {"test": 'test "$REIN_T_DB" = t_feature_wt_api'}})
+                                 "commands": {"test": 'test "$REIN_T_DB" = t_feature_wt_api && echo 1 passed in 0.01s'}})
             res = subprocess.run([sys.executable, REIN, "gate", root, "--repo", "api", "--json"],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -135,12 +135,12 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestVerifyEnv(unittest.TestCase):
-    def test_rein_verify_runs_with_the_worktree_env_too(self):
+class TestGateEnv(unittest.TestCase):
+    def test_rein_gate_runs_with_the_worktree_env_too(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = os.path.join(tmp, "Feature-WT")
             _write_config(root, {"stack": "python", "gate": {"env": {"REIN_T_DB": "t_{worktree}"}},
-                                 "commands": {"test": 'test "$REIN_T_DB" = t_feature_wt'}})
-            res = subprocess.run([sys.executable, REIN, "verify", root, "--json"], capture_output=True, text=True,
+                                 "commands": {"test": 'test "$REIN_T_DB" = t_feature_wt && echo "1 passed in 0.01s"'}})
+            res = subprocess.run([sys.executable, REIN, "gate", root, "--json"], capture_output=True, text=True,
                                  env=dict(os.environ, HOME=tmp))
-            self.assertEqual(json.loads(res.stdout)["results"]["test"]["outcome"], "ok", res.stdout)
+            self.assertEqual(json.loads(res.stdout)["report"]["results"]["test"]["outcome"], "ok", res.stdout)

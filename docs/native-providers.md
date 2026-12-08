@@ -10,8 +10,7 @@ Open the project's actual checkout/worktree in Orca, start your usual Claude or
 Codex session, and describe the task. The current agent inspects the relevant path
 and normally implements natively. It deepens unresolved questions with Discover,
 reusing what it already inspected; planning, independent audit and delegation are
-selected for their actual need. `rein route` and JSON are optional. There is no
-`rein-impact` skill or mandatory sequence of commands.
+selected for their actual need. There is no mandatory sequence of commands.
 
 This behavior needs **one-time project adoption**, not a special prompt on every
 task. Installing the plugin alone exposes capabilities; it does not install a
@@ -36,7 +35,7 @@ instructions so normal checkouts/worktrees inherit them. Do not put only an
 
 The policy presumes the existing skills are discoverable through a supported local
 plugin installation or the repository links described below. Load only a selected
-skill's body/provider guide; never import every SKILL.md or IMPACT.md into startup
+skill's body/provider guide; never import every SKILL.md into startup
 instructions. If a required capability is unavailable, report that limitation;
 do not invent an execution, waive review or bypass quota controls.
 
@@ -67,8 +66,7 @@ behavior and explicit skills; automatic REIN entry is **not** claimed for them.
 
 Launch Codex in the REIN checkout and describe the task. Explicit commands remain
 available when wanted: `$rein:rein-discover`,
-`$rein:rein-plan`, `$rein:rein-quick`, `$rein:rein-ship`, `$rein:rein-audit`, `$rein:rein-answer`,
-or `$rein:rein-role`. Codex 0.166.0 reports the plugin-qualified names even through
+`$rein:rein-plan`, `$rein:rein-quick`, `$rein:rein-ship` or `$rein:rein-audit`. Codex 0.166.0 reports the plugin-qualified names even through
 repository symlinks. Standalone installation without plugin metadata can expose
 unqualified names; use the skill picker to resolve ambiguity.
 
@@ -100,11 +98,8 @@ in the background only when the host's shell tool promises to re-invoke the sess
 when it exits. Otherwise the run stays detached and its questions stay pending. See
 [Ship supervision](../plugins/rein/SHIP-WATCH.md).
 
-Native tasks, including multirepo work, close with
-`rein done <change> --root <plan repo> --native <manifest.json> --dry-run`, then the
-same command without `--dry-run`. Both providers use the same
-[explicit manifest and recovery procedure](native-closure.md); Quick/Ship state
-is not required or manufactured.
+Native tasks, including multirepo work, close with `rein gate`, `rein review record`
+and `rein status`; there is no closure command and no Quick/Ship state is manufactured.
 
 ```sh
 python3 -m unittest tests.test_native_skills tests.test_skill_budget tests.test_version_lock -q
@@ -130,26 +125,6 @@ Manual acceptance still required for both real initiating sessions in Orca:
 Static validation and discovery do not establish behavioral correctness of a
 model session or live Orca delegation. Record each separately. Do not override
 quota brakes just to finish this checklist.
-
-On 2026-11-01, the real Codex initiating session completed Discover, Plan, Ship,
-Answer and watcher delivery in an isolated Orca fixture. A separate Antigravity
-auditor approved the result, and editing a reviewed file invalidated that verdict.
-Claude remained above the quota brake, so Claude initiation and explicit
-Claude↔Codex Quick are still pending. See the
-[live evidence and fixes](research/2026-11-01-evolution/P0-LIVE.md).
-
-The follow-up [acceptance matrix](research/2026-11-01-evolution/ACCEPTANCE.md)
-records fresh Codex-generated `Repo:` and installed resource checks as PASS, while
-keeping P0 **PARTIALLY ACCEPTED**. Discover now supports bounded natural-language
-investigation and optional v2 evidence reports; `discover-check` checks cited file
-freshness, and `route` produces combined advice without starting execution. See
-the [P1/P2 results](research/2026-11-01-evolution/P1-P2-RESULTS.md) for live examples,
-automated contracts and consumption limitations.
-
-The [entry-policy validation](research/2026-11-01-entry/RESULTS.md) uses the actual
-installed wheel and unchanged adoption template. It demonstrates native execution
-and selective deepening in bounded Codex cases; it does not establish universal
-compliance, token savings or Claude behavioral acceptance.
 
 Project governance owns adoption: select a kit revision, enable its entry guidance
 through the project's existing instructions, and expose the desired skills. REIN

@@ -1,0 +1,6 @@
+# 17:41:25 $ bash -c orca --version; git -C ~/Developer/labs/agents/rein-e2e/e4-8/rein rev-parse --short HEAD; $REIN --version; date
+1.4.280
+d378d39
+rein 3.0.0.dev0
+Mon Dec  7 17:41:25 -05 2026
+# 17:41:25 rc=0

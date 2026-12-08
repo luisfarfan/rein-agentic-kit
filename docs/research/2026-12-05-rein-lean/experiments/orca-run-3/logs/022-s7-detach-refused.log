@@ -1,0 +1,2 @@
+ship: a 'rein ship s7-kill' tab already exists in /Users/luisfarfan/Developer/sandbox/rein3-ship-canary and no driver is running in it. Type this in that tab to resume the run, or close the tab and run --detach again:
+  /Users/luisfarfan/.local/share/mise/installs/python/3.13/bin/python3 /Users/luisfarfan/Developer/labs/agents/rein/.claude/worktrees/rein-3/plugins/rein/bin/rein ship s7-kill --root /Users/luisfarfan/Developer/sandbox/rein3-ship-canary

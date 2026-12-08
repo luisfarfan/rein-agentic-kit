@@ -8,6 +8,7 @@ deferred to one run per repo and the task tier judges the task.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import subprocess
@@ -91,14 +92,13 @@ class VerificationThatDoesNotRun(unittest.TestCase):
                 self.assertEqual(options, {}, "the full, render-aware gate (the previous behavior)")
                 self.assertIn("will not run", why)
 
-    def test_a_verification_that_cannot_be_invoked_falls_back_to_the_full_gate(self):
+    def gate_of_a_task_whose_verification_cannot_start(self, type_):
         import ship_decide as sd
-        calls = []
+        calls, said = [], []
 
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             calls.append(kw.get("tier", ""))
-            return 0, json.dumps({"decision": {"decision": "green", "reason": "nothing to check at task level"},
-                                  "report": {"results": {}}})
+            return 0, json.dumps({"decision": {"decision": "green", "reason": "ok"}, "report": {"results": {}}})
         saved = ship.run_task_verification
         ship.run_task_verification = lambda *a, **k: (126, "shell exit 127: command not found")
         self.addCleanup(setattr, ship, "run_task_verification", saved)
@@ -109,63 +109,51 @@ class VerificationThatDoesNotRun(unittest.TestCase):
             drv = ship._Driver.__new__(ship._Driver)
             drv.state = ss.ShipState(change="c", plan_path="")
             drv.state.tasks["T1"] = ss.TaskState(id="T1", repo="api", deps=[], human_review=False,
-                                                 verification="`pnpm e2e:health`", type="verification",
+                                                 verification="`sh missing-tool.sh`", type=type_,
                                                  status="gating", dispatch_id="d1")
             drv.state.worktree_paths = {"api": wt}
-            drv.ctx, drv.cfg, drv.gate_runner = {"repos": {}}, sd.ShipConfig(), runner
-            said = []
+            drv.ctx, drv.cfg, drv.gate_runner = {"repos": {"api": {"worktreeBaseRef": "origin/main"}}}, sd.ShipConfig(), runner
             drv.say = said.append
             drv.gate_log_path = lambda: ""
             drv.root_protected = lambda: []
             drv.worktree_env = lambda repo, path: {}
-            verdict = drv.run_gate(sd.RunGate("T1", False))
-        self.assertEqual(calls, ["task", ""], "the task tier, then the full gate in its place")
-        self.assertEqual(verdict.exit_code, 0)
-        self.assertTrue(any("the full gate runs instead" in line for line in said))
+            verdict = drv.run_gate(sd.RunGate("T1"))
+            state, actions = sd.decide(drv.state, verdict, sd.ShipConfig())
+        return verdict, calls, said, state, actions
 
-    def test_a_full_fallback_without_capacity_is_a_mechanical_wait(self):
+    def test_a_verification_that_cannot_start_is_a_blocked_check_for_the_owner_never_a_pass(self):
+        # e2e D04: an acceptance script that exits 127 (a missing tool) was dropped and the task closed green.
         import ship_decide as sd
-        queued = json.dumps({"decision": {"decision": "setup"}, "report": {"results": {"test": {
-            "slot": "test", "outcome": "not_invocable", "exitCode": 75, "invocable": False, "command": "pnpm test",
-            "executionState": "queue_timeout", "queueMs": 90000, "runMs": 0}}}})
-        calls = []
-
-        def runner(path, unit_only, timeout=900.0, **kw):
-            calls.append(kw.get("tier", ""))
-            return (0, "{}") if kw.get("tier") else (126, queued)
-        saved = ship.run_task_verification
-        ship.run_task_verification = lambda *a, **k: (126, "shell exit 127: command not found")
-        self.addCleanup(setattr, ship, "run_task_verification", saved)
-        with tempfile.TemporaryDirectory() as wt:
-            drv = ship._Driver.__new__(ship._Driver)
-            drv.state = ss.ShipState(change="c", plan_path="")
-            drv.state.tasks["T1"] = ss.TaskState(id="T1", repo="api", deps=[], human_review=False,
-                                                 verification="`pnpm e2e:health`", type="verification",
-                                                 status="gating", dispatch_id="d1")
-            drv.state.worktree_paths = {"api": wt}
-            drv.ctx, drv.cfg, drv.gate_runner = {"repos": {}}, sd.ShipConfig(), runner
-            drv.say = lambda *a: None
-            drv.gate_log_path = lambda: ""
-            drv.root_protected = lambda: []
-            drv.worktree_env = lambda repo, path: {}
-            verdict = drv.run_gate(sd.RunGate("T1", False))
-        self.assertEqual(calls, ["task", ""])
-        self.assertTrue(verdict.admission_waiting, "a queue timeout of the full gate waits, it asks nobody")
-        self.assertEqual(verdict.reason, "queue_timeout after 90s in test")
+        for type_ in ("implementation", "verification"):
+            with self.subTest(type_):
+                verdict, calls, said, state, actions = self.gate_of_a_task_whose_verification_cannot_start(type_)
+                self.assertEqual(calls, ["task"], "its gate ran; no other gate stands in for the Verification")
+                self.assertEqual(verdict.exit_code, 126, "not judged: never green")
+                self.assertIn("blocked", verdict.checks)
+                self.assertIn("command not found", verdict.reason)
+                self.assertNotEqual(state.tasks["T1"].status, "done")
+                self.assertFalse(any("the gate alone decides" in line for line in said))
 
     def test_keep_policy_never_passes_on_an_empty_task_tier(self):
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "flow.config.json"), "w", encoding="utf-8") as fh:
-                json.dump({"commands": {"test": "true"}, "verify": {"mode": "unit"}}, fh)
+                json.dump({"stack": "python", "commands": {"test": "echo ok", "testOne": "echo {target}"},
+                           "verify": {"mode": "unit"}}, fh)
             env = dict(os.environ, REIN_CACHE_DIR=os.path.join(root, ".cache"),
                        REIN_GATE_LOG_DIR=os.path.join(root, ".log"))
+            for args in (("init", "-q"), ("add", "flow.config.json"),
+                         ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")):
+                subprocess.run(["git", "-C", root, *args], check=True, capture_output=True)
+            with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write("prose: the change reaches no test, and the repo has no lint\n")
 
             def gate(*flags):
-                # --only lint: nothing configured runs, as when no affected test and no lint exist.
                 return subprocess.run([sys.executable, REIN, "gate", root, "--json", "--tier", "task",
-                                       "--only", "lint", *flags], capture_output=True, text=True, env=env).returncode
+                                       "--base", "HEAD", *flags], capture_output=True, text=True, env=env).returncode
             self.assertEqual(gate(), 0, "an implementation task: nothing to check at task level")
             self.assertEqual(gate("--keep-policy"), 126, "a verification task: nothing proven is not green")
+            # C9: with no command to select with, nothing to run is 126, never a pass.
+            self.assertEqual(gate("--only", "lint"), 126)
 
 
 class PlanField(unittest.TestCase):

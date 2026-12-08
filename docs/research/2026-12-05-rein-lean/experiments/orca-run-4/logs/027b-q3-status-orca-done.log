@@ -1,0 +1,7 @@
+# 17:50:57 $ bash -c cd ~/Developer/sandbox/rein3-quick-canary; ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein done --help 2>&1 | head -5
+usage:
+  rein done <change> [--root <plan repo>] [--dry-run] [--yes]
+                      close a finished change: remove its worktrees, close its tab and
+                      archive its ship state. Removes
+                      NOTHING if any worktree is dirty, a main checkout or not integrated
+# 17:50:57 rc=0

@@ -23,9 +23,10 @@ import os
 import re
 
 import plan as _plan
+import risk as _risk
 
-# D3: verbatim-identical to the four phrases embedded in loop.js's
-# buildPlanCheckPrompt lenses. Do not reword one without rewording the other.
+# Verbatim-identical to the four classes named in the rein-plan skill's critique step
+# (tests/test_plan_self_check.py pins both). Do not reword one without rewording the other.
 BLOCKING_CLASSES = (
     "a verification that cannot mechanically confirm the criteria it is attached to",
     "a criterion no command can check",
@@ -33,66 +34,11 @@ BLOCKING_CLASSES = (
     "a criterion that contradicts a stated decision",
 )
 
-# D3 asymmetry, recorded deliberately rather than fixed by adding a fifth
-# mechanical class (round-1 review finding 4): the loop's PlanCheck prompt
-# carries one lens this module does not decide. Unlike class 1 (a reused
-# Verification string) or class 3 (a missing/circular dependency), "the
-# whole suite where one file would prove it" has no fixed syntactic shape a
-# regex can honestly tell apart from a legitimately whole-suite-only
-# project's own test entry point -- it stays an agent judgement, on the
-# loop's side of the gate, on purpose. Pinned verbatim so a drift in either
-# copy is caught the same way BLOCKING_CLASSES already is.
-UNBOUNDED_VERIFICATION_LENS = (
-    "Verifications that are unbounded — a command that runs the whole suite "
-    "where one test or one file would prove the criterion, burning far more "
-    "context than the task needs."
-)
-LOOP_ONLY_LENSES = {
-    UNBOUNDED_VERIFICATION_LENS: (
-        "no regex can honestly tell a project whose only test entry point IS "
-        "the whole suite from a task that should have scoped its command -- "
-        "stays a semantic call for the loop's own PlanCheck agent"
-    ),
-}
-
-# The one shape this repo's own convention (SKILL.md's own example: "one
-# test file or id, never 'the suite'") treats as inherently task-scoped: a
-# bare `python3 -m unittest <dotted.module.path>` naming exactly one module
-# -- the shape of the real T003/T002 defect this module exists to catch. A
-# bare runner (`pytest`, `npm test`, `cargo test`), `unittest discover`, or a
-# runner invoked with a filter (`npm test -- <suite>`, `cargo test <mod>`)
-# can honestly be reused across tasks that legitimately verify through the
-# same suite, and reusing one is never BLOCKING on that shape alone (round-1
-# review finding 5).
-_SCOPED_UNITTEST_MODULE = re.compile(
-    r"^python3?\s+-m\s+unittest\s+(?!discover\b)[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$"
-)
-
-
-def _is_scoped_command(cmd: str) -> bool:
-    return bool(_SCOPED_UNITTEST_MODULE.match(cmd.strip()))
-
 
 def _module_of(cmd: str) -> str:
     """The test module a scoped `python3 -m unittest <module>` names, or ""."""
     m = re.search(r"-m\s+unittest\s+([\w.]+)", cmd or "")
     return m.group(1) if m else ""
-
-
-def _modules_named_in(criteria: list) -> set:
-    """Test module leaf-names a task's own criteria claim will prove them,
-    e.g. `tests/test_gate_precheck.py` or `tests.test_gate_precheck`."""
-    blob = " ".join(criteria or [])
-    return set(re.findall(r"\btest_[a-z0-9_]+", blob))
-
-
-def _names_module(criteria: list, module: str) -> bool:
-    """Does any acceptance criterion name this module (or its file)?"""
-    if not module:
-        return False
-    leaf = module.rsplit(".", 1)[-1]
-    blob = " ".join(criteria or [])
-    return leaf in blob
 
 
 def _confirm_findings(tasks: list[dict]) -> list[dict]:
@@ -271,23 +217,163 @@ def shape_findings(tasks: list) -> list[dict]:
     return findings
 
 
+# `Risk:` tokens a plan may use (risk.py). Anything else is a typo or an invention no consumer understands.
+RISK_VOCABULARY = _risk.VOCABULARY
+FIELD_CLASS = "plan field"
+UNIT_CLASS = "plan unit"
+
+
+def field_findings(tasks: list) -> list[dict]:
+    """The new plan fields, read from the plan alone: `Risk` tokens, and Verification lines that are
+    neither a command nor a test target, or that carry `[full]` where it cannot apply."""
+    findings: list[dict] = []
+    for t in tasks:
+        if t.get("checked"):
+            continue
+        tid = t["id"]
+        for token in t.get("risk") or []:
+            if token not in RISK_VOCABULARY:
+                findings.append({
+                    "taskId": tid, "severity": "BLOCKING", "classId": FIELD_CLASS,
+                    "text": (f"{tid} has `Risk: {token}`, which is not one of "
+                             f"{', '.join(RISK_VOCABULARY)}"),
+                })
+        manual = bool(t.get("humanReview")) or str(t.get("type") or "").lower() == "manual"
+        for v in t.get("verifications") or []:
+            kind, raw = v.get("kind"), (v.get("raw") or "").strip()
+            if v.get("tier") == "full" and kind != "command":
+                findings.append({
+                    "taskId": tid, "severity": "BLOCKING", "classId": FIELD_CLASS,
+                    "text": (f"{tid}: `Verification [full]: {raw}` is not a backticked command, so it can never run "
+                             f"and `rein status` owes it forever: make it a command, or drop `[full]`"),
+                })
+            elif kind == "none" and raw and not manual:
+                findings.append({
+                    "taskId": tid, "severity": "IMPORTANT", "classId": FIELD_CLASS,
+                    "text": (f"{tid}: Verification `{raw}` is neither a backticked command nor a test "
+                             f"target (a path, optionally `::test` or `:line`), so it never runs; "
+                             f"only the task's gate checks it"),
+                })
+    return findings
+
+
+def risk_findings(tasks: list, text: str) -> list[dict]:
+    """BLOCKING, because they are decidable: a task whose `Paths:` fall in a risk class and which declares no
+    `Risk` (`Risk: none` is the recorded waiver), and a line that looks like `Risk` and is not read as one."""
+    findings: list[dict] = []
+    for t in tasks:
+        if t.get("checked") or t.get("risk") or t.get("riskDeclared"):
+            continue
+        hits = [(g, c) for g in _plan.split_paths(t.get("paths")) for c in [_risk.glob_classes(g)] if c]
+        if hits:
+            findings.append({
+                "taskId": t["id"], "severity": "BLOCKING", "classId": FIELD_CLASS,
+                "text": (f"{t['id']} has `Paths: {hits[0][0]}`, a {'/'.join(hits[0][1])} path, and declares no "
+                         f"`Risk`: write `Risk: {hits[0][1][0]}`, or `Risk: none` if the task really carries none"),
+            })
+    for task_id, why in _risk.lint(text):
+        findings.append({"taskId": task_id, "severity": "BLOCKING", "classId": FIELD_CLASS,
+                         "text": f"{task_id}: {why}"})
+    return findings
+
+
+def _unit_of(task: dict) -> str:
+    """The unit a task belongs to. A task with no `Unit` is its repo's own implicit unit when other
+    tasks declare one."""
+    declared = str(task.get("unit") or "").strip().upper()
+    return declared or "(%s)" % (task.get("repo") or "default repo")
+
+
+def unit_findings(tasks: list) -> list[dict]:
+    """Structure of the execution units (`Unit:`), all BLOCKING. Checked only when some pending task
+    declares a Unit: without any, a repo's tasks are one sequential unit and there is nothing to check.
+    Tasks that declare none, in a plan where others do, each count as their repo's implicit unit.
+
+    - a unit's tasks name different repos;
+    - the unit graph (U -> V when a task of V depends on a task of U) has a cycle;
+    - two units with no dependency path between them, in a repo, whose declared `Paths:` overlap."""
+    pending = [t for t in tasks if not t.get("checked")]
+    if not any(str(t.get("unit") or "").strip() for t in pending):
+        return []
+    findings: list[dict] = []
+    by_id = {t["id"]: t for t in pending}
+    members: dict = {}
+    for t in pending:
+        members.setdefault(_unit_of(t), []).append(t)
+
+    for unit, group in members.items():
+        repos = []
+        for t in group:
+            if (t.get("repo") or "") not in repos:
+                repos.append(t.get("repo") or "")
+        if len(repos) > 1:
+            findings.append({
+                "taskId": group[0]["id"], "severity": "BLOCKING", "classId": UNIT_CLASS,
+                "text": (f"unit {unit} has tasks of different repos ({', '.join(r or '(none)' for r in repos)}): "
+                         f"a unit runs in one repo"),
+            })
+
+    edges: dict = {unit: set() for unit in members}
+    for t in pending:
+        for d in t.get("dependsOn") or []:
+            if d in by_id and _unit_of(by_id[d]) != _unit_of(t):
+                edges[_unit_of(by_id[d])].add(_unit_of(t))
+
+    def reach(start):
+        seen, stack = set(), list(edges[start])
+        while stack:
+            u = stack.pop()
+            if u not in seen:
+                seen.add(u)
+                stack += edges[u]
+        return seen
+
+    reachable = {u: reach(u) for u in members}
+    partial = any(not str(t.get("unit") or "").strip() for t in pending)
+    reported: set = set()
+    for unit in members:
+        if unit in reachable[unit] and unit not in reported:
+            ring = sorted({unit} | {u for u in reachable[unit] if unit in reachable[u]})
+            reported.update(ring)
+            findings.append({
+                "taskId": members[unit][0]["id"], "severity": "BLOCKING", "classId": UNIT_CLASS,
+                "text": (f"units {', '.join(ring)} depend on each other through their tasks' `Depends on` "
+                         f"and can never become ready"
+                         + ("; tasks without a `Unit` count as their repo's own implicit unit" if partial else "")),
+            })
+
+    names = list(members)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if b in reachable[a] or a in reachable[b]:
+                continue
+            hit = next(((x, y) for x in members[a] for y in members[b]
+                        if (x.get("repo") or "") == (y.get("repo") or "")
+                        and _plan.split_paths(x.get("paths")) and _plan.split_paths(y.get("paths"))
+                        and _plan.paths_overlap(_plan.split_paths(x.get("paths")),
+                                                _plan.split_paths(y.get("paths")))), None)
+            if hit:
+                findings.append({
+                    "taskId": hit[1]["id"], "severity": "BLOCKING", "classId": UNIT_CLASS,
+                    "text": (f"units {a} and {b} have no dependency between them but {hit[0]['id']} and "
+                             f"{hit[1]['id']} declare overlapping Paths ({hit[0].get('paths')} / "
+                             f"{hit[1].get('paths')}): they could write the same files at once"
+                             + ("; tasks without a `Unit` count as their repo's own implicit unit" if partial else "")),
+                })
+    return findings
+
+
 def repo_root(plan_root: str, repo: str, repo_paths: dict = None) -> str:
     """Where a task's repo is checked out; "" when it cannot be found.
 
-    The plan repo itself when the task names no other; else `plan.repos` in the plan root's
-    flow.config.json (name -> path, relative to the plan root), else `repo_paths` (what the
+    The plan repo itself when the task names no other; else `repo_paths` (what the
     caller knows, e.g. Orca's registered repos), else the plan root's sibling of that name.
     A callable `repo_paths` is a lookup too costly to make first (asking Orca): it is called
     only when nothing else finds the repo, and must return {name: path}."""
     plan_root = os.path.abspath(plan_root)
     if not repo or repo == os.path.basename(plan_root.rstrip(os.sep)):
         return plan_root
-    import detect as _detect  # local: plan_check stays importable without it
-
-    configured = (_detect.resolve(plan_root).get("plan") or {}).get("repos")
     candidates = []
-    if isinstance(configured, dict) and isinstance(configured.get(repo), str):
-        candidates.append(os.path.join(plan_root, os.path.expanduser(configured[repo])))
     known = repo_paths.get(repo) if isinstance(repo_paths, dict) else None
     if isinstance(known, str) and known:
         candidates.append(known)
@@ -334,17 +420,19 @@ def unbacked_findings(text: str, root: str, repo_paths: dict = None) -> list[dic
 
     root = os.path.abspath(root)
     out = []
-    for task in _plan.parse_tasks_md(text):
+    plan_tasks = _plan.parse_tasks_md(text)
+    for task in plan_tasks:
         repo = task.get("repo") or ""
         where = repo_root(root, repo, repo_paths)
         if not where:
-            if _verify._TEST_MODULE_RE.search(task.get("verification") or ""):
+            if (_verify._TEST_MODULE_RE.search(task.get("verification") or "")
+                    or any(v.get("kind") == "target" for v in task.get("verifications") or [])):
                 out.append({
                     "taskId": task.get("id") or "?",
                     "severity": "IMPORTANT",
                     "classId": BLOCKING_CLASSES[0],
                     "text": (f"{task.get('id')}'s verification was not checked: its repo {repo} is not "
-                             f"next to {root}, plan.repos in flow.config.json does not name it"
+                             f"next to {root}"
                              + (" and Orca has no registered repo of that name" if callable(repo_paths)
                                 else "")),
                 })
@@ -357,7 +445,7 @@ def unbacked_findings(text: str, root: str, repo_paths: dict = None) -> list[dic
                 "classId": BLOCKING_CLASSES[0],
                 "text": f"{u['taskId']}'s verification (`{u['verification']}`) names {u['reason']}{place}",
             }
-            for u in _verify.unbacked_verifications(where, [task])
+            for u in _verify.unbacked_verifications(where, [task], plan_tasks)
         ]
     return out
 
@@ -379,28 +467,73 @@ def candidate_findings(text: str, root: str, repo_paths: dict = None) -> list[di
     root = os.path.abspath(root)
     out, resolved_by_root = [], {}
     for task in _plan.parse_tasks_md(text):
-        field = (task.get("verificationRaw") or "").strip()
-        if task.get("checked") or not field.startswith("`") or field.startswith("``"):
+        if task.get("checked"):
             continue
-        end = field.find("`", 1)
-        command = field[1:end].strip() if end > 0 else ""
-        if not command:
+        # Every task-tier command line; a `[full]` line is the planner's own answer to this finding.
+        commands = [v["command"] for v in task.get("verifications") or []
+                    if v.get("kind") == "command" and v.get("tier") != "full"]
+        if not commands:
             continue
         where = repo_root(root, task.get("repo") or "", repo_paths)
         if not where:
             continue
         if where not in resolved_by_root:
             resolved_by_root[where] = _detect.resolve(where)
-        _targeted, deferred = _vscope.split(command, resolved_by_root[where])
-        if deferred:
+        resolved = resolved_by_root[where]
+        for command in commands:
+            _targeted, deferred = _vscope.split(command, resolved)
+            if deferred:
+                text_ = (f"{task.get('id')}: Verification `{command}` is candidate-level (gate.fullVerify / "
+                         f"commands.test / commands.build): Ship runs it once per repo on the integrated "
+                         f"candidate, or leaves it to the certification. Give the task a targeted check "
+                         f"(testOne or the affected tests) as its own evidence.")
+                out.append({
+                    "taskId": task.get("id") or "?",
+                    "severity": "IMPORTANT",
+                    "classId": CANDIDATE_CLASS,
+                    "text": text_,
+                })
+    return out
+
+
+TARGET_CLASS = "test target"
+
+
+def target_findings(text: str, root: str, repo_paths: dict = None) -> list[dict]:
+    """IMPORTANT (never BLOCKING) for a pending task whose Verification is a bare test path, in a repo
+    whose `commands.testOne` REIN cannot affirm takes a path (anything but Python and Node: cargo reads
+    `{target}` as a name filter, go as a package). The path composes into a command that can select no
+    test and still exit 0; the planner is told to write the command. A repo that cannot be found is
+    skipped: its stack is not knowable from another tree."""
+    import affected as _affected  # local: plan_check stays importable without them
+    import detect as _detect
+
+    root = os.path.abspath(root)
+    out, resolved_by_root = [], {}
+    for task in _plan.parse_tasks_md(text):
+        if task.get("checked"):
+            continue
+        targets = [v for v in task.get("verifications") or [] if v.get("kind") == "target" and v.get("tier") != "full"]
+        if not targets:
+            continue
+        where = repo_root(root, task.get("repo") or "", repo_paths)
+        if not where:
+            continue
+        if where not in resolved_by_root:
+            resolved_by_root[where] = _detect.resolve(where, facts=False)
+        resolved = resolved_by_root[where]
+        one = ((resolved.get("commands") or {}).get("testOne") or "").strip()
+        if not one or _affected.maps_stack(resolved):
+            continue  # no testOne is reported where it runs; Python and Node take a path
+        for v in targets:
             out.append({
                 "taskId": task.get("id") or "?",
                 "severity": "IMPORTANT",
-                "classId": CANDIDATE_CLASS,
-                "text": (f"{task.get('id')}: Verification `{command}` is candidate-level (gate.fullVerify / "
-                         f"commands.test / commands.build): Ship runs it once per repo on the integrated "
-                         f"candidate, or leaves it to the certification. Give the task a targeted check "
-                         f"(testOne or the affected tests) as its own evidence."),
+                "classId": TARGET_CLASS,
+                "text": (f"{task.get('id')}: Verification `{(v.get('raw') or '').strip()}` is a bare test path, but "
+                         f"this repo's commands.testOne (`{one}`) is not known to take a path in its "
+                         f"{resolved.get('stack') or 'unknown'} stack, so the composed command can select no "
+                         f"test: write the Verification as a backticked command that runs the test."),
             })
     return out
 
@@ -413,9 +546,8 @@ def decide_plan_check(findings: list = None, run_ids: list = None) -> dict:
     """Do these findings stop the run? Pure -- reads nothing, runs nothing.
 
     `mechanical_findings` and `unbacked_findings` REPORT. Nothing judged, so
-    `rein plan-check` printed BLOCKING defects and exited 0, and a caller
-    running `rein plan-check && ...` walked straight through them. Same shape
-    of gap `rein verify` had: a reporter mistaken for a gate.
+    `rein plan --check` printed BLOCKING defects and exited 0, and a caller
+    running `rein plan --check && ...` walked straight through them: a reporter mistaken for a gate.
 
     Scoping is the subtle half, and it is not "only findings about my tasks".
     A finding with no taskId is plan-LEVEL -- a Scope contradiction, a broken
@@ -460,7 +592,8 @@ def mechanical_findings(text: str) -> list[dict]:
     fails to parse simply yields no findings, the same "never raises"
     contract `plan.parse_tasks_md` already carries."""
     tasks = _plan.parse_tasks_md(text)
-    return _confirm_findings(tasks) + _dependency_findings(tasks) + shape_findings(tasks)
+    return (_confirm_findings(tasks) + _dependency_findings(tasks) + shape_findings(tasks)
+            + field_findings(tasks) + risk_findings(tasks, text) + unit_findings(tasks))
 
 
 if __name__ == "__main__":

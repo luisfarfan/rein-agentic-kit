@@ -1,0 +1,2 @@
+terminal: term_d538ec67-3b1f-4a63-9892-0121042cd9b7
+rein ship is running in the Orca tab 'rein ship s5-ask'; it needs no supervising agent. `rein watch s5-ask --root /Users/luisfarfan/Developer/sandbox/rein3-ship-canary` waits without model turns and exits on a question or the end; questions stay pending until answered.

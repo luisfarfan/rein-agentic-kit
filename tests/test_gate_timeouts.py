@@ -1,5 +1,5 @@
 """Each gate slot's timeout comes from its own history: 2x its slowest recent pass, within
-[120 s, 30 min]; without history, the project's ship.gateTimeoutSeconds (or --timeout).
+[120 s, 30 min]; without history, 900 s (or --timeout).
 
 The old bound was one budget per command and 6x that around the whole gate: a hung
 gate could hold a task for 91 minutes.
@@ -7,6 +7,7 @@ gate could hold a task for 91 minutes.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -77,12 +78,12 @@ def _git_project(root, commands):
 class TestTheGateUsesHistory(CacheDirCase):
     def test_a_pass_sets_the_next_budget(self):
         root = os.path.join(self.tmp, "p")
-        _git_project(root, {"test": "sleep 0.02"})
+        _git_project(root, {"test": "sleep 0.02; echo 1 passed in 0.01s"})
         first = json.loads(subprocess.run([sys.executable, REIN, "gate", root, "--json", "--timeout", "50"],
                                           capture_output=True, text=True).stdout)
         self.assertEqual(first["report"]["results"]["test"]["outcome"], "ok")
         self.assertEqual(first["report"]["results"]["test"]["budgetSeconds"], 50)
-        second = json.loads(subprocess.run([sys.executable, REIN, "gate", root, "--json", "--no-cache"],
+        second = json.loads(subprocess.run([sys.executable, REIN, "gate", root, "--json"],
                                            capture_output=True, text=True).stdout)
         self.assertEqual(second["report"]["results"]["test"]["budgetSeconds"], 120)
 
@@ -90,7 +91,7 @@ class TestTheGateUsesHistory(CacheDirCase):
 class TestTheDriversOuterBound(CacheDirCase):
     def test_outer_bound_is_the_sum_of_the_slot_budgets(self):
         root = os.path.join(self.tmp, "wt")
-        _git_project(root, {"lint": "true", "test": "true", "testOne": "x {target}"})
+        _git_project(root, {"lint": "true", "test": "echo ok", "testOne": "x {target}"})
         seen = {}
 
         def fake_run(argv, **kw):
@@ -99,9 +100,13 @@ class TestTheDriversOuterBound(CacheDirCase):
         saved = ship.subprocess.run
         ship.subprocess.run = fake_run
         self.addCleanup(setattr, ship.subprocess, "run", saved)
-        ship.default_gate_runner(root, True, 900, repo="wt")
-        # lint + test at 900 s each, plus a minute: never 6 x 900.
+        ship.default_gate_runner(root, 900, repo="wt")
+        # The task tier: lint + test at 900 s each, plus a minute: never 6 x 900.
+        ship.default_gate_runner(root, 900, repo="wt", tier="task")
         self.assertEqual(seen["kw"]["timeout"], 2 * 900 + 60)
+        # The default tier also runs the plan's `[full]` lines, which are not known here: two more budgets.
+        ship.default_gate_runner(root, 900, repo="wt")
+        self.assertEqual(seen["kw"]["timeout"], 4 * 900 + 60)
 
 
 if __name__ == "__main__":

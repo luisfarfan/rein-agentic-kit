@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import unittest
@@ -16,16 +17,12 @@ import quota  # noqa: E402
 import ship_decide  # noqa: E402
 
 REPRODUCE = "Primero escribe un test que lo reproduzca."
-DONE = "Cuando diga *listo*, ejecuta `rein quick done` y muéstrame el resultado."
+DONE = ("Cuando tus tests pasen, haz commit de tu trabajo y avísame con ese informe. La verificación "
+        "final (`quick done`: gate completo y, si toca, auditoría) no es tuya: la corre el orquestador "
+        "desde fuera cuando yo diga *listo*; en tu terminal se rehúsa.")
 LINEAR = "Incluye PPR-123 en el mensaje de commit."
 NO_ID = "Commit convencional sin ID de issue: no inventes uno ni lo preguntes."
-BIN = "/opt/rein/plugins/rein/bin/rein"
-FALLBACK = "Si `rein` no está en el PATH, usa `python3 %s quick done`." % BIN
-LONG_DONE = (
-    "`rein quick done` puede tardar hasta 30 minutos si hay auditoría: ejecútalo con un "
-    "timeout de 35 minutos o en segundo plano y espera su resultado; no hagas commit hasta "
-    "que termine en verde."
-)
+REIN = "/usr/bin/python3 /opt/rein/plugins/rein/bin/rein"
 NO_REIN_COMMIT = "No incluyas `.rein/` en ningún commit."
 
 
@@ -79,14 +76,13 @@ class BriefTests(unittest.TestCase):
 
     def test_brief_lines_in_spec_order(self):
         sentence = "El botón no funciona"
-        brief = quick.build_brief(sentence, linear="PPR-123", bug=True, bin_path=BIN)
+        brief = quick.build_brief(sentence, linear="PPR-123", bug=True, rein=REIN)
         marks = [
             sentence,
             "Iteramos juntos: propón, aplica, y espera mi visto bueno antes de seguir.",
             REPRODUCE,
+            REIN + " quick report",
             DONE,
-            FALLBACK,
-            LONG_DONE,
             "No hagas push, merge ni PR salvo que yo lo pida; "
             "si la rama destino es main, pide confirmación antes.",
             LINEAR,
@@ -101,27 +97,33 @@ class BriefTests(unittest.TestCase):
         sentence = " ".join(["palabra"] * 40)
         for bug in (False, True):
             for linear in ("", "PPR-123"):
-                brief = quick.build_brief(sentence, linear=linear, bug=bug, bin_path=BIN)
+                brief = quick.build_brief(sentence, linear=linear, bug=bug, rein=REIN)
                 # 170, plus the line that leaves `rein quick close` to the orchestrator and the
                 # three guardrails Rein enforces (outside the worktree, hooks, gate config), and
                 # the line that sends a question through `rein quick ask`, and the line that lets
                 # the repo's own git hooks run (every worker asked about them), and the line that
-                # asks for the final report through `rein quick report`.
+                # asks for the final report through `rein quick report`, and the question classes.
                 self.assertLessEqual(len(brief.split()), 330)
                 self.assertIn(sentence, brief)
 
 
     def test_brief_leaves_quick_close_to_the_orchestrator(self):
-        self.assertIn("`rein quick close` no es tuyo", quick.build_brief("x"))
+        self.assertIn("`quick close` tampoco es tuyo", quick.build_brief("x"))
 
-    def test_brief_names_the_fallback_only_when_given_a_path(self):
+    def test_brief_names_rein_as_the_command_it_is_given(self):
         self.assertNotIn("python3", quick.build_brief("x"))
-        self.assertIn(FALLBACK, quick.build_brief("x", bin_path=BIN))
+        brief = quick.build_brief("x", rein=REIN)
+        self.assertIn("`%s quick ask " % REIN, brief)
+        self.assertIn("`%s quick report " % REIN, brief)
 
-    def test_brief_warns_that_done_is_slow_and_keeps_rein_out_of_commits(self):
-        brief = quick.build_brief("x")
-        self.assertIn(LONG_DONE, brief)
-        self.assertIn(NO_REIN_COMMIT, brief)
+    def test_brief_leaves_quick_done_to_the_orchestrator(self):
+        brief = quick.build_brief("x", rein=REIN)
+        self.assertIn(DONE, brief)
+        self.assertNotIn("ejecuta `rein quick done`", brief)
+        self.assertNotIn(REIN + " quick done", brief)
+
+    def test_brief_keeps_rein_out_of_commits(self):
+        self.assertIn(NO_REIN_COMMIT, quick.build_brief("x"))
 
 
 class RefusalTests(unittest.TestCase):
@@ -148,13 +150,12 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(
             set(rec),
             {"version", "repo", "workspace", "base", "base_sha", "agent",
-             "model", "sentence", "linear", "started_at", "audit_rounds"},
+             "model", "sentence", "linear", "started_at", "audit_rounds", "here"},
         )
         self.assertEqual(rec["version"], 1)
         self.assertEqual(rec["audit_rounds"], 0)
         self.assertEqual(rec["started_at"], 1700000000.0)
         self.assertEqual(rec["base_sha"], "abc123")
-        self.assertEqual(quick.RECORD, ".rein/quick.json")
 
 
 class FakeResult:
@@ -176,6 +177,18 @@ class VerdictTests(unittest.TestCase):
             mixed = [FakeResult("test", "failed", 1), FakeResult("lint", outcome, None)]
             self.assertEqual(quick.verdict(mixed), "setup", outcome)
 
+
+    def test_a_zero_test_run_is_unproven_not_a_setup_problem(self):
+        zero = FakeResult("test", "proves_nothing", 0, error="the test command ran no tests")
+        zero.zero_tests = True
+        self.assertEqual(quick.verdict([FakeResult("lint"), zero]), "unproven")
+        text = quick.summary([FakeResult("lint"), zero], {}, [])
+        self.assertEqual(text.splitlines()[0], "verdict: unproven")
+        self.assertIn("the test command ran no tests", text)
+        # everything else keeps its label
+        self.assertEqual(quick.verdict([zero, FakeResult("lint", "timeout", None)]), "setup")
+        self.assertEqual(quick.verdict([zero, FakeResult("lint", "failed", 1)]), "red")
+        self.assertEqual(quick.verdict([FakeResult("test", "proves_nothing", 0)]), "setup")
 
     def test_a_skipped_slot_is_no_verdict(self):
         """Skipped by design: after a failing slot (fail fast), or no test affected by the change."""
@@ -272,10 +285,14 @@ class AuditDecisionTests(unittest.TestCase):
     CFG = ship_decide.ShipConfig()
 
     def test_needs_audit_risky_only(self):
-        self.assertTrue(quick.needs_audit(["src/auth/login.py"], self.CFG))
+        self.assertTrue(quick.needs_audit(["src/auth/login.py"]))
         big_safe = ["src/f%d.py" % i for i in range(self.CFG.large_change_files + 5)]
-        self.assertFalse(quick.needs_audit(big_safe, self.CFG))
-        self.assertFalse(quick.needs_audit([], self.CFG))
+        self.assertFalse(quick.needs_audit(big_safe))
+        self.assertFalse(quick.needs_audit([]))
+
+    def test_the_projects_review_risky_paths_add_to_the_built_in_classes(self):
+        self.assertFalse(quick.needs_audit(["src/engine/core.py"]))
+        self.assertTrue(quick.needs_audit(["src/engine/core.py"], ["src/engine/**"]))
 
     def test_reviewer_respects_configured_brake_in_both_windows(self):
         for window in ("session", "weekly"):

@@ -9,10 +9,10 @@ of -- is the agent's or Orca's to provide; this is detection.)"""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,7 +53,7 @@ class Snapshot(unittest.TestCase):
         self.assertIn("proxima-qa", problems[0])
         self.assertIn("CLAUDE.md", problems[0])
 
-    PLAN = "openspec/changes/other/tasks.md"
+    PLAN = "plans/other/tasks.md"
     OPEN = "# Tasks\n\n- [ ] T001 one\n  - Repo: api\n- [ ] T002 two\n"
 
     def ticked(self, text):
@@ -139,11 +139,16 @@ class Snapshot(unittest.TestCase):
         write(self.qa, "app.py", "y = 2\n")
         self.assertEqual(len(guard.outside_changes(before)), 1)
 
-    def test_rein_state_and_ignored_paths_do_not_count(self):
+    def test_the_drivers_review_sheets_and_ignored_paths_do_not_count(self):
         before = guard.outside_snapshot([self.qa])
-        write(self.qa, ".rein/ship/demo.json", "{}")
+        write(self.qa, ".rein/review/demo/review-T001.md", "sheet")
         write(self.qa, "tasks.md", "- [x] T001\n")
         self.assertEqual(guard.outside_changes(before, ignore=[os.path.join(self.qa, "tasks.md")]), [])
+
+    def test_anything_else_under_dot_rein_counts(self):  # no driver keeps its state there since 3.0 (D1)
+        before = guard.outside_snapshot([self.qa])
+        write(self.qa, ".rein/ship/demo.json", "{}")
+        self.assertIn(".rein/ship/demo.json", " ".join(guard.outside_changes(before)))
 
     def test_a_vanished_checkout_is_reported_not_a_crash(self):
         before = guard.outside_snapshot([self.qa])
@@ -183,7 +188,7 @@ class Ship(ShipCase):
         fake._answer = answer
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) == 1:  # the first worker ran the sibling's update script
@@ -210,14 +215,14 @@ class Ship(ShipCase):
         with open(os.path.join(self.root, ".gitignore"), "w") as fh:
             fh.write(".rein/\n")
         make_repo(self.root, hook=False)  # the plan root is a checkout the guard watches
-        os.makedirs(os.path.join(self.root, ".rein", "ship"), exist_ok=True)
-        with open(os.path.join(self.root, ".rein", "ship", "other.json"), "w") as fh:
+        os.makedirs(_state.ship(self.root), exist_ok=True)
+        with open(os.path.join(_state.ship(self.root), "other.json"), "w") as fh:
             json.dump({"change": "other", "plan_path": other, "tasks": {
                 t: {"id": t, "status": "done" if t in done else "pending"} for t in ("T001", "T002")}}, fh)
         fake = FakeOrca(self.root, repos=("proxima-api",))
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) <= 2:  # the retry puts the plan back as it was at the first launch
@@ -289,32 +294,6 @@ class UntrackedAndIgnored(unittest.TestCase):
         self.assertEqual(guard.outside_changes(before, ignore=[os.path.join(self.qa, "tasks.md")]), [])
 
 
-
-from test_quick_driver import DriverCase, _Git, _limits, _Orca  # noqa: E402
-
-
-class QuickBaselineBeforeLaunch(DriverCase):
-    """R5: the baseline of the other checkouts is taken before the agent is launched."""
-
-    def test_a_write_during_the_launch_is_caught(self):
-        qa = os.path.join(self.root, "proxima-qa")
-        make_repo(qa, hook=False)
-        self.repos.append({"id": "qa", "displayName": "proxima-qa", "path": qa})
-        with open(os.path.join(self.repo_path, "flow.config.json"), "w") as fh:
-            json.dump({"gate": {"outsideWatch": ["proxima-qa"]}}, fh)  # a declared sibling
-        orca = _Orca(self.repos, _limits(10, 10), self.worktree)
-        original = orca.__call__
-
-        def call(argv):
-            if argv[1:3] in (["worktree", "create"], ["agent", "launch"]):
-                write(qa, "CLAUDE.md", "@rules/new.md\n")  # the agent is already at work
-            return original(argv)
-        code, _, _ = self.run_quick(here=True, git=_Git(branch="feature/x"), orca=call)
-        self.assertEqual(code, 0, self.text())
-        problems = guard.outside_changes(self.record(self.repo_path)["outside_before"])
-        self.assertEqual(len(problems), 1, problems)
-
-
 POST_COMMIT_BEADS = """#!/bin/sh
 # What `bd hooks run post-commit` / lefthook's beads-export do: re-export the issues into the
 # MAIN checkout's .beads/, whichever worktree the commit was made in.
@@ -368,7 +347,7 @@ class RepoHooksOutsideIgnore(unittest.TestCase):
         self.assertIn(".beads/issues.jsonl", problems[0])
 
     def test_the_repo_config_ignores_the_hook_write(self):
-        self.configure({"commands": {"test": "true"}, "gate": {"outsideIgnore": [".beads/"]}})
+        self.configure({"commands": {"test": "echo ok"}, "gate": {"outsideIgnore": [".beads/"]}})
         before = guard.outside_snapshot([self.main])
         self.worker_commits()
         self.assertEqual(guard.outside_changes(before), [])
@@ -379,7 +358,7 @@ class RepoHooksOutsideIgnore(unittest.TestCase):
         self.assertEqual(guard.outside_changes(before), [])
 
     def test_a_write_outside_the_pattern_still_fails(self):
-        self.configure({"commands": {"test": "true"}, "gate": {"outsideIgnore": [".beads/"]}})
+        self.configure({"commands": {"test": "echo ok"}, "gate": {"outsideIgnore": [".beads/"]}})
         before = guard.outside_snapshot([self.main])
         self.worker_commits()
         write(self.main, "CLAUDE.md", "@rules/new.md\n")
@@ -399,7 +378,7 @@ class RepoHooksOutsideIgnore(unittest.TestCase):
         self.assertIn("CLAUDE.md", problems[0])
 
     def test_a_pattern_never_hides_a_new_commit(self):
-        self.configure({"commands": {"test": "true"}, "gate": {"outsideIgnore": ["*"]}})
+        self.configure({"commands": {"test": "echo ok"}, "gate": {"outsideIgnore": ["*"]}})
         before = guard.outside_snapshot([self.main])
         commit(self.main, "app.py", "x = 9\n", "chore: sneaky")
         self.assertEqual(len(guard.outside_changes(before)), 1)
@@ -426,7 +405,7 @@ class ShipPlanRootOutsideIgnore(ShipCase):
         fake._answer = answer
         calls = []
 
-        def gates(p, unit_only, timeout=None, **kw):
+        def gates(p, timeout=None, **kw):
             if kw.get("tier") == "task":
                 calls.append(p)
                 if len(calls) == 1:  # the repo's hooks, not the worker; a retry would not write again

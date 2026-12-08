@@ -26,11 +26,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install the pinned compiler fixture
-        if: matrix.python-version == '3.12'
-        run: |
-          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/rein-compiler" typescript@5.9.3
-          printf 'REIN_TYPESCRIPT_FIXTURE=%s\n' "$RUNNER_TEMP/rein-compiler/node_modules/typescript" >> "$GITHUB_ENV"
       - name: unit tests (stdlib only — no pip install, that is the point)
         run: python3 -m unittest discover -s tests -q
       # A developer tool, kept out of the suite's interpreter: these tests judge real pytest
@@ -44,4 +39,5 @@ jobs:
           ln -s "$RUNNER_TEMP/pytest-env/bin/pytest" "$RUNNER_TEMP/pytest-bin/pytest"
           export PATH="$RUNNER_TEMP/pytest-bin:$PATH"
           command -v pytest  # without it the tests would be skipped and this step would pass
-          python3 -m unittest tests.test_check_evidence -v
+          # discover, as the suite runs: the module imports helpers that live beside it in tests/
+          python3 -m unittest discover -s tests -p 'test_check_evidence.py' -v

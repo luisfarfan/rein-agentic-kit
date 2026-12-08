@@ -1,7 +1,7 @@
 """Quick lane driver: `rein quick "<sentence>"`.
 
 Resolves the repo, picks the implementer by quota, checks the workspace,
-launches the agent through Orca and writes `.rein/quick.json`. Every
+launches the agent through Orca and writes the task's record (`record_path`). Every
 decision comes from `quick.py` and `quota.py`; this module owns the side
 effects: Orca calls, git and the record. `done_quick` closes the task: the
 light gate, the audit of risky changes and the summary.
@@ -15,10 +15,8 @@ the owner must decide), 2 no quick task here, 126 not a verdict on the code
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
-import shlex
 import signal
 import subprocess
 import tempfile
@@ -31,54 +29,31 @@ except ImportError:  # not POSIX: no lock between processes, only the atomic rep
     fcntl = None
 
 import delivery as _delivery
+import config_keys as _config_keys
 import detect as _detect
 import gate as _gate
 import gate_cache as _gate_cache
+import gate_declared as _gate_declared
 import gate_env as _gate_env
-import gate_execution as _execution
 import gate_log as _gate_log
 import gate_run as _gate_run
 import integration_ready as _ready
 import guard as _guard
 import orca_client as oc
+import project_brief as _brief
 import quick
+import risk as _risk
 import quota
-import roles as _roles
 import ship
 import ship_decide
+import ship_state as _ship_state
 import verify
 from orca_client import OrcaClient, OrcaError
+from version import VERSION as REIN_VERSION
 
-DEFAULT_BASE = "develop"
 DEFAULT_MODELS = quota.DEFAULT_MODELS
 
 
-
-def track_new_files(workspace: str, changed: list) -> list:
-    """Mark the change's untracked files intent-to-add for the gate; returns them. Best effort.
-
-    `git add -N` records only the path. `untrack_new_files` removes the marks again,
-    so the agent's own staging and commit see the checkout exactly as before.
-    """
-    if not changed:
-        return []
-    git = ["git", "--literal-pathspecs", "-C", workspace]
-    try:
-        listed = subprocess.run([*git, "ls-files", "--others", "--exclude-standard", "-z", "--", *changed],
-                                capture_output=True, timeout=30, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    new = [os.fsdecode(name) for name in listed.split(b"\0") if name]
-    if new and subprocess.run([*git, "add", "-N", "--", *new], capture_output=True, timeout=30).returncode:
-        return []
-    return new
-
-
-def untrack_new_files(workspace: str, marked: list) -> None:
-    """Undo `track_new_files`: the files become untracked again, their content untouched."""
-    if marked:
-        subprocess.run(["git", "--literal-pathspecs", "-C", workspace, "reset", "-q", "--", *marked],
-                       capture_output=True, timeout=30)
 
 def run_git(path: str, *args: str) -> tuple:
     """`(returncode, stdout)` of `git -C path args`; `(127, "")` when git cannot run."""
@@ -173,26 +148,31 @@ def _braked_lines(limits: dict, threshold: float, max_pct: float, preferred=()) 
     return lines
 
 
-def _exclude_file(git: Callable[..., tuple], workspace: str) -> str:
-    """The exclude file git reads for `workspace`; in a linked worktree that is the
-    common dir's, not `<workspace>/.git/info/exclude` (there `.git` is a file)."""
-    code, out = git(workspace, "rev-parse", "--git-path", "info/exclude")
-    found = out.strip() if code == 0 else ""
-    if not found:
-        return "%s/.git/info/exclude" % workspace
-    return os.path.join(workspace, found)  # a relative answer is relative to the workspace
+def record_path(workspace: str) -> str:
+    """The quick task's record: in the drivers' state folder for this workspace, never inside it. What
+    `done` decides from (the base, the audit the driver ran) is not a file the agent's worktree holds."""
+    return os.path.join(_ship_state.checkout_dir(workspace), "quick.json")
+
+
+def report_path(workspace: str) -> str:
+    """The agent's report as a file (`rein quick report`), next to the record."""
+    return os.path.join(_ship_state.checkout_dir(workspace), "quick-report.md")
+
+
+def has_record(workspace: str) -> bool:
+    return os.path.isfile(record_path(workspace))
 
 
 def _write_record(workspace: str, record: dict) -> None:
     """Replace the record atomically. Call it under `record_lock`, or through `update_record`."""
-    folder = os.path.join(workspace, ".rein")
+    folder = os.path.dirname(record_path(workspace))
     os.makedirs(folder, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".quick.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(record, fh, indent=2)
+            json.dump({**record, "reinVersion": REIN_VERSION}, fh, indent=2)
             fh.write("\n")
-        os.replace(tmp, os.path.join(workspace, quick.RECORD))
+        os.replace(tmp, record_path(workspace))
     except BaseException:
         try:
             os.unlink(tmp)
@@ -201,25 +181,15 @@ def _write_record(workspace: str, record: dict) -> None:
         raise
 
 
-def _lock_path(workspace: str) -> str:
-    """The record's lock: in the checkout's git dir (gone with the worktree, never an untracked file
-    in the tree that would stop `orca worktree rm`); else in the temp dir, keyed by the path."""
-    code, out = run_git(workspace, "rev-parse", "--git-path", "rein-quick.lock")
-    found = out.strip() if code == 0 else ""
-    if found:
-        return found if os.path.isabs(found) else os.path.join(workspace, found)
-    digest = hashlib.sha256(os.path.realpath(workspace).encode("utf-8")).hexdigest()[:16]
-    return os.path.join(tempfile.gettempdir(), "rein-quick-%s.lock" % digest)
-
-
 @contextlib.contextmanager
 def record_lock(workspace: str):
     """Hold the record's lock across processes (the agent's `ask`, the orchestrator's `watch`,
-    `answer`, `resend`, and `done`'s audit) for a whole read-modify-write."""
+    `answer`, and `done`'s audit) for a whole read-modify-write."""
     fh = None
     if fcntl is not None:
         try:
-            fh = open(_lock_path(workspace), "a")
+            os.makedirs(os.path.dirname(record_path(workspace)), exist_ok=True)
+            fh = open(record_path(workspace) + ".lock", "a")
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         except OSError:
             if fh is not None:
@@ -247,18 +217,6 @@ def update_record(workspace: str, change: Callable[[dict], object]) -> tuple:
 
 def _ref_exists(git: Callable[..., tuple], repo_path: str, ref: str) -> bool:
     return git(repo_path, "rev-parse", "--verify", "--quiet", ref)[0] == 0
-
-
-def _fallback_base(git: Callable[..., tuple], repo_path: str) -> str:
-    """The remote's default branch, else `main`; "" when neither can be found."""
-    code, out = git(repo_path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-    head = out.strip()
-    if code == 0 and head:
-        return head[len("origin/"):] if head.startswith("origin/") else head
-    for ref in ("refs/remotes/origin/main", "refs/heads/main"):
-        if _ref_exists(git, repo_path, ref):
-            return "main"
-    return ""
 
 
 def start_quick(
@@ -311,11 +269,9 @@ def start_quick(
     if refusal:
         say(refusal)
         return 2
-    if here and os.path.exists(os.path.join(here_path, quick.RECORD)):
-        record_path = os.path.join(here_path, quick.RECORD)
-        say("%s already has %s: one quick task per workspace; "
-            "borra %s cuando la tarea anterior esté commiteada"
-            % (here_path, quick.RECORD, record_path))
+    if here and has_record(here_path):
+        say("%s already has a quick task: one per workspace; close it with `rein quick close %s` "
+            "once it is committed" % (here_path, here_path))
         return 2
 
     # 3. Implementer. An explicit provider selects the model, not a quota bypass.
@@ -335,6 +291,10 @@ def start_quick(
             "checkout of it in Orca" % repo_path)
         return 2
     cfg = ship.launch_config(repo_path)
+    if cfg.config_errors:  # a removed or unknown key: nothing is launched
+        for line in cfg.config_errors:
+            say(line)
+        return 126
     if cfg.models_errors:
         for line in cfg.models_errors:
             say(line)
@@ -366,15 +326,22 @@ def start_quick(
     if here:
         env_lines = _gate_env.export_lines(_gate_env.for_worktree(here_path, repo=repo_name))
     elif _gate_env.for_worktree(repo_path, repo=repo_name):
-        env_lines = ['eval "$(python3 %s env --repo %s)"' % (shlex.quote(ship.BIN), shlex.quote(repo_name))]
-    brief = quick.build_brief(sentence, linear, quick.looks_like_bug(sentence), ship.BIN, env_lines,
-                              _guard.declared_paths(allow_config))
-    # The checkouts this task can be blamed for, BEFORE the agent exists: its repo's, plus the siblings
-    # that repo's `gate.outsideWatch` declares (guard.watched_checkouts). Every other checkout Orca
-    # knows belongs to someone else's session. `done` names what changed there (guard.outside_changes).
+        env_lines = ship.env_eval_lines(repo_name)
+    def compose(integration: str, ref: str, source: str) -> str:
+        """The agent's first message with the standing project brief of the checkout it will work in."""
+        facts = _brief.gather(here_path if here else repo_path, integration, env_lines, ref, source)
+        if here:  # the agent works in this very checkout: its uncommitted rule files are there
+            for found in facts["rules"]:
+                found["reaches"] = True
+        return quick.build_brief(sentence, linear, quick.looks_like_bug(sentence), ship.worker_rein("quick"), env_lines,
+                                 _guard.declared_paths(allow_config), _brief.render(facts))
+
+    brief = ""
+    # The checkouts this task can be blamed for, BEFORE the agent exists: its repo's (guard.watched_checkouts).
+    # Every other checkout Orca knows belongs to someone else's session. `done` names what changed there (guard.outside_changes).
     # The workspace itself is not one of them (with --here it is a main checkout).
     outside_before = _guard.outside_snapshot(
-        [p for p in _guard.watched_checkouts(repos, [repo_name], [repo_path])
+        [p for p in _guard.watched_checkouts(repos, [repo_name])
          if not (here and os.path.realpath(p) == os.path.realpath(here_path))])
 
     # 4. Placement
@@ -387,6 +354,7 @@ def start_quick(
             say("cannot read HEAD of %s: not a git checkout?" % workspace)
             return 126
         base_sha, base = sha.strip(), branch.strip()
+        brief = compose("", "", "")  # the checked-out branch is where it starts, not necessarily the integration branch
         try:
             launched = client.agent_launch("path:" + workspace, agent, model, brief)
         except OrcaError as error:
@@ -394,7 +362,13 @@ def start_quick(
         handle = oc.launch_handle_of(launched)
     else:
         explicit = bool(base)
-        base = base or DEFAULT_BASE
+        if not explicit:
+            decided = _ready.resolve_branch(repo_path, git=git, with_ref=False)
+            if not decided["name"]:
+                say("no sé cuál es la rama de integración de %s: %s; dime la base con --base <rama>"
+                    % (repo_name, decided["reason"]))
+                return 2
+            base = decided["name"]
         _code, branches = git(repo_path, "branch", "--list", "quick-*", "*/quick-*")
         name = "quick-" + quick.slugify(sentence, _taken_names(branches))
         # Branch from the remote tip: the local base may be behind origin.
@@ -402,13 +376,9 @@ def start_quick(
         if not explicit and not (
                 _ref_exists(git, repo_path, "refs/remotes/origin/" + base)
                 or _ref_exists(git, repo_path, "refs/heads/" + base)):
-            base = _fallback_base(git, repo_path)
-            if not base:
-                say("este repo no tiene develop ni una rama por defecto que reconozca; "
-                    "dime la base con --base <rama>")
-                return 2
-            say("este repo no tiene develop; parto de %s" % base)
-            fetch_code, reason = fetch(repo_path, base)
+            say("la rama de integración %s no existe en este repo (%s); dime la base con --base <rama>"
+                % (base, decided["source"]))
+            return 2
         remote_code, _ = git(repo_path, "rev-parse", "--verify", "--quiet",
                              "refs/remotes/origin/" + base)
         start_point = "origin/" + base if remote_code == 0 else base
@@ -416,6 +386,7 @@ def start_quick(
             using = ("uso origin/%s tal como estaba (puede estar desactualizado)" % base
                      if remote_code == 0 else "uso %s local" % base)
             say("no pude actualizar origin/%s: %s; %s" % (base, reason, using))
+        brief = compose(base, start_point, "--base" if explicit else "the repo's default branch")
         try:
             created = client.worktree_create("id:" + repo_id, name, start_point, agent, model,
                                              brief, linear)
@@ -434,22 +405,17 @@ def start_quick(
 
     # 5. Record, only after Orca succeeded
     record = quick.new_record(repo_name, workspace, base, base_sha, agent, model,
-                              sentence, linear, now(), allow_config=_guard.declared_paths(allow_config))
+                              sentence, linear, now(), allow_config=_guard.declared_paths(allow_config), here=here)
     record["policy_root"] = os.path.abspath(repo_path)  # whose ship.models the audit obeys
     if handle:
         record["terminal"] = handle  # where `rein quick answer` types the owner's answers
     record["outside_before"] = {p: v for p, v in outside_before.items() if p != os.path.realpath(workspace)}
-    record["brief"] = brief  # what `rein quick resend` types again when a startup dialog swallowed it
     try:
         with record_lock(workspace):
             _write_record(workspace, record)
     except OSError as error:
-        say("the agent started but %s could not be written in %s: %s"
-            % (quick.RECORD, workspace, error))
+        say("the agent started but its record %s could not be written: %s" % (record_path(workspace), error))
         return 126
-    code, _ = git(workspace, "check-ignore", "-q", quick.RECORD)
-    if code != 0:
-        say('add ".rein/" to %s' % _exclude_file(git, workspace))
 
     # 6. Report
     say("agent: %s" % agent)
@@ -469,36 +435,28 @@ _CHECK_MS = 60000
 
 def _load_record(workspace: str):
     """`(record, "")`, or `(None, why)` when it is missing or unusable."""
-    path = os.path.join(workspace, quick.RECORD)
+    path = record_path(workspace)
     if not os.path.isfile(path):
-        return None, ("no quick task here (%s not found); start one with `rein quick`"
-                      % quick.RECORD)
+        return None, "no quick task for %s; start one with `rein quick`" % workspace
     try:
         with open(path, encoding="utf-8") as fh:
             record = json.load(fh)
     except (OSError, ValueError) as error:
-        return None, "cannot read %s: %s" % (quick.RECORD, error)
+        return None, "cannot read %s: %s" % (path, error)
     if not isinstance(record, dict) or not isinstance(record.get("base_sha"), str):
-        return None, "%s has no base_sha: start the task again with `rein quick`" % quick.RECORD
+        return None, "%s has no base_sha: start the task again with `rein quick`" % path
     return record, ""
 
 
-def _gate_notes(planned: dict, full_suite: bool, changed: list, cfg, commands: dict) -> list:
+def _gate_notes(planned: dict, changed: list, cfg, commands: dict) -> list:
     notes = []
-    info = planned.get("affected")
-    if full_suite:
-        notes.append("suite completa (`test`): el cambio toca rutas de riesgo y pasa a auditoría")
-    elif not (commands.get("test") or commands.get("testOne")):
-        notes.append("sin tests: el repo no define `test` ni `testOne`")
-    elif info is not None and info["mode"] == "none":
-        notes.append("sin tests relacionados")
-    elif info is not None and info["mode"] == "full":
-        if commands.get("test"):
-            notes.append("se ejecutó la suite completa (`test`, más lenta): %s" % info["reason"])
-        else:
-            notes.append("hace falta la suite completa (%s) y el repo no define `test`" % info["reason"])
-    elif info is not None:
-        notes.append("%d tests afectados" % len(info.get("targets") or []))
+    if not commands.get("test"):
+        notes.append("sin tests: el repo no define `test`")
+    for check in planned.get("covered") or []:
+        notes.append("%s: lo cubre la certificación de la integración (gate.certifier), no se corrió aquí" % check)
+    for check in planned.get("owed") or []:
+        notes.append("OWED: `Verification [full]: %s` no es un comando ejecutable: nada puede darlo por pasado"
+                     % check["command"])
     if len(changed) > cfg.large_change_files:
         notes.append("cambio grande (%d archivos, el aviso salta por encima de %d): "
                      "considera hacer un plan la próxima vez" % (len(changed), cfg.large_change_files))
@@ -514,7 +472,7 @@ class _Slot:
         self.exit_code = entry.get("exitCode")
         self.elapsed_ms = int(entry.get("elapsedMs") or 0)
         self.error = entry.get("error") or ""
-        self.cached = bool(entry.get("cached"))
+        self.zero_tests = entry.get("zeroTests") is True and self.outcome == "proves_nothing"
 
 
 def _findings(workspace: str, change: str) -> list:
@@ -523,19 +481,6 @@ def _findings(workspace: str, change: str) -> list:
 
 def _blocking(findings: list) -> list:
     return ["%s: %s" % (f["severity"], f["text"]) for f in findings if f["severity"] == "BLOCKING"]
-
-
-def _approval_stands(workspace: str, change: str, changed: list, cfg, *, require_all=False) -> bool:
-    """Require a current approval that covered the paths this gate depends on.
-
-    `check_review` only re-hashes the files the review listed, so a risky file added after
-    the approval would pass it unseen."""
-    if not _gate.check_review(workspace, change).get("ok"):
-        return False
-    episode = _gate.latest_episode(workspace, change) or {}
-    reviewed = {os.path.normpath(rel) for rel in (episode.get("reviewed_files") or {})}
-    return all(os.path.normpath(path) in reviewed
-               for path in changed if require_all or ship_decide.touches_risky([path], cfg.risky_paths))
 
 
 def _last_blocking(workspace: str, record: dict, change: str) -> list:
@@ -580,14 +525,7 @@ def _wait_for_worker(client: OrcaClient, dispatch_id: str, clock: Callable[[], f
 
 def _stop_worker(client: OrcaClient, dispatch_id: str, say: Callable[[str], None]) -> None:
     """Stop the audit worker like `ShipDriver.stop_worker`; release it only once Orca proves it ended."""
-    try:
-        client.worker_stop(dispatch_id)
-    except OrcaError:
-        pass  # it may already have exited; the look below decides
-    try:
-        confirmed = ship.settled_outcome(client.worker_show(dispatch_id)) is not None
-    except OrcaError:
-        confirmed = False
+    confirmed, _detail = ship.stop_and_confirm(client, dispatch_id)
     if not confirmed:
         say("audit worker %s not confirmed stopped: check it in Orca" % dispatch_id)
         return
@@ -696,20 +634,20 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
         say("reviewer quota is unknown or limited: the audit cannot run; try again later "
             "or ask the owner to review the diff")
         return 126
-    profile = _roles.profile("reviewer", ship.PLUGIN)
-    if not profile["ok"]:
-        say(profile["error"])
-        return 126
     repo = str(record.get("repo") or "")
+    # This round's reviewer id, kept in the record (outside the worktree) before the auditor exists:
+    # only an episode recorded under it is this audit's verdict.
+    token = ship.audit_token()
+    update_record(workspace, lambda fresh: fresh.update(audit_token=token, audit={}))
     spec = ship.build_audit_spec(
-        {"why": record.get("sentence") or ""}, {workspace: changed}, profile["text"], workspace, change,
+        {"why": record.get("sentence") or ""}, {workspace: changed}, ship.REVIEWER_PROFILE, workspace, change,
         env_lines={workspace: _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=repo))},
-        gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base)},
-        owner_decisions=quick.owner_decisions(record))
-    baseline = ship._episode_stamp(_gate.latest_episode(workspace, change))
+        gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base, change=change)},
+        owner_decisions=quick.owner_decisions(record), audit_base=str(record.get("base_sha") or ""),
+        reviewer=token)
     # The auditor is a reviewer: it must not write outside its worktree or edit protected config.
     # Looked at now, compared when it ends (an APPROVED recorded after a breach is never green).
-    guard_before = _audit_snapshot(workspace, record, _detect.resolve(workspace))
+    guard_before = _audit_snapshot(workspace, record, _detect.resolve(workspace, facts=False))
     client.run_create("rein quick %s" % name)
     task_id = oc.task_id_of(client.task_create(
         spec, "rein quick audit %s round %d" % (name, rounds + 1), []))
@@ -751,12 +689,12 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
     except OrcaError as error:
         say("could not release %s: %s" % (dispatch_id, error.message))
 
-    episode = _gate.latest_episode(workspace, change)
-    if outcome != "succeeded" or episode is None or ship._episode_stamp(episode) == baseline:
-        say("the audit worker ended (%s) without recording a review episode in %s"
-            % (outcome or "?", workspace))
+    episode, review, why = ship.audit_verdict(workspace, change, outcome, token, str(record.get("base_sha") or ""))
+    if episode is None:
+        say(why)
         return 126
     found = str(episode.get("verdict"))
+    update_record(workspace, lambda fresh: fresh.update(audit=ship.observed(episode, dispatch_id)))
     problems, pending, broken = _audit_guard(guard_before, workspace, record, accept_outside, say)
     if problems or pending or broken:
         # Kept in the record: a later `done` checks it before any standing approval is reused.
@@ -766,7 +704,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
             if not guard_before.get("error"):
                 update_record(workspace, keep)
         except OSError as error:
-            say("cannot update %s in %s: %s" % (quick.RECORD, workspace, error))
+            say("cannot update %s: %s" % (record_path(workspace), error))
         say("the audit recorded %s, but it is not taken: Rein's guard says the auditor broke a rule" % found)
         for problem in problems:
             say("guard: %s" % problem)
@@ -785,6 +723,10 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
             "slots": [], "note": "audit guard", "verdict": found,
             "guard": "; ".join(problems + pending + ([broken] if broken else []))[:600]})
         return 126 if broken and not (problems or pending) else 1
+    if found == "APPROVED" and not review.get("ok"):
+        say("the auditor recorded APPROVED, but it does not stand on the tree as it is now: %s"
+            % (review.get("reason") or "the review is not current"))
+        return 126
     if found == "APPROVED":
         say("audit: APPROVED")
         return 0
@@ -802,7 +744,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
         try:
             update_record(workspace, spend)
         except OSError as error:
-            say("cannot update %s in %s: %s" % (quick.RECORD, workspace, error))
+            say("cannot update %s: %s" % (record_path(workspace), error))
         return 1
     say("the audit recorded an unknown verdict %r" % found)
     return 126
@@ -821,7 +763,7 @@ def _recheck_breach(workspace: str, record: dict, accept_outside: bool, say, acc
         try:
             update_record(workspace, lambda fresh: fresh.pop("audit_breach", None) and None)
         except OSError as error:
-            say("cannot update %s in %s: %s" % (quick.RECORD, workspace, error))
+            say("cannot update %s: %s" % (record_path(workspace), error))
     return ["(audit) %s" % p for p in again], pending, broken
 
 
@@ -856,6 +798,18 @@ def _outside_verdict(record: dict, accept_outside: bool, say, accept=None, unmat
     return problems, pending, accepted, broken
 
 
+def _standing_approval(workspace: str, change: str, record: dict) -> bool:
+    """An approval that still counts: the one an audit THIS driver launched recorded (kept in the record
+    when its verdict was read), still the latest episode, and still current for the tree by the core's
+    rule (gate.check_review). An episode nobody here dispatched -- one the implementer recorded -- is not it."""
+    seen = record.get("audit") if isinstance(record.get("audit"), dict) else {}
+    episode = _gate.latest_episode(workspace, change) or {}
+    return (seen.get("verdict") == "APPROVED" and bool(seen.get("reviewer"))
+            and episode.get("reviewer_actor") == seen.get("reviewer")
+            and episode.get("reviewed_state_hash") == seen.get("reviewed_state_hash")
+            and bool(_gate.check_review(workspace, change, record["base_sha"]).get("ok")))
+
+
 def _deliver(workspace: str, state: str, say: Callable[[str], None]) -> None:
     """Record and say where the quick change is (delivery.py); a record that cannot be written
     is said, never a failure of the verdict."""
@@ -875,23 +829,63 @@ def _hand_off(workspace: str, base: str, change: str, say: Callable[[str], None]
     return 0
 
 
-def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
-               clock: Callable[[], float] = time.time, env: dict = os.environ,
-               say: Callable[[str], None] = print, accept_outside: bool = False,
-               accept_paths=(), accept_commits=(), accept_hooks=()) -> int:
+def done_workspace(target: str, cwd: str, client: OrcaClient) -> tuple:
+    """`(workspace, "")` for `rein quick done [<path or quick-<slug>>]`, or `("", why)`. With no target it
+    is the checkout `cwd` is in."""
+    if target and not os.path.isdir(target):
+        try:
+            listed = [str(w.get("path")) for w in client.worktree_list().get("worktrees") or []
+                      if isinstance(w, dict) and w.get("path")]
+        except OrcaError as error:
+            return "", "orca could not list the worktrees to find %s: %s" % (target, error.message)
+        named = [p for p in listed if os.path.basename(p.rstrip("/")) == target]
+        if len(named) != 1:
+            return "", "%s quick worktree named %s; pass its path" % ("no" if not named else "more than one", target)
+        target = named[0]
+    code, top = run_git(target or cwd, "rev-parse", "--show-toplevel")
+    if code != 0 or not top.strip():
+        return "", "%s is not inside a git checkout" % os.path.abspath(target or cwd)
+    return top.strip(), ""
+
+
+def done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, clock: Callable[[], float] = time.time,
+               **options) -> int:
+    """`rein quick done`. A green one (exit 0) is written down as `done_at`: a quick closed without it is
+    `cancelled` (`rein quick close`)."""
+    code = _done_quick(target=target, cwd=cwd, client=client, clock=clock, **options)
+    if code == 0:
+        workspace, _problem = done_workspace(target, cwd, client)
+        if workspace and has_record(workspace):
+            update_record(workspace, lambda live: live.update(done_at=clock()) or True)
+    return code
+
+
+def _done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=verify.run_one,
+                clock: Callable[[], float] = time.time, env: dict = os.environ,
+                say: Callable[[str], None] = print, accept_outside: bool = False,
+                accept_paths=(), accept_commits=()) -> int:
     # 1. The workspace and its record
-    code, top = run_git(cwd, "rev-parse", "--show-toplevel")
-    workspace = top.strip()
-    if code != 0 or not workspace:
-        say("%s is not inside a git checkout" % os.path.abspath(cwd))
+    workspace, problem = done_workspace(target, cwd, client)
+    if not workspace:
+        say(problem)
         return 126
     record, problem = _load_record(workspace)
     if record is None:
         say(problem)
         return 2
+    # The verdict on the agent's work is not the agent's to ask for: not from its terminal, not from
+    # inside the worktree it was given (a --here task has none of its own: there its terminal decides).
+    refusal = _ship_state.worker_refusal(
+        "rein quick done", env, cwd, [] if record.get("here") is True else [workspace], [record.get("terminal")])
+    if refusal:
+        say(refusal + ": `rein quick done %s`" % workspace)
+        return 126
+    problem = _config_keys.problem(_detect.resolve(workspace, facts=False))
+    if problem:  # a removed or unknown key: no check can be chosen from it, and no verdict given
+        say(problem)
+        return 126
     accept = {"paths": [os.path.abspath(p) for p in accept_paths],
               "commits": [c.lower() for c in accept_commits]} if (accept_paths or accept_commits) else None
-    hooks = [h.lower() for h in accept_hooks]
     # The agent is done, so the worktree's setup is too: its idle "Setup" tab can go.
     oc.close_idle_setup_tabs(client, workspace, say=say)
 
@@ -927,17 +921,17 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
             say("nothing changed since the task started")
         return code
 
-    # 3. Light gate: lint, typecheck and the tests the change reaches (gate_run's task tier,
-    # the same as a ship task), cheap first and stopping at the first that fails. A change
-    # that goes to the audit runs the full suite instead of the affected tests.
-    resolved = _detect.resolve(workspace)
+    # 3. The certification's checks, all of them (gate_run.requirements: the list `rein gate` runs and
+    # `rein status` asks for), cheap first and stopping at the first that fails. The evidence is logged as
+    # that gate's is, so a green `done` is a tree `rein status` stands for.
+    resolved = _detect.resolve(workspace, facts=False)
     cfg = ship_decide.ShipConfig.from_flow_config(resolved)
     # Who may audit is the launching checkout's policy: an untracked config is not in this worktree.
     saved = record.get("policy_root")
     policy = ship.launch_config(saved if isinstance(saved, str) and _has_checkout(saved)
                                 else _main_checkout(workspace))
-    if policy.models_errors:
-        for line in policy.models_errors:
+    if policy.config_errors or policy.models_errors:
+        for line in policy.config_errors + policy.models_errors:
             say(line)
         return 126
     repo = str(record.get("repo") or "")
@@ -945,7 +939,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     commands = resolved.get("commands") or {}
     change = "quick-" + os.path.basename(workspace)
     rounds = int(record.get("audit_rounds") or 0)
-    risky = quick.needs_audit(changed, cfg)
+    review = _risk.read(_risk.base_config(workspace, record["base_sha"]) or resolved)  # the base's, not the change's
+    risky = review["mode"] != "never" and (review["mode"] == "always" or quick.needs_audit(changed, review["extra"]))
     handoff, handoff_why = ((), "a risky change is audited and gated here") if risky else \
         _ready.resolve(workspace, record["base_sha"])
     handoff_base = record["base_sha"] if handoff else ""
@@ -955,48 +950,38 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         say("integration handoff pending: the approved handoff is unavailable (%s)" % handoff_why)
         return 126
     needs_review = risky or bool(handoff)
-    approved = needs_review and _approval_stands(workspace, change, changed, cfg, require_all=bool(handoff))
+    approved = needs_review and _standing_approval(workspace, change, record)
     pending = needs_review and not approved and rounds < AUDIT_MAX_ROUNDS
-    # New files are usually the change itself (a new test is the commonest quick task).
-    # Impact planners that refuse untracked inputs, such as proxima-api's Fast CI plan,
-    # would otherwise fall back to a full selection. The marks last only for the gate.
-    marked = track_new_files(workspace, changed)
+    base_cfg = _risk.base_config(workspace, record["base_sha"])
+    doc = _gate_run.read_plan(workspace, resolved, change, base_cfg)
     try:
-        planned = _gate_run.plan(workspace, resolved, tier="task", changed=changed, base=record["base_sha"])
-        steps, skipped = list(planned["steps"]), dict(planned["skipped"])
-        full_suite = risky and pending and bool(commands.get("test"))
-        if full_suite:
-            steps = [st for st in steps if st[0] != "test"] + [("test", commands["test"], commands["test"])]
-            skipped.pop("test", None)
-        history = repo if _gate_cache.is_git(workspace) else ""
+        planned = _gate_run.plan(workspace, resolved, base=record["base_sha"], doc=doc,
+                                 repo=repo or _gate_env.repo_name_of(workspace),
+                                 covers=_ready.certifier(base_cfg if isinstance(base_cfg, dict) else resolved)["covers"])
+    except _gate_declared.ConfigError as error:  # a malformed gate.alwaysRun/areas/certifier: not a verdict
+        say("%s (not a verdict on the code: fix flow.config.json and run `rein quick done` again)" % error)
+        return 126
+    history = repo if _gate_cache.is_git(workspace) else ""
 
-        def budget(slot, configured):
-            return _gate_run.step_budget(history, slot, configured, commands, cfg.gate_timeout_seconds)
-        report = _gate_run.run_steps(workspace, steps, budget, env=gate_vars or None, run=run, cache=True,
-                                     history_repo=history, skipped=skipped,
-                                     prepare=_gate_env.prepare_command(resolved, workspace, repo),
-                                     resolved=resolved)
-    finally:
-        untrack_new_files(workspace, marked)
-    if _execution.admission_waiting(report["results"].values()):
-        _gate_log.append(_gate_log.root_log_path(workspace), dict(
-            _gate_log.summarize(report), kind="quick", repo=repo, base=record["base_sha"],
-            exit=_execution.QUEUE_EXIT))
-        say("Waiting for execution capacity. Run `rein quick done` again when capacity is available.")
-        return _execution.QUEUE_EXIT
+    def budget(slot, configured):
+        return _gate_run.step_budget(history, slot, configured, commands, cfg.gate_timeout_seconds)
+    report = _gate_run.run_steps(workspace, planned["steps"], budget, env=gate_vars or None, run=run,
+                                 history_repo=history, skipped=planned["skipped"],
+                                 prepare=_gate_env.prepare_command(resolved, workspace, repo),
+                                 resolved=resolved)
+    report.update(_gate_run.context(resolved, base_cfg, "", record["base_sha"], doc, gate_vars), tier="full",
+                  env=sorted(gate_vars), declared=planned["declared"])
+    if planned.get("covered"):
+        report["covered"] = planned["covered"]
     results = [_Slot(e) for e in report["results"].values()]
     outputs = {e["slot"]: "\n".join(e.get("errorLines") or []) for e in report["results"].values()}
     outcome = quick.verdict(results)
-    notes = _gate_notes(planned, full_suite, changed, cfg, commands)
+    notes = _gate_notes(planned, changed, cfg, commands)
     say(quick.summary(results, outputs, notes, audit_pending=pending))
     # The guard: the gate config untouched (unless the task asked for it) and every commit through
     # the repo's commit-msg hook. A breach is red, with its reason.
-    unchecked, hook_accepted = [], []
     problems, broken = _guard.run_guard(_guard.check, workspace, record["base_sha"], resolved,
-                                        _guard.declared_paths(record.get("allow_config") or []),
-                                        accept_hooks=hooks, unchecked=unchecked, hook_accepted=hook_accepted)
-    if hooks and not broken:
-        problems += _guard.unmatched_hook_accepts(hooks, hook_accepted)
+                                        _guard.declared_paths(record.get("allow_config") or []))
     outside, pending, accepted, broken2 = _outside_verdict(record, accept_outside, say, accept)
     problems += outside
     broken = broken or broken2
@@ -1005,16 +990,8 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     problems += again
     pending = pending + again_pending
     broken = broken or broken3
-    accepted = accepted + ["hook %s in %s (%s)" % (h["id"][:12], h["checkout"], h.get("note", "")) for h in hook_accepted]
-    for h in hook_accepted:
-        say("guard: accepted by the owner, by name: pre-commit hook of commit %s" % h["id"][:12])
-    for item in unchecked:  # not provably wrong, not provably right: the owner ran it by hand or it stays open
-        say("guard: UNCHECKED: %s" % item["text"])
     for problem in problems:
         say("guard: %s" % problem)
-    if unchecked:
-        say("not green: run the repo's pre-commit hook on that commit by hand (in the worktree, with its "
-            "dependencies), then `rein quick done --accept-hook <sha>` for each commit you checked")
     if problems and any("wrote outside its worktree" in p for p in problems):
         say("if that is another session's work, not the agent's, accept exactly it: "
             "`rein quick done --accept-path <checkout>/<path>` / `--accept-commit <sha>` (repeatable; "
@@ -1025,17 +1002,15 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     if broken:
         say("%s (not a verdict on the code: fix the environment and run `rein quick done` again)" % broken)
     # Logged once the guard has spoken: the line keeps the verdict `done` actually gives.
-    if outcome == "red" or ((problems or pending or unchecked) and outcome != "setup"):
+    if outcome in ("red", "unproven") or ((problems or pending) and outcome != "setup"):
         verdict_code = 1
     elif outcome == "setup" or broken:
         verdict_code = 126
     else:
         verdict_code = 0
-    entry = dict(_gate_log.summarize(report), kind="quick", repo=repo, tier="task+full-suite" if full_suite else "task",
-                 env=sorted(gate_vars), affected=planned.get("affected"), base=record["base_sha"], exit=verdict_code)
-    if problems or pending or broken or unchecked:
-        entry["guard"] = "; ".join(problems + pending + [u["text"] for u in unchecked]
-                                   + ([broken] if broken else []))[:600]
+    entry = dict(_gate_log.summarize(report), kind="quick", repo=repo, base=record["base_sha"], exit=verdict_code)
+    if problems or pending or broken:
+        entry["guard"] = "; ".join(problems + pending + ([broken] if broken else []))[:600]
     if accepted:
         entry["guardAccepted"] = "; ".join(accepted)[:600]  # the owner's explicit answer, kept for audit
     _gate_log.append(_gate_log.root_log_path(workspace), entry)
@@ -1064,7 +1039,7 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
         return 1
     if not env.get("ORCA_TERMINAL_HANDLE"):
         say("the audit needs an Orca terminal (ORCA_TERMINAL_HANDLE is not set): "
-            "run `rein quick done` from the agent's terminal, not an Orca chat")
+            "run `rein quick done %s` from the orchestrator's Orca terminal, not an Orca chat" % workspace)
         return 126
     try:
         limits = quota.checked_limits({"result": client.account_list()})
@@ -1079,5 +1054,5 @@ def done_quick(*, cwd: str = ".", client: OrcaClient, run=verify.run_one,
     except OrcaError as error:
         return _failed(say, error)
     except OSError as error:
-        say("cannot update %s in %s: %s" % (quick.RECORD, workspace, error))
+        say("cannot update %s: %s" % (record_path(workspace), error))
         return 126

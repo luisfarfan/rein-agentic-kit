@@ -1,0 +1,717 @@
+{
+ "inputs": {
+  "runs": 91,
+  "task_gates_executed": 487,
+  "repo_gates": 176
+ },
+ "N_config": {
+  "taskTest": "affected",
+  "proxima-api": {
+   "alwaysRun": [
+    "uv run pytest -m architecture --noconftest -q -p no:cacheprovider <files carrying the marker>"
+   ],
+   "areas": {
+    "src/modules/<m>/infrastructure/persistence/**": [
+     "pytest tests/integration/<m>"
+    ]
+   },
+   "note": "one areas entry per module m that has tests/integration/<m>; only persistence changes trigger it (plan step 1c)"
+  },
+  "proxima-admin": {
+   "alwaysRun": [
+    "pnpm run test:architecture"
+   ],
+   "areas": {}
+  }
+ },
+ "N_cost": {
+  "primary": {
+   "proxima-api": 80.0,
+   "proxima-admin": 31.0
+  },
+  "narrow": {
+   "proxima-api": 17.0,
+   "proxima-admin": 31.0
+  }
+ },
+ "api_arch_files": 44,
+ "admin_checks": 40,
+ "C_totals": {
+  "red_task_gates": 96,
+  "red_task_by_cls": {
+   "lint_typecheck_red": 5,
+   "WS_escape": 65,
+   "targeted_test_red": 23,
+   "WS_caught_by_verification": 3
+  },
+  "red_repo_full_gates": 23,
+  "red_repo_distinct_run_repo": 19,
+  "minutes_obs": 1210.5,
+  "minutes_p252": 934.8
+ },
+ "escapes_to_certification": {
+  "gate": {
+   "C_obs": 23,
+   "C_252_strict(unknown selector counted as caught)": 23,
+   "C_252_symmetric(unknown selector counted as escape)": 45,
+   "N_total_conservative": 78,
+   "N_best_case(unknown-name gates excluded)": 44,
+   "N_minus_C_obs": 55,
+   "N_best_case_minus_C_obs": 21
+  },
+  "run_repo": {
+   "C_obs": 19,
+   "C_252_strict(unknown selector counted as caught)": 19,
+   "C_252_symmetric(unknown selector counted as escape)": 21,
+   "N_total_conservative": 39,
+   "N_best_case(unknown-name gates excluded)": 32,
+   "N_minus_C_obs": 20,
+   "N_best_case_minus_C_obs": 13
+  },
+  "task_level_only": {
+   "gate": 55,
+   "run_task": 34,
+   "run_repo": 22,
+   "gate_known_uncaught": 21,
+   "gate_unknown_name": 34,
+   "gate_excl_requirements_py": 33,
+   "run_repo_excl_requirements_py": 19,
+   "by_repo_gate": {
+    "proxima-intelligence-v2": 1,
+    "proxima-api": 25,
+    "proxima-admin": 28,
+    "proxima-builder-v2": 1
+   }
+  }
+ },
+ "N_split_of_68_whole_suite_reds": {
+  "certification": 21,
+  "task_gate": 13,
+  "certification_unknown": 34
+ },
+ "N_split_of_the_31_with_names": {
+  "certification": 21,
+  "task_gate": 10
+ },
+ "N_split_by_failure_class": {
+  "collateral_domain_test | certification": 4,
+  "environment_or_timing_flake | certification": 8,
+  "no_failure_text | certification_unknown": 34,
+  "repo_wide_scan_or_contract_spec | certification": 6,
+  "repo_wide_scan_or_contract_spec | task_gate": 10,
+  "same_failure_in_several_runs_(inherited?) | certification": 3
+ },
+ "variants": {
+  "defer_api_only": {
+   "primary": {
+    "label": "defer_api_only primary",
+    "always_s": {
+     "proxima-api": 80.0,
+     "proxima-admin": 31.0
+    },
+    "C_obs": 1210.5,
+    "C_252": 934.8,
+    "N_before_penalty": 1227.0,
+    "N_alwaysRun": 334.7,
+    "N_areas": 135.0,
+    "N_areas_hits": 54,
+    "whole_removed_by_N": 177.5,
+    "exec_task_gates": 251,
+    "penalty_min": {
+     "optimistic": 22.9,
+     "central": 86.2,
+     "pessimistic": 255.0,
+     "stress": 1025.9
+    },
+    "N_after_penalty": {
+     "optimistic": 1249.8,
+     "central": 1313.2,
+     "pessimistic": 1482.0,
+     "stress": 2252.9
+    },
+    "N_saves_vs_C_obs_net": {
+     "optimistic": -39.3,
+     "central": -102.7,
+     "pessimistic": -271.5,
+     "stress": -1042.4
+    },
+    "N_saves_vs_C_252_net": {
+     "optimistic": -315.0,
+     "central": -378.4,
+     "pessimistic": -547.2,
+     "stress": -1318.1
+    },
+    "penalty_excl_req_py_min": {
+     "optimistic": 11.4,
+     "central": 21.6,
+     "pessimistic": 30.6,
+     "stress": 123.1
+    },
+    "N_saves_vs_C_252_net_excl_req_py": {
+     "optimistic": -303.6,
+     "central": -313.7,
+     "pessimistic": -322.8,
+     "stress": -415.3
+    }
+   },
+   "narrow": {
+    "label": "defer_api_only narrow",
+    "always_s": {
+     "proxima-api": 17.0,
+     "proxima-admin": 31.0
+    },
+    "C_obs": 1210.5,
+    "C_252": 934.8,
+    "N_before_penalty": 963.4,
+    "N_alwaysRun": 71.1,
+    "N_areas": 135.0,
+    "N_areas_hits": 54,
+    "whole_removed_by_N": 177.5,
+    "exec_task_gates": 251,
+    "penalty_min": {
+     "optimistic": 22.9,
+     "central": 86.2,
+     "pessimistic": 255.0,
+     "stress": 1025.9
+    },
+    "N_after_penalty": {
+     "optimistic": 986.3,
+     "central": 1049.7,
+     "pessimistic": 1218.5,
+     "stress": 1989.3
+    },
+    "N_saves_vs_C_obs_net": {
+     "optimistic": 224.2,
+     "central": 160.9,
+     "pessimistic": -7.9,
+     "stress": -778.8
+    },
+    "N_saves_vs_C_252_net": {
+     "optimistic": -51.5,
+     "central": -114.9,
+     "pessimistic": -283.7,
+     "stress": -1054.5
+    },
+    "penalty_excl_req_py_min": {
+     "optimistic": 11.4,
+     "central": 21.6,
+     "pessimistic": 30.6,
+     "stress": 123.1
+    },
+    "N_saves_vs_C_252_net_excl_req_py": {
+     "optimistic": -40.1,
+     "central": -50.2,
+     "pessimistic": -59.2,
+     "stress": -151.7
+    }
+   }
+  },
+  "defer_admin_only": {
+   "primary": {
+    "label": "defer_admin_only primary",
+    "always_s": {
+     "proxima-api": 80.0,
+     "proxima-admin": 31.0
+    },
+    "C_obs": 1210.5,
+    "C_252": 934.8,
+    "N_before_penalty": 901.1,
+    "N_alwaysRun": 74.9,
+    "N_areas": 0.0,
+    "N_areas_hits": 0,
+    "whole_removed_by_N": 108.7,
+    "exec_task_gates": 145,
+    "penalty_min": {
+     "optimistic": 9.7,
+     "central": 115.4,
+     "pessimistic": 246.0,
+     "stress": 1015.8
+    },
+    "N_after_penalty": {
+     "optimistic": 910.8,
+     "central": 1016.4,
+     "pessimistic": 1147.0,
+     "stress": 1916.8
+    },
+    "N_saves_vs_C_obs_net": {
+     "optimistic": 299.8,
+     "central": 194.1,
+     "pessimistic": 63.5,
+     "stress": -706.3
+    },
+    "N_saves_vs_C_252_net": {
+     "optimistic": 24.0,
+     "central": -81.6,
+     "pessimistic": -212.2,
+     "stress": -982.0
+    },
+    "penalty_excl_req_py_min": {
+     "optimistic": 9.7,
+     "central": 115.4,
+     "pessimistic": 246.0,
+     "stress": 1015.8
+    },
+    "N_saves_vs_C_252_net_excl_req_py": {
+     "optimistic": 24.0,
+     "central": -81.6,
+     "pessimistic": -212.2,
+     "stress": -982.0
+    }
+   },
+   "narrow": {
+    "label": "defer_admin_only narrow",
+    "always_s": {
+     "proxima-api": 17.0,
+     "proxima-admin": 31.0
+    },
+    "C_obs": 1210.5,
+    "C_252": 934.8,
+    "N_before_penalty": 901.1,
+    "N_alwaysRun": 74.9,
+    "N_areas": 0.0,
+    "N_areas_hits": 0,
+    "whole_removed_by_N": 108.7,
+    "exec_task_gates": 145,
+    "penalty_min": {
+     "optimistic": 9.7,
+     "central": 115.4,
+     "pessimistic": 246.0,
+     "stress": 1015.8
+    },
+    "N_after_penalty": {
+     "optimistic": 910.8,
+     "central": 1016.4,
+     "pessimistic": 1147.0,
+     "stress": 1916.8
+    },
+    "N_saves_vs_C_obs_net": {
+     "optimistic": 299.8,
+     "central": 194.1,
+     "pessimistic": 63.5,
+     "stress": -706.3
+    },
+    "N_saves_vs_C_252_net": {
+     "optimistic": 24.0,
+     "central": -81.6,
+     "pessimistic": -212.2,
+     "stress": -982.0
+    },
+    "penalty_excl_req_py_min": {
+     "optimistic": 9.7,
+     "central": 115.4,
+     "pessimistic": 246.0,
+     "stress": 1015.8
+    },
+    "N_saves_vs_C_252_net_excl_req_py": {
+     "optimistic": 24.0,
+     "central": -81.6,
+     "pessimistic": -212.2,
+     "stress": -982.0
+    }
+   }
+  },
+  "defer_api_admin": {
+   "primary": {
+    "label": "defer_api_admin primary",
+    "always_s": {
+     "proxima-api": 80.0,
+     "proxima-admin": 31.0
+    },
+    "C_obs": 1210.5,
+    "C_252": 934.8,
+    "N_before_penalty": 1193.3,
+    "N_alwaysRun": 409.6,
+    "N_areas": 135.0,
+    "N_areas_hits": 54,
+    "whole_removed_by_N": 286.2,
+    "exec_task_gates": 396,
+    "penalty_min": {
+     "optimistic": 32.6,
+     "central": 201.6,
+     "pessimistic": 501.0,
+     "stress": 2041.7
+    },
+    "N_after_penalty": {
+     "optimistic": 1225.8,
+     "central": 1394.9,
+     "pessimistic": 1694.3,
+     "stress": 3234.9
+    },
+    "N_saves_vs_C_obs_net": {
+     "optimistic": -15.3,
+     "central": -184.3,
+     "pessimistic": -483.7,
+     "stress": -2024.4
+    },
+    "N_saves_vs_C_252_net": {
+     "optimistic": -291.0,
+     "central": -460.1,
+     "pessimistic": -759.5,
+     "stress": -2300.1
+    },
+    "penalty_excl_req_py_min": {
+     "optimistic": 21.1,
+     "central": 136.9,
+     "pessimistic": 276.6,
+     "stress": 1138.9
+    },
+    "N_saves_vs_C_252_net_excl_req_py": {
+     "optimistic": -279.6,
+     "central": -395.4,
+     "pessimistic": -535.0,
+     "stress": -1397.3
+    }
+   },
+   "narrow": {
+    "label": "defer_api_admin narrow",
+    "always_s": {
+     "proxima-api": 17.0,
+     "proxima-admin": 31.0
+    },
+    "C_obs": 1210.5,
+    "C_252": 934.8,
+    "N_before_penalty": 929.7,
+    "N_alwaysRun": 146.0,
+    "N_areas": 135.0,
+    "N_areas_hits": 54,
+    "whole_removed_by_N": 286.2,
+    "exec_task_gates": 396,
+    "penalty_min": {
+     "optimistic": 32.6,
+     "central": 201.6,
+     "pessimistic": 501.0,
+     "stress": 2041.7
+    },
+    "N_after_penalty": {
+     "optimistic": 962.3,
+     "central": 1131.3,
+     "pessimistic": 1430.7,
+     "stress": 2971.4
+    },
+    "N_saves_vs_C_obs_net": {
+     "optimistic": 248.3,
+     "central": 79.2,
+     "pessimistic": -220.2,
+     "stress": -1760.8
+    },
+    "N_saves_vs_C_252_net": {
+     "optimistic": -27.4,
+     "central": -196.5,
+     "pessimistic": -495.9,
+     "stress": -2036.5
+    },
+    "penalty_excl_req_py_min": {
+     "optimistic": 21.1,
+     "central": 136.9,
+     "pessimistic": 276.6,
+     "stress": 1138.9
+    },
+    "N_saves_vs_C_252_net_excl_req_py": {
+     "optimistic": -16.0,
+     "central": -131.8,
+     "pessimistic": -271.5,
+     "stress": -1133.8
+    }
+   }
+  }
+ },
+ "by_repo_minutes": {
+  "proxima-app": {
+   "task_gates_executed": 19.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0
+  },
+  "proxima-intelligence-v2": {
+   "task_gates_executed": 18.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0,
+   "whole_suite_task_min_removed": 15.1,
+   "whole_suite_task_gates": 8.0
+  },
+  "proxima-admin": {
+   "task_gates_executed": 145.0,
+   "alwaysRun_min_primary": 74.9,
+   "alwaysRun_min_narrow": 74.9,
+   "whole_suite_task_min_removed": 108.7,
+   "whole_suite_task_gates": 139.0
+  },
+  "proxima-api": {
+   "task_gates_executed": 251.0,
+   "alwaysRun_min_primary": 334.7,
+   "alwaysRun_min_narrow": 71.1,
+   "whole_suite_task_min_removed": 177.5,
+   "whole_suite_task_gates": 33.0
+  },
+  "proxima-hub": {
+   "task_gates_executed": 3.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0,
+   "whole_suite_task_min_removed": 0.5,
+   "whole_suite_task_gates": 2.0
+  },
+  "proxima-storefront-v2": {
+   "task_gates_executed": 13.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0
+  },
+  "proxima-engineering": {
+   "task_gates_executed": 5.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0,
+   "whole_suite_task_min_removed": 4.8,
+   "whole_suite_task_gates": 2.0
+  },
+  "proxima-auth": {
+   "task_gates_executed": 10.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0
+  },
+  "proxima-runtime": {
+   "task_gates_executed": 6.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0
+  },
+  "proxima-infra": {
+   "task_gates_executed": 5.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0
+  },
+  "proxima-rag-api": {
+   "task_gates_executed": 1.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0,
+   "whole_suite_task_min_removed": 3.0,
+   "whole_suite_task_gates": 1.0
+  },
+  "proxima-website": {
+   "task_gates_executed": 1.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0
+  },
+  "proxima-builder-v2": {
+   "task_gates_executed": 2.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0,
+   "whole_suite_task_min_removed": 2.4,
+   "whole_suite_task_gates": 3.0
+  },
+  "proxima-pos": {
+   "whole_suite_task_min_removed": 1.4,
+   "whole_suite_task_gates": 8.0,
+   "task_gates_executed": 8.0,
+   "alwaysRun_min_primary": 0.0,
+   "alwaysRun_min_narrow": 0.0
+  }
+ },
+ "minutes": {
+  "primary": {
+   "label": "primary: api architecture tier 80 s + areas; admin test:architecture 31 s",
+   "always_s": {
+    "proxima-api": 80.0,
+    "proxima-admin": 31.0
+   },
+   "C_obs": 1210.5,
+   "C_252": 934.8,
+   "N_before_penalty": 1165.9,
+   "N_alwaysRun": 409.6,
+   "N_areas": 135.0,
+   "N_areas_hits": 54,
+   "whole_removed_by_N": 313.5,
+   "exec_task_gates": 487,
+   "penalty_min": {
+    "optimistic": 33.7,
+    "central": 209.2,
+    "pessimistic": 514.6,
+    "stress": 2108.8
+   },
+   "N_after_penalty": {
+    "optimistic": 1199.6,
+    "central": 1375.1,
+    "pessimistic": 1680.5,
+    "stress": 3274.7
+   },
+   "N_saves_vs_C_obs_net": {
+    "optimistic": 10.9,
+    "central": -164.6,
+    "pessimistic": -470.0,
+    "stress": -2064.2
+   },
+   "N_saves_vs_C_252_net": {
+    "optimistic": -264.8,
+    "central": -440.3,
+    "pessimistic": -745.7,
+    "stress": -2339.9
+   },
+   "penalty_excl_req_py_min": {
+    "optimistic": 22.3,
+    "central": 144.5,
+    "pessimistic": 290.1,
+    "stress": 1206.0
+   },
+   "N_saves_vs_C_252_net_excl_req_py": {
+    "optimistic": -253.4,
+    "central": -375.6,
+    "pessimistic": -521.3,
+    "stress": -1437.2
+   }
+  },
+  "narrow": {
+   "label": "narrow api list 17 s; admin 31 s",
+   "always_s": {
+    "proxima-api": 17.0,
+    "proxima-admin": 31.0
+   },
+   "C_obs": 1210.5,
+   "C_252": 934.8,
+   "N_before_penalty": 902.4,
+   "N_alwaysRun": 146.0,
+   "N_areas": 135.0,
+   "N_areas_hits": 54,
+   "whole_removed_by_N": 313.5,
+   "exec_task_gates": 487,
+   "penalty_min": {
+    "optimistic": 33.7,
+    "central": 209.2,
+    "pessimistic": 514.6,
+    "stress": 2108.8
+   },
+   "N_after_penalty": {
+    "optimistic": 936.1,
+    "central": 1111.6,
+    "pessimistic": 1417.0,
+    "stress": 3011.2
+   },
+   "N_saves_vs_C_obs_net": {
+    "optimistic": 274.5,
+    "central": 99.0,
+    "pessimistic": -206.4,
+    "stress": -1800.7
+   },
+   "N_saves_vs_C_252_net": {
+    "optimistic": -1.3,
+    "central": -176.7,
+    "pessimistic": -482.2,
+    "stress": -2076.4
+   },
+   "penalty_excl_req_py_min": {
+    "optimistic": 22.3,
+    "central": 144.5,
+    "pessimistic": 290.1,
+    "stress": 1206.0
+   },
+   "N_saves_vs_C_252_net_excl_req_py": {
+    "optimistic": 10.1,
+    "central": -112.1,
+    "pessimistic": -257.7,
+    "stress": -1173.6
+   }
+  },
+  "no_areas": {
+   "label": "primary without areas",
+   "always_s": {
+    "proxima-api": 80.0,
+    "proxima-admin": 31.0
+   },
+   "C_obs": 1210.5,
+   "C_252": 934.8,
+   "N_before_penalty": 1030.9,
+   "N_alwaysRun": 409.6,
+   "N_areas": 0.0,
+   "N_areas_hits": 0,
+   "whole_removed_by_N": 313.5,
+   "exec_task_gates": 487,
+   "penalty_min": {
+    "optimistic": 33.7,
+    "central": 209.2,
+    "pessimistic": 514.6,
+    "stress": 2108.8
+   },
+   "N_after_penalty": {
+    "optimistic": 1064.6,
+    "central": 1240.1,
+    "pessimistic": 1545.5,
+    "stress": 3139.7
+   },
+   "N_saves_vs_C_obs_net": {
+    "optimistic": 145.9,
+    "central": -29.5,
+    "pessimistic": -335.0,
+    "stress": -1929.2
+   },
+   "N_saves_vs_C_252_net": {
+    "optimistic": -129.8,
+    "central": -305.3,
+    "pessimistic": -610.7,
+    "stress": -2204.9
+   },
+   "penalty_excl_req_py_min": {
+    "optimistic": 22.3,
+    "central": 144.5,
+    "pessimistic": 290.1,
+    "stress": 1206.0
+   },
+   "N_saves_vs_C_252_net_excl_req_py": {
+    "optimistic": -118.4,
+    "central": -240.6,
+    "pessimistic": -386.3,
+    "stress": -1302.1
+   }
+  },
+  "zero_cost_lower_bound": {
+   "label": "no alwaysRun cost, no areas (lower bound of N minutes)",
+   "always_s": {},
+   "C_obs": 1210.5,
+   "C_252": 934.8,
+   "N_before_penalty": 621.3,
+   "N_alwaysRun": 0.0,
+   "N_areas": 0.0,
+   "N_areas_hits": 0,
+   "whole_removed_by_N": 313.5,
+   "exec_task_gates": 487,
+   "penalty_min": {
+    "optimistic": 33.7,
+    "central": 209.2,
+    "pessimistic": 514.6,
+    "stress": 2108.8
+   },
+   "N_after_penalty": {
+    "optimistic": 655.0,
+    "central": 830.5,
+    "pessimistic": 1135.9,
+    "stress": 2730.1
+   },
+   "N_saves_vs_C_obs_net": {
+    "optimistic": 555.5,
+    "central": 380.0,
+    "pessimistic": 74.6,
+    "stress": -1519.6
+   },
+   "N_saves_vs_C_252_net": {
+    "optimistic": 279.8,
+    "central": 104.3,
+    "pessimistic": -201.1,
+    "stress": -1795.3
+   },
+   "penalty_excl_req_py_min": {
+    "optimistic": 22.3,
+    "central": 144.5,
+    "pessimistic": 290.1,
+    "stress": 1206.0
+   },
+   "N_saves_vs_C_252_net_excl_req_py": {
+    "optimistic": 291.2,
+    "central": 169.0,
+    "pessimistic": 23.3,
+    "stress": -892.5
+   }
+  }
+ },
+ "hindsight_best_case_alwaysRun": {
+  "gates": 65,
+  "caught_best_case": 16,
+  "unknown": 34
+ },
+ "hindsight_best_case_by_class": {
+  "repo_wide_scan_or_contract_spec": 16
+ }
+}

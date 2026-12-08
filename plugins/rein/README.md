@@ -11,21 +11,21 @@ configuration and delegated execution.
 plugins/rein/
 ├── .claude-plugin/plugin.json    name: "rein" -> the /rein:* namespace
 ├── skills/                       /rein:rein-ship · /rein:rein-discover · /rein:rein-plan
-│                                 /rein:rein-audit · /rein:rein-role
+│                                 /rein:rein-audit · /rein:rein-quick
 ├── lib/detect.py                 stack + command resolution (flow.config > task runner > autodetect)
-├── lib/verify.py                 runs resolved commands: ok / failed / not invocable / timeout
-├── lib/gate.py                   0 / 1 / 126 gate decision; review episodes bound to file hashes
-├── lib/plan.py                   openspec and flat tasks.md plans; the `Repo:` field
+├── lib/verify.py                 runs one command: ok / failed / not invocable / timeout; failure excerpts
+├── lib/gate_run.py               which checks a certification requires, in what order, and when to stop
+├── lib/gate.py                   0 / 1 / 126 gate decision; review episodes bound to file hashes and coverage
+├── lib/gate_declared.py          the optional gate.alwaysRun / areas keys, validated
+├── lib/status.py                 `rein status`: what evidence stands for this tree (read-only)
+├── lib/integration_ready.py      integration branch resolution and the integration handoff
+├── lib/plan.py                   tasks.md plans; the `Repo:` field
 ├── lib/plan_check.py             blocks plans with unbacked criteria or bad dependencies
-├── lib/roles.py                  implementer / reviewer profiles sent to workers
 ├── lib/ship.py                   the `rein ship` driver (thin loop around the decision core)
 ├── lib/ship_decide.py            pure decision core: (state, event) -> action
 ├── lib/ship_state.py             .rein/ship/<change>.json: plan tasks -> Orca task / dispatch ids
 ├── lib/orca_client.py            the only module that shells out to `orca`
 ├── lib/quota.py                  reads `orca account list`: implementer choice, brakes, usage delta
-├── lib/migrate_config.py         v1 -> v2 flow.config.json rewrite
-├── lib/token_report.py           per-model token accounting, ledger, baseline
-├── lib/serve.py                  dev-server lifecycle for rendered verification
 ├── bin/rein                      the CLI (see docs/reference.md for every subcommand)
 ├── settings.json                 empty by default (see note)
 ├── ENTRY.md                      small project-adoption template; not auto-injected by the plugin
@@ -54,6 +54,10 @@ A missing export or another `bd` command leaves the hook unchecked, even when it
 ignores the failure. Symlink snapshots fail closed. The adapter handles unqualified `bd`
 calls, not arbitrary hook code or absolute executable paths; it is not a sandbox.
 
+## Upgrading
+
+See [Moving from 2.5.2 to 3.0](../../docs/migration-3.0.md).
+
 ## Local development
 
 Add the marketplace by local path so iterating does not require a push:
@@ -69,7 +73,7 @@ Add the marketplace by local path so iterating does not require a push:
 Check the wiring from inside a consuming project:
 
 ```bash
-"$CLAUDE_PLUGIN_ROOT"/bin/rein doctor
+"$CLAUDE_PLUGIN_ROOT"/bin/rein context .
 ```
 
 Run the tests with `python3 -m unittest discover -s tests -q`.

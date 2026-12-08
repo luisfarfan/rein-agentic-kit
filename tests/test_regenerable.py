@@ -80,10 +80,14 @@ class Regenerable(QuickCloseBase):
         self.generated(path)
         root = self.plan_repo()
         with open(os.path.join(root, "flow.config.json"), "w") as fh:
-            json.dump({"plan": {"source": "openspec"}, "gate": {"regenerable": ["public/config.json"]}}, fh)
+            json.dump({"gate": {"regenerable": ["public/config.json"]}}, fh)
         git(root, "add", "flow.config.json")
         git(root, "commit", "-q", "-m", "cfg")
-        self.state(root, {"api": path})
+        sp = self.state(root, {"api": path})
+        with open(sp) as fh:
+            data = json.load(fh)
+        with open(sp, "w") as fh:
+            json.dump(dict(data, audit_result="approved"), fh)  # rein done removes nothing without an approved audit
         code, _ = self.run_done(root)
         self.assertEqual(code, 0, self.text())
         self.assertNotIn("WARNING", self.text())

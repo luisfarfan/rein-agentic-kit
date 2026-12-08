@@ -1,0 +1,6 @@
+execution finished; Ship audit: none: the run was cancelled (`rein ship <change> --cancel`); cleanup does not grant approval
+kept worktree rein3-quick-canary (/Users/luisfarfan/orca/workspaces/rein3-quick-canary/s6-two): uncommitted changes
+kept worktree rein3-ship-canary (/Users/luisfarfan/orca/workspaces/rein3-ship-canary/s6-two): uncommitted changes
+close tab 'rein ship s6-two', archive the state and drop the mailbox
+closed tab 'rein ship s6-two'
+done: s6-two closed

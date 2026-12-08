@@ -9,7 +9,8 @@ from flow.config.json, per language, or is detected:
 - `pytest`: changed test files, plus tests mapped from each changed module by
   name (`tests/**/test_<module>.py`, preferring a directory that mirrors the
   module's), plus tests that import the module (a grep of its dotted path).
-  They run through `commands.testOne`, `{target}` receiving every file (a flag glued to it is repeated per file).
+  They run through `commands.testOne`, `{target}` receiving every file (a flag glued to it is repeated per file,
+  as for `{tests}` and `{files}` below).
 - `vitest` / `jest`: the runner's own dependency graph (`vitest related --run`,
   `jest --findRelatedTests`) over the changed source files. Detected only when the
   repo's test command (or the package script it names) is exactly one direct
@@ -17,31 +18,33 @@ from flow.config.json, per language, or is detected:
 - a command template with `{tests}` (mapped test files, e.g. sibling
   `*.spec.ts`) or `{files}` (changed source files).
 - `testOne` (detected when only `commands.testOne` is known): mapped test files
-  (sibling `*.spec.*`/`*.test.*`, and the python mapping) through `testOne`.
-- `angular` (opt in): isolated changed specs, or a bounded TypeScript and
-  Angular component resource graph, through the native Angular builder.
-  Unknown inputs, shared setup and provider scope require the full suite.
-  Repos can route larger selections through `commands.testAffected`.
+  (sibling `*.spec.*`/`*.test.*`, the same names under `test/`, `tests/` or `__tests__/`, and the
+  python mapping) through `testOne`.
 - `full` (the default for anything else): the `test` slot.
 
-Nothing selected runs nothing at task level (lint and typecheck still run).
-More than `affectedMax` files, a change to dependencies or test configuration,
+A change of files that are not source (prose, data) selects nothing and runs no test at task level
+(lint and typecheck still run). A changed source file the name mapper finds no test for runs the
+full `test` slot: "no test is affected" would be a guess. More than `affectedMax` files, a change to dependencies or test configuration,
 or a strategy that cannot be applied runs the full `test` slot instead.
+
+"Nothing selected" is an answer only about files the mapper can reason about: Python and JS/TS
+sources, and files that are plainly not code (prose, media). In a stack other than Python or Node
+a changed file outside those (a Rust or Go source, a manifest, a script) runs the full `test` slot:
+the sibling-file convention does not describe where such a stack keeps its tests.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import posixpath
 import re
 import shlex
-import subprocess
 
-import angular_impact
+import gitcmd as _gitcmd
 
 DEFAULT_MAX = 40
-ANGULAR_ITERATION_MAX = 40
 _TARGET_WORD = re.compile(r"(?:--[a-z][a-z0-9-]*=)?\{target\}")
 
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "env", "__pycache__", ".rein", "dist", "build",
@@ -67,7 +70,15 @@ _JS_GLOBAL_RE = re.compile(r"^(package\.json|package-lock\.json|pnpm-lock\.yaml|
 _ALIASES = {"node": ("node", "typescript", "javascript", "ts", "js"), "python": ("python", "py")}
 _EXEC = {"pnpm": "pnpm exec", "yarn": "yarn", "bun": "bunx", "npm": "npx"}
 
-STRATEGIES = ("pytest", "vitest", "jest", "testOne", "angular", "full")
+# Files that plainly are not code: no test can depend on them through the mapper's reasoning. Nothing
+# else outside Python/JS sources qualifies (a manifest, a script or a data file can be a test's input).
+_NON_CODE_EXT = frozenset((".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".org", ".pdf",
+                           ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg",
+                           ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".mov", ".wav"))
+_NON_CODE_NAMES = frozenset(("LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTORS", "CODEOWNERS",
+                             "README", "CHANGELOG", ".GITIGNORE", ".GITATTRIBUTES", ".EDITORCONFIG", ".GITKEEP"))
+_TEST_DIRS = frozenset(("tests", "test", "fixtures", "testdata", "__snapshots__"))
+_MAPPER_BASED = ("pytest", "testOne", "vitest", "jest")
 
 
 def settings(resolved: dict) -> dict:
@@ -168,6 +179,54 @@ def strategy(resolved: dict, base: str = "") -> str:
     return "full"
 
 
+def maps_stack(resolved: dict) -> bool:
+    """Whether this project's tests are the kind the mapper reasons about (Python, Node): there the
+    mapper's answer for any changed file stands as it always has."""
+    return _language(resolved) in _ALIASES
+
+
+def _mappable(path: str) -> bool:
+    """A file the mapper can reason about: a Python or JS/TS source, or one that is plainly not code (and
+    not inside a test, fixture or golden-file directory, where such a file is a test's own data)."""
+    name = posixpath.basename(path)
+    if name.endswith(".py") or name.endswith(_JS_EXT):
+        return True
+    folders = posixpath.dirname(path).split("/")
+    if any(f.lower() in _TEST_DIRS or f.lower().startswith("golden") for f in folders):
+        return False  # a test's input or expected output: prose and media there are data a test reads
+    stem = name.upper().split(".", 1)[0] if not name.startswith(".") else name.upper()
+    return (posixpath.splitext(name)[1].lower() in _NON_CODE_EXT or stem in _NON_CODE_NAMES
+            or stem.startswith(("LICENSE", "LICENCE")))
+
+
+def unmapped(resolved: dict, changed: list) -> list:
+    """The changed files the mapper cannot reason about, for a project whose stack it does not map.
+    Always empty for Python and Node, whose behaviour is unchanged."""
+    if maps_stack(resolved):
+        return []
+    return sorted(p for p in changed if not _mappable(p))
+
+
+def describe(resolved: dict, base: str = "") -> dict:
+    """What the task gate does for this project, from the same decision `compute` makes:
+    `{"strategy", "unmapped": "full" | "selection", "text"}`. `unmapped` is what happens to a changed
+    file the mapper cannot reason about: the whole `test` slot runs ("full"), or the strategy's own
+    selection stands ("selection"). The text is what `rein context` announces."""
+    how = strategy(resolved, base)
+    if how == "full":
+        return {"strategy": how, "unmapped": "full", "text": "the task gate runs the whole suite"}
+    if how in _MAPPER_BASED or "{tests}" in how:
+        if maps_stack(resolved):
+            return {"strategy": how, "unmapped": "selection",
+                    "text": "the task gate runs only the tests the change reaches (%s); a changed source "
+                            "file no test is mapped to runs the whole suite" % how}
+        return {"strategy": how, "unmapped": "full",
+                "text": "the task gate runs the whole suite unless every changed file is Python/JS source or "
+                        "plainly not code (those select only the tests they reach)"}
+    return {"strategy": how, "unmapped": "selection",
+            "text": "the task gate runs the tests the declared strategy selects (%s)" % how}
+
+
 # -- file helpers -------------------------------------------------------------
 
 def _walk_tests(base: str, is_test) -> list:
@@ -224,7 +283,8 @@ def _read(path: str) -> str:
 # -- strategies ---------------------------------------------------------------
 
 def _pytest_targets(base: str, changed: list) -> tuple:
-    """`(targets, full_reason)` for python: full_reason is set when only the full suite will do."""
+    """`(targets, full_reason, orphans)` for python: full_reason is set when only the full suite will do;
+    `orphans` are the changed modules no test is named for and no test imports."""
     tests = _walk_tests(base, _is_py_test)
     test_set = set(tests)
     found = set()
@@ -232,7 +292,7 @@ def _pytest_targets(base: str, changed: list) -> tuple:
     for path in changed:
         name = posixpath.basename(path)
         if _py_global(name):
-            return [], "%s changed: it can affect every test" % path
+            return [], "%s changed: it can affect every test" % path, []
         if not path.endswith(".py"):
             continue
         if name == "conftest.py":
@@ -244,6 +304,7 @@ def _pytest_targets(base: str, changed: list) -> tuple:
                 found.add(path)
             continue
         modules.append(path)
+    reached = set()  # the modules some test is named for, or imports
     for path in modules:
         stem = posixpath.basename(path)[:-3]
         if stem == "__init__":
@@ -256,19 +317,27 @@ def _pytest_targets(base: str, changed: list) -> tuple:
                 return len(src_dirs & set(posixpath.dirname(t).split("/")))
             best = max(score(t) for t in named)
             found.update(t for t in named if score(t) == best)
-    dotted = [d for d in (_dotted(p) for p in modules) if d]
+            reached.add(path)
+    dotted = {p: _dotted(p) for p in modules if _dotted(p)}
     if dotted:
         for t in tests:
-            if t in found:
-                continue
             text = _read(os.path.join(base, t))
-            if any(_imports(text, d) for d in dotted):
+            hits = [p for p, d in dotted.items() if _imports(text, d)]
+            if hits:
                 found.add(t)
-    return sorted(found), ""
+                reached.update(hits)
+    return sorted(found), "", [p for p in modules if p not in reached]
 
 
-def _sibling_tests(base: str, changed: list) -> list:
-    found = set()
+_TEST_ROOTS = ("test", "tests", "__tests__")
+
+
+def _sibling_tests(base: str, changed: list) -> tuple:
+    """`(test files, orphans)`: each changed test file, and for each changed source file the tests named for
+    it: next to it (`x.spec.ts`, `x.test.js`, `test_x.py`, `__tests__/x.test.js`) or under a top-level
+    `test/`, `tests/` or `__tests__/` (flat, or mirroring the path below `src/`). `orphans` are the changed
+    source files none was found for."""
+    found, orphans = set(), []
     for path in changed:
         name = posixpath.basename(path)
         if _is_js_test(name) or _is_py_test(name):
@@ -279,11 +348,17 @@ def _sibling_tests(base: str, changed: list) -> list:
         stem, dot, ext = name.rpartition(".")
         if not dot:
             continue
-        for candidate in ("%s.spec.%s" % (stem, ext), "%s.test.%s" % (stem, ext), "test_%s.%s" % (stem, ext)):
-            rel = posixpath.join(directory, candidate) if directory else candidate
-            if os.path.isfile(os.path.join(base, rel)):
-                found.add(rel)
-    return sorted(found)
+        names = ("%s.spec.%s" % (stem, ext), "%s.test.%s" % (stem, ext), "test_%s.%s" % (stem, ext))
+        below = directory.split("/", 1)[1] if directory.startswith("src/") else ("" if directory == "src" else directory)
+        folders = [directory, posixpath.join(directory, "__tests__")]
+        for top in _TEST_ROOTS:
+            folders += [top, posixpath.join(top, below)]
+        mine = {posixpath.normpath(posixpath.join(folder, candidate)) for folder in folders for candidate in names}
+        mine = {rel for rel in mine if os.path.isfile(os.path.join(base, rel))}
+        found.update(mine)
+        if not mine and (name.endswith(".py") or name.endswith(_JS_EXT)):
+            orphans.append(path)
+    return sorted(found), orphans
 
 
 def _js_sources(base: str, changed: list) -> tuple:
@@ -365,26 +440,26 @@ def _quoted_segments(word: str) -> list:
     return segments
 
 
-def _is_script(word: str) -> bool:
-    """`{target}` sits in a quoted string that holds more than the placeholder and flag-like glue:
+def _is_script(word: str, placeholder: str) -> bool:
+    """The placeholder sits in a quoted string that holds more than itself and flag-like glue:
     a script (`sh -c 'pytest {target}'`), one argument whatever the number of files."""
-    return any("{target}" in seg and re.search(r"\s", seg.replace("{target}", ""))
+    return any(placeholder in seg and re.search(r"\s", seg.replace(placeholder, ""))
                for seg in _quoted_segments(word))
 
 
-def _fill(word: str, value: str, prequoted: bool = False) -> str:
-    """`word` with `{target}` replaced by `value`, escaped for the quoting it sits in. `value` is a
+def _fill(word: str, placeholder: str, value: str, prequoted: bool = False) -> str:
+    """`word` with the placeholder replaced by `value`, escaped for the quoting it sits in. `value` is a
     path, or with `prequoted` text already quoted for a shell (several paths for a script)."""
     out, quote, i = [], None, 0
     while i < len(word):
-        if word.startswith("{target}", i):
+        if word.startswith(placeholder, i):
             if quote == "'":
                 out.append(value.replace("'", "'\\''"))
             elif quote == '"':
                 out.append(re.sub(r'(["\\$`])', r"\\\1", value))
             else:
                 out.append(value if prequoted else shlex.quote(value))
-            i += len("{target}")
+            i += len(placeholder)
             continue
         c = word[i]
         if quote:
@@ -415,7 +490,7 @@ def _escape(text: str, quote: str) -> str:
     return text.replace("'", "'\\''") if quote == "'" else re.sub(r'(["\\$`])', r"\\\1", text)
 
 
-def _expand_script(word: str, targets: list) -> str:
+def _expand_script(word: str, placeholder: str, items: list) -> str:
     """A word with a quoted script (`sh -c 'ng test --include={target}'`): each script that holds the
     placeholder beside other words is expanded as a command line of its own (so a glued flag repeats,
     a loose placeholder joins), then quoted again for the quote around it."""
@@ -427,8 +502,8 @@ def _expand_script(word: str, targets: list) -> str:
             while j < len(word) and word[j] != c:
                 j += 2 if (c == '"' and word[j] == "\\") else 1
             content = word[i + 1:j]
-            if "{target}" in content and re.search(r"\s", content.replace("{target}", "")):
-                inner = expand_target(_unescape(content, c), targets)
+            if placeholder in content and re.search(r"\s", content.replace(placeholder, "")):
+                inner = expand(_unescape(content, c), placeholder, items)
                 out.append(c + _escape(inner, c) + c)
             else:
                 out.append(word[i:j + 1])
@@ -441,28 +516,28 @@ def _expand_script(word: str, targets: list) -> str:
             while j < len(word) and word[j] not in "'\"\\":
                 j += 1
             chunk = word[i:j]
-            out.append(_fill(chunk, _quoted(targets), prequoted=True) if "{target}" in chunk else chunk)
+            out.append(_fill(chunk, placeholder, _quoted(items), prequoted=True) if placeholder in chunk else chunk)
             i = j
     return "".join(out)
 
 
-def expand_target(template: str, targets: list) -> str:
-    """`template` with its `{target}` given every file, judged per shell word. A word that is just
-    `{target}` becomes the files joined by spaces (`pytest -q a b`); a word that carries it glued to
-    something (`--include={target}`, `--include="{target}"`) is repeated whole per file, each file
-    escaped for the quoting around it; one inside a quoted script (`sh -c 'pytest {target}'`) is
-    replaced there once by all the files. Operators (`;`, `&&`, `|`...) and every other word stay as
+def expand(template: str, placeholder: str, items: list) -> str:
+    """`template` with `placeholder` (`{target}`, `{tests}` or `{files}`) given every item, judged per shell
+    word. A word that is just the placeholder becomes the items joined by spaces (`pytest -q a b`); a word
+    that carries it glued to something (`--include={tests}`, `--include="{tests}"`) is repeated whole per
+    item, each escaped for the quoting around it; one inside a quoted script (`sh -c 'pytest {target}'`)
+    is replaced there once by all the items. Operators (`;`, `&&`, `|`...) and every other word stay as
     written."""
     out = []
     for text, is_word in _shell_words(template):
-        if not is_word or "{target}" not in text:
+        if not is_word or placeholder not in text:
             out.append(text)
-        elif text == "{target}":
-            out.append(_quoted(targets))
-        elif _is_script(text):  # one script argument: the script is expanded as a command of its own
-            out.append(_expand_script(text, targets))
+        elif text == placeholder:
+            out.append(_quoted(items))
+        elif _is_script(text, placeholder):  # one script argument: the script is expanded as a command of its own
+            out.append(_expand_script(text, placeholder, items))
         else:
-            out.append(" ".join(_fill(text, t) for t in targets))
+            out.append(" ".join(_fill(text, placeholder, item) for item in items))
     return "".join(out)
 
 
@@ -472,6 +547,19 @@ def split_target_template(template: str) -> tuple[str, str] | None:
     if before and _TARGET_WORD.fullmatch(word):
         return before + sep, word[:-len("{target}")]
     return None
+
+
+def _mapped(base: str, changed: list) -> tuple:
+    """`(targets, full_reason, orphans)` of the name mapper: sibling and test-folder files, plus the python
+    mapping for `.py` files. A source file is an orphan only when neither finds it a test."""
+    targets, orphans = _sibling_tests(base, changed)
+    if any(p.endswith(".py") for p in changed):
+        py, why, py_orphans = _pytest_targets(base, changed)
+        if why:
+            return [], why, []
+        targets = sorted(set(targets) | set(py))
+        orphans = [p for p in orphans if not p.endswith(".py") or p in py_orphans]
+    return targets, "", orphans
 
 
 def _relative(changed: list, sub: str) -> list:
@@ -510,52 +598,29 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
         out.update(mode="run", command=command, configured=configured)
         return out
 
+    def orphaned(orphans):
+        """A changed source file no test is mapped to: "no test is affected" would be a guess."""
+        if orphans:
+            return full("%d changed source file(s) no test is mapped to (%s%s): the whole test command runs"
+                        % (len(orphans), ", ".join(orphans[:5]), ", ..." if len(orphans) > 5 else ""))
+        return None
+
     if how == "full":
         return full("no affected-test strategy for this repo (gate.affected)")
-    if how == "angular":
-        one = commands.get("testOne") or ""
-        if "{target}" not in one or len(rel) != len(changed):
-            return full("Angular test target or paths outside the configured project are uncertain")
-        if len(rel) > min(DEFAULT_MAX, cap):
-            return full("Angular change exceeds the input limit (%d paths)" % min(DEFAULT_MAX, cap))
-        if not rel:
-            return run([], "", one)
-        if sub:
-            return full("Angular source impact currently requires a workspace-root project")
-        targets, why, evidence = angular_impact.source_targets(base, rel, base_ref)
-        if why:
-            return full(why)
-        out["reason"] = evidence
-        gate = resolved.get("gate")
-        gate = gate if isinstance(gate, dict) else {}
-        broad = commands.get("testAffected")
-        if broad or "angularIterationMax" in gate:
-            limit = gate.get("angularIterationMax", ANGULAR_ITERATION_MAX)
-            if type(limit) is not int or limit < 1:
-                return full("gate.angularIterationMax must be a positive integer")
-            if limit < len(targets) <= cap:
-                if (not isinstance(broad, str) or _has_shell_syntax(broad)
-                        or broad.count("{target}") != 1
-                        or not split_target_template(broad.strip())
-                        or broad.strip() in (one.strip(), (commands.get("test") or "").strip())):
-                    return full("large Angular selection needs a separate commands.testAffected ending in {target}")
-                one = broad
-                out["reason"] += "; using the larger affected-test command (over %d specs)" % limit
-        return run(targets, expand_target(one, targets), one)
+    if how in _MAPPER_BASED or "{tests}" in how:
+        odd = unmapped(resolved, rel)
+        if odd:
+            return full("%d changed file(s) the affected-test mapper cannot map to a test (%s%s): "
+                        "the whole test command runs" % (len(odd), ", ".join(odd[:5]),
+                                                         ", ..." if len(odd) > 5 else ""))
     if how in ("pytest", "testOne"):
         one = commands.get("testOne") or ""
         if "{target}" not in one:
             return full("commands.testOne with {target} is not configured")
-        if how == "pytest":
-            targets, why = _pytest_targets(base, rel)
-        else:
-            targets, why = _sibling_tests(base, rel), ""
-            if any(p.endswith(".py") for p in rel):
-                py, why = _pytest_targets(base, rel)
-                targets = sorted(set(targets) | set(py))
+        targets, why, orphans = _pytest_targets(base, rel) if how == "pytest" else _mapped(base, rel)
         if why:
             return full(why)
-        return run(targets, expand_target(one, targets), one)
+        return orphaned(orphans) or run(targets, expand(one, "{target}", targets), one)
     if how in ("vitest", "jest"):
         sources, why = _js_sources(base, rel)
         if why:
@@ -565,30 +630,24 @@ def compute(root: str, resolved: dict, changed: list, *, base_ref: str = "") -> 
             template = "%s%s vitest related --run {files}" % (prefix, runner)
         else:
             template = "%s%s jest --findRelatedTests {files}" % (prefix, runner)
-        return run(sources, template.replace("{files}", _quoted(sources)), template)
+        return run(sources, expand(template, "{files}", sources), template)
     if "{tests}" in how or "{files}" in how:
         if "{tests}" in how:
-            targets = _sibling_tests(base, rel)
-            if any(p.endswith(".py") for p in rel):
-                py, why = _pytest_targets(base, rel)
-                if why:
-                    return full(why)
-                targets = sorted(set(targets) | set(py))
-            return run(targets, how.replace("{tests}", _quoted(targets)), how)
+            targets, why, orphans = _mapped(base, rel)
+            if why:
+                return full(why)
+            return orphaned(orphans) or run(targets, expand(how, "{tests}", targets), how)
         if any(not os.path.isfile(os.path.join(base, path)) for path in rel):
             return full("the affected-test command cannot represent removed or missing paths")
-        return run(rel, how.replace("{files}", _quoted(rel)), how)
+        return run(rel, expand(how, "{files}", rel), how)
     return full("unknown gate.affected strategy %r" % how)
 
 
 def _git_lines(root: str, *args: str) -> list:
-    try:
-        proc = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
-    except OSError as exc:
-        raise RuntimeError("git could not run: %s" % exc)
-    if proc.returncode != 0:
-        raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or "git %s failed" % args[0])
-    return [line for line in proc.stdout.splitlines() if line.strip()]
+    code, text = _gitcmd.run(root, *args)
+    if code != 0:
+        raise RuntimeError("git %s failed (exit %d)" % (args[0], code))
+    return [line for line in text.splitlines() if line.strip()]
 
 
 def changed_files(root: str, base: str) -> list:
@@ -598,4 +657,41 @@ def changed_files(root: str, base: str) -> list:
     found = set(_git_lines(root, "diff", "--no-renames", "--name-only", "%s...HEAD" % base))
     found.update(_git_lines(root, "diff", "--no-renames", "--name-only", "HEAD"))
     found.update(_git_lines(root, "ls-files", "--others", "--exclude-standard"))
+    found.update(hidden_edits(root))
     return sorted(f for f in found if not f.startswith(".rein/"))
+
+
+def hidden_edits(root: str) -> list:
+    """Tracked files git was told not to look at (`update-index --assume-unchanged`, `--skip-worktree`) whose
+    content is not what the index holds: no diff shows such an edit, so it is read here."""
+    out = []
+    code, raw = _gitcmd.run(root, "ls-files", "-v", "-z")
+    if code != 0:
+        raise RuntimeError("git ls-files failed (exit %d)" % code)
+    # A sparse checkout marks every file it leaves out skip-worktree: absent there is not a deletion.
+    sparse = _gitcmd.run(root, "config", "--bool", "core.sparseCheckout")[1].strip() == "true"
+    flagged = [(e[:1], e[2:]) for e in raw.split("\0") if e[2:] and (e[:1].islower() or e[:1] == "S")]
+    index = {}  # read once, by exact name: a pathspec would read `a?.py` as a pattern
+    if flagged:
+        for line in _gitcmd.run(root, "ls-files", "--stage", "-z")[1].split("\0"):
+            meta, _, path = line.partition("\t")
+            if path:
+                index[path] = meta.split()[:2]
+    for tag, name in flagged:
+        present = os.path.lexists(os.path.join(root, name))
+        if not present and sparse and tag in ("S", "s"):
+            continue
+        path = os.path.join(root, name)
+        mode, held = (index.get(name, []) + ["", ""])[:2]
+        if not present or not held:
+            out.append(name)
+        elif os.path.islink(path) or mode == "120000":  # a link is its text, never what it points at
+            text = os.fsencode(os.readlink(path)) if os.path.islink(path) else None
+            if text is None or mode != "120000" or hashlib.sha1(b"blob %d\0" % len(text) + text).hexdigest() != held:
+                out.append(name)
+        elif not os.path.isfile(path):  # a FIFO, a device, a directory where the file was
+            out.append(name)
+        elif (mode == "100755") != bool(os.stat(path).st_mode & 0o111) or (
+                _gitcmd.run(root, "hash-object", "--", "./" + name)[1].strip() != held):
+            out.append(name)
+    return out

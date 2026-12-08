@@ -1,11 +1,8 @@
 """`decide_gate`: did the configured commands PASS -- not "could they be invoked".
 
-`rein verify` already answers invocability and exits 0 when everything could be
-invoked, which means a suite that ran and failed exits 0 there. That is correct
-for a precheck and unusable as a gate, so this is the other verdict over the
-same report.
+A suite that ran and failed was invoked fine and is red; a command that could not run is a setup problem.
 
-Every case below is a shape that actually occurs in `verify_commands` output.
+Every case below is a shape that actually occurs in `gate_run.run_steps` output.
 """
 
 from __future__ import annotations
@@ -43,7 +40,7 @@ class DecideGateTestCase(unittest.TestCase):
     # -- red: it ran and the code is wrong --------------------------------
 
     def test_a_failing_test_is_red_not_green(self):
-        """The exact case `rein verify` reports as exit 0."""
+        """A suite that ran and failed was invoked fine: the code is wrong."""
         d = gate.decide_gate(_report(test=_slot("failed", 1)))
         self.assertEqual(d["decision"], gate.GATE_RED)
         self.assertEqual(d["exit"], 1)
@@ -108,7 +105,7 @@ class DecideGateTestCase(unittest.TestCase):
         self.assertIn("testOne [inconclusive]", d["ignored"])
 
     def test_serve_is_never_a_gate(self):
-        """A dev server never runs to completion; verify reports it skipped."""
+        """A dev server never runs to completion; the gate reports it skipped."""
         d = gate.decide_gate(_report(test=_slot("ok"), serve=_slot("skipped")))
         self.assertEqual(d["exit"], 0)
 

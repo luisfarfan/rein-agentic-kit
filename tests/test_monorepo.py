@@ -260,7 +260,7 @@ class TestPlainRepoUnaffected(unittest.TestCase):
     """A single-project repo must produce byte-identical output to today."""
 
     def test_no_subprojects_key(self):
-        with Project({"pyproject.toml": "[tool.ruff]\n", "uv.lock": ""}) as root:
+        with Project({"pyproject.toml": "[tool.ruff]\n[tool.pytest.ini_options]\n", "uv.lock": ""}) as root:
             r = detect.resolve(root)
         self.assertNotIn("subprojects", r)
         self.assertEqual(r["stack"], "python")

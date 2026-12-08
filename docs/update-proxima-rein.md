@@ -29,7 +29,7 @@ mecanismo de adopción. Revisar el estado actual antes de aplicar estos pasos.
 
    `cp -RL` materializa las referencias internas de documentación con los bytes
    del mismo commit, como ya hace el snapshot actual del consumidor. Confirmar
-   que incluye `NATIVE-CLOSURE.md`, los dos manifests, el CLI, las siete skills y
+   que incluye los dos manifests, el CLI, las siete skills y
    las bibliotecas. Revisar el árbol temporal antes de sustituir la fuente
    gobernada `skills/tools/rein/` en el cambio de Engineering. No editar su runtime
    a mano ni sobrescribir modificaciones locales.

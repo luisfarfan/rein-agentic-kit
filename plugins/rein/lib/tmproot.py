@@ -1,8 +1,8 @@
-"""A plan root in a temporary directory loses its `.rein/` state when the machine restarts.
+"""A plan root in a temporary directory is deleted when the machine restarts.
 
-`rein ship` keeps its state, gate log and the owner's answers under `<root>/.rein/`, and the
-review artifacts of a plan next to it; a root under /tmp, /private/tmp, /var/folders or $TMPDIR
-(a planning session's scratch checkout) is cleaned on reboot, and every earlier ship there is gone.
+`rein ship` keeps its state outside the checkout, but keyed by the plan root's path, and the plan,
+its review artifacts and often its worktrees live there; a root under /tmp, /private/tmp, /var/folders
+or $TMPDIR (a planning session's scratch checkout) is cleaned on reboot, and the run cannot be resumed.
 """
 
 from __future__ import annotations
@@ -38,5 +38,5 @@ def warning(path: str) -> str:
     root = temp_root(path)
     if not root:
         return ""
-    return ("%s is under the temporary directory %s: its .rein/ state (ship runs, gate logs, answers) "
+    return ("%s is under the temporary directory %s: the plan (and a run that could resume from it) "
             "is lost when the machine restarts" % (os.path.abspath(path), root))

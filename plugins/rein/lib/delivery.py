@@ -3,16 +3,13 @@
 implemented -> reviewed -> queued -> verifying -> integrated -> published
 
 `implemented`: every task is done. `reviewed`: the independent audit approved it. `queued`: the
-project's integration queue accepted it (`gate.integrationReady enqueue`). `verifying` / `integrated`
+project's integration queue accepted it (`gate.certifier` `enqueue`). `verifying` / `integrated`
 come only from the queue's own `status` verb, or -- when the queue cannot say (exit 78, no handoff)
 -- from the change's commits being in origin/<integration branch>. `published` only when the
 project's status reports it. An approval or a queue entry is never shown as integrated.
 """
 
 from __future__ import annotations
-
-import json
-import os
 
 import integration_ready as _ready
 
@@ -53,19 +50,11 @@ def from_status(payload: dict) -> tuple:
     return _FROM_STATUS.get(queue_state, ""), "; ".join(parts)
 
 
-def configured_branch(path: str) -> str:
-    """`gate.integrationBranch` of the checkout's flow.config.json, else develop."""
-    try:
-        with open(os.path.join(path or "", "flow.config.json"), encoding="utf-8") as fh:
-            return _ready.integration_branch(json.load(fh))
-    except (OSError, ValueError):
-        return _ready.DEFAULT_BRANCH
-
-
 def repo_delivery(path: str, head: str, base: str, change: str, floor: str) -> tuple:
     """`(state, detail)` of one repo of a change. `base` is the exact base it was handed off on ("" when
     it was not); `floor` is what the run itself established (implemented, reviewed or queued)."""
-    branch = configured_branch(path)
+    decided = _ready.resolve_branch(path or "", with_ref=False)
+    branch = decided["name"]
     why = ""
     if base:
         payload, status_branch, why = _ready.status(path, base, change)
@@ -76,6 +65,8 @@ def repo_delivery(path: str, head: str, base: str, change: str, floor: str) -> t
                 return (state if rank(state) >= rank(floor) else floor), detail
             why = detail  # the queue does not hold it: never queued on its word, ancestry may still prove it
     found, proof = _ready.contains(path, head, branch)
+    if not branch:
+        proof = "no integration branch: %s" % decided["reason"]
     if found:
         return "integrated", "ancestry: %s" % proof
     detail = "%s%s" % ("status unavailable (%s); " % why if base else "", proof)

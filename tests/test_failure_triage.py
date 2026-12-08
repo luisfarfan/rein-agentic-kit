@@ -7,6 +7,7 @@ and 74% of the test failures handed to a retry carried ANSI colour codes.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import unittest
@@ -24,8 +25,8 @@ from test_ship_decide import CFG, ship, task  # noqa: E402
 OUTSIDE = ("Rein's guard rejected the change:\n- it wrote outside its worktree, in /Users/me/proxima-admin: "
            "new commit(s) (HEAD 7dae450b -> c9e82ba3): c9e82ba32ecb; a worker may only write inside its "
            "worktree -- revert that (if you changed it yourself meanwhile, retry)")
-HOOK = ("Rein's guard rejected the change:\n- commit 1690555e 'feat: x' passes its pre-commit hook only after "
-        "the hook rewrites .beads/issues.jsonl -- the commit as made does not; amend it with the hook's fix")
+HOOK = ("Rein's guard rejected the change:\n- commit 1690555e 'feat: x' does not pass the repo's commit-msg hook (exit 1)"
+        ": subject may not be empty; amend its message, never bypass the hook")
 NG = ("test [failed] exit=1 $ pnpm exec ng test --watch=false\n"
       "\x1b[33m▲ \x1b[43;33m[\x1b[43;30mWARNING\x1b[43;33m]\x1b[0m NG8107: optional chain\n"
       "\x1b[31m×\x1b[39m no se presenta en una pantalla (6ms)\n"

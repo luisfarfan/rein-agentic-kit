@@ -9,6 +9,7 @@ any more is cancelled (its process group killed).
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -95,7 +96,7 @@ class TestTheLoopKeepsGoing(ShipCase):
         api_gate_running, admin_gated = threading.Event(), threading.Event()
         order = []
 
-        def gates(path, unit_only, timeout=None, tier="", **kw):
+        def gates(path, timeout=None, tier="", **kw):
             if tier != "task":
                 return 0, "ok"
             if path.endswith("proxima-api"):
@@ -119,7 +120,7 @@ class TestTheLoopKeepsGoing(ShipCase):
         release = threading.Event()
         seen = {}
 
-        def gates(path, unit_only, timeout=None, tier="", **kw):
+        def gates(path, timeout=None, tier="", **kw):
             if tier == "task" and path.endswith("proxima-api"):
                 # Returns only once the owner's answer was relayed: the loop kept going meanwhile.
                 seen["relayed while gating"] = release.wait(10)
@@ -182,7 +183,7 @@ class TestTheDriverCancelsAGateNobodyNeeds(ShipCase):
         self.write_plan(TWO_REPOS.split("- [ ] T002")[0])
         cancelled = threading.Event()
 
-        def gates(path, unit_only, timeout=None, tier="", cancel=None, **kw):
+        def gates(path, timeout=None, tier="", cancel=None, **kw):
             if tier == "task":
                 if cancel.wait(20):
                     cancelled.set()
@@ -210,7 +211,7 @@ class TestCancelKillsTheProcess(unittest.TestCase):
         cancel = threading.Event()
         threading.Timer(1.0, cancel.set).start()
         started = time.monotonic()
-        code, out = ship.default_gate_runner(tmp, True, 60, cancel=cancel)
+        code, out = ship.default_gate_runner(tmp, 60, cancel=cancel)
         self.assertEqual(code, 126)
         self.assertIn("cancelled", out)
         self.assertLess(time.monotonic() - started, 15)

@@ -1,0 +1,357 @@
+{
+ "audit_allowed": [
+  [
+   "claude",
+   "sonnet"
+  ]
+ ],
+ "audit_base": "61126887559435d2b35cf7ec29c48500beee71a5",
+ "audit_basis": "normal:preferred",
+ "audit_dispatch": "",
+ "audit_excluded": [],
+ "audit_guard_before": {
+  "bases": {
+   "/Users/luisfarfan/orca/workspaces/rein3-ship-canary/s7-kill": "origin/main"
+  },
+  "config": {
+   "/Users/luisfarfan/orca/workspaces/rein3-ship-canary/s7-kill": {
+    "files": {},
+    "patterns": [
+     "flow.config.json",
+     "conftest.py",
+     "*/conftest.py",
+     "pytest.ini",
+     "*/pytest.ini",
+     "tox.ini",
+     "*/tox.ini",
+     "vitest.config.*",
+     "*/vitest.config.*",
+     "jest.config.*",
+     "*/jest.config.*",
+     "playwright.config.*",
+     "*/playwright.config.*",
+     "karma.conf.*",
+     "*/karma.conf.*"
+    ]
+   }
+  },
+  "outside": {
+   "/Users/luisfarfan/Developer/sandbox/rein3-ship-canary": {
+    "head": "61126887559435d2b35cf7ec29c48500beee71a5",
+    "paths": {
+     ".rein/ship/archive/alpha.gates.jsonl": "c82709757de6ad8603eabb560ceff4e9c7b763a9",
+     ".rein/ship/archive/alpha.json": "a282fb9376fcf1e2159a83510032563bd3bb7db1",
+     ".rein/ship/beta.json": "61191dfa2fb39c87c77135c14761bee5253bdba0"
+    },
+    "refs": [
+     "3b1a142da4e7cfaa5847eebaa16da9a520d05ed8",
+     "61126887559435d2b35cf7ec29c48500beee71a5",
+     "add9239a956a68d38e17e6c6a7e990acaacc5e6d",
+     "c6e7f1c123a42cc51b2fae59b31ecb78f52673f7"
+    ]
+   }
+  }
+ },
+ "audit_guard_held": {},
+ "audit_identity": "reported",
+ "audit_observed": {
+  "dispatch": "ctx_55ca461b7d68",
+  "episode": "/Users/luisfarfan/orca/workspaces/rein3-ship-canary/s7-kill/.rein/reviews/20261207T191018Z-s7-kill/episode.json",
+  "reviewed_state_hash": "1adff92e2a9ba9d6fc79ca9546ada9ecb508f6645e424c7ea5f13da0d1488883",
+  "reviewer": "audit-829ad6caaf26448b",
+  "verdict": "APPROVED"
+ },
+ "audit_requested": "claude/sonnet",
+ "audit_result": "approved",
+ "audit_reviewed": true,
+ "audit_root": "/Users/luisfarfan/orca/workspaces/rein3-ship-canary/s7-kill",
+ "audit_rounds": 0,
+ "audit_start_basis": "normal:preferred",
+ "audit_started_at": 0.0,
+ "audit_starting": "",
+ "audit_strict": true,
+ "audit_token": "(redacted)",
+ "certification_deferred": {},
+ "change": "s7-kill",
+ "change_bases": {
+  "rein3-ship-canary": "61126887559435d2b35cf7ec29c48500beee71a5"
+ },
+ "changed_files": [
+  "rein3-ship-canary/calc/dates.py",
+  "rein3-ship-canary/tests/test_dates.py"
+ ],
+ "deferred_unrun": {},
+ "delivery": "reviewed",
+ "delivery_heads": {
+  "rein3-ship-canary": "add9239a956a68d38e17e6c6a7e990acaacc5e6d"
+ },
+ "delivery_repos": {
+  "rein3-ship-canary": {
+   "detail": "approved; no integration handoff",
+   "state": "reviewed"
+  }
+ },
+ "driver_pid": 36852,
+ "extra_audit_rounds": 0,
+ "fix_round_base": {},
+ "gates": {},
+ "implementer_agents": [
+  "claude"
+ ],
+ "integration_bases": {},
+ "launched_agents": [
+  "claude"
+ ],
+ "owner_decisions": [],
+ "paused": false,
+ "pending_changed_files": [],
+ "pending_findings": [],
+ "pending_gates": [],
+ "pending_verdict": {},
+ "phase": "done",
+ "plan_path": "/Users/luisfarfan/Developer/sandbox/rein3-ship-canary/plans/s7-kill.md",
+ "previous_blocking": [],
+ "quota_before": {
+  "claude": {
+   "_observation_age_seconds": 121.09656691551208,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": "max_20x",
+    "session": [
+     null,
+     null
+    ],
+    "weekly": [
+     10080,
+     1797271199918
+    ]
+   },
+   "session": null,
+   "weekly": 7
+  },
+  "codex": {
+   "_observation_age_seconds": 120.05056691169739,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": "plus",
+    "session": [
+     300,
+     1796677607000
+    ],
+    "weekly": [
+     10080,
+     1797036768000
+    ]
+   },
+   "session": 3,
+   "weekly": 32
+  },
+  "cursor": {
+   "_observation_age_seconds": 121.30656695365906,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": null,
+    "session": [
+     null,
+     null
+    ],
+    "weekly": [
+     null,
+     null
+    ]
+   },
+   "_quota_unusable": "usage is unknown",
+   "session": null,
+   "weekly": null
+  },
+  "grok": {
+   "_observation_age_seconds": 121.3205668926239,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": null,
+    "session": [
+     null,
+     null
+    ],
+    "weekly": [
+     null,
+     null
+    ]
+   },
+   "_quota_unusable": "usage is unknown",
+   "session": null,
+   "weekly": null
+  },
+  "kimi": {
+   "_observation_age_seconds": 121.31056690216064,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": null,
+    "session": [
+     null,
+     null
+    ],
+    "weekly": [
+     null,
+     null
+    ]
+   },
+   "_quota_unusable": "usage is unknown",
+   "session": null,
+   "weekly": null
+  },
+  "minimax": {
+   "_observation_age_seconds": 121.31756687164307,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": null,
+    "session": [
+     null,
+     null
+    ],
+    "weekly": [
+     null,
+     null
+    ]
+   },
+   "_quota_unusable": "usage is unknown",
+   "session": null,
+   "weekly": null
+  },
+  "muse": {
+   "_observation_age_seconds": 121.30956697463989,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": null,
+    "session": [
+     null,
+     null
+    ],
+    "weekly": [
+     null,
+     null
+    ]
+   },
+   "_quota_unusable": "usage is unknown",
+   "session": null,
+   "weekly": null
+  },
+  "opencodeGo": {
+   "_observation_age_seconds": 121.30756688117981,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": null,
+    "session": [
+     null,
+     null
+    ],
+    "weekly": [
+     null,
+     null
+    ]
+   },
+   "_quota_unusable": "usage is unknown",
+   "session": null,
+   "weekly": null
+  },
+  "zcode": {
+   "_observation_age_seconds": 121.3205668926239,
+   "_quota_checked": true,
+   "_quota_epoch": {
+    "plan": null,
+    "session": [
+     null,
+     null
+    ],
+    "weekly": [
+     null,
+     null
+    ]
+   },
+   "_quota_unusable": "usage is unknown",
+   "session": null,
+   "weekly": null
+  }
+ },
+ "reinVersion": "3.0.0.dev0",
+ "repo_gate_fails": {},
+ "repo_gate_reds": {},
+ "repo_gates": {
+  "rein3-ship-canary": "passed"
+ },
+ "repo_rechecked": [],
+ "run_id": "run_452ec4c8b5fb",
+ "tasks": {
+  "T001": {
+   "active": true,
+   "agent": "claude",
+   "allowed": [
+    [
+     "claude",
+     "sonnet"
+    ]
+   ],
+   "attempts": 0,
+   "audit_findings": "",
+   "check_blocked": "",
+   "check_retries": 0,
+   "deferred": [],
+   "deps": [],
+   "dispatch_id": "",
+   "dispatches": 1,
+   "failure_sig": "",
+   "gate": "",
+   "gate_base": "61126887559435d2b35cf7ec29c48500beee71a5",
+   "gate_config": false,
+   "human_review": false,
+   "id": "T001",
+   "identity": "reported",
+   "last_failure": "",
+   "launch_head": "61126887559435d2b35cf7ec29c48500beee71a5",
+   "launched_at": 1796670466.638625,
+   "model": "sonnet",
+   "orca_deps": [],
+   "orca_task_id": "task_6ec5634de49b",
+   "outside_before": {
+    "/Users/luisfarfan/Developer/sandbox/rein3-ship-canary": {
+     "head": "61126887559435d2b35cf7ec29c48500beee71a5",
+     "paths": {
+      ".rein/ship/archive/alpha.gates.jsonl": "c82709757de6ad8603eabb560ceff4e9c7b763a9",
+      ".rein/ship/archive/alpha.json": "a282fb9376fcf1e2159a83510032563bd3bb7db1",
+      ".rein/ship/beta.json": "61191dfa2fb39c87c77135c14761bee5253bdba0"
+     },
+     "refs": [
+      "3b1a142da4e7cfaa5847eebaa16da9a520d05ed8",
+      "61126887559435d2b35cf7ec29c48500beee71a5",
+      "c6e7f1c123a42cc51b2fae59b31ecb78f52673f7"
+     ]
+    }
+   },
+   "outside_held": {},
+   "own_ignore": [],
+   "rechecked": false,
+   "refused": "",
+   "repo": "rein3-ship-canary",
+   "requested": "claude/sonnet",
+   "stall_answered": "",
+   "started_at": 1796670596.538722,
+   "starting": "",
+   "status": "done",
+   "stop_unconfirmed": "",
+   "strict": true,
+   "touched": [
+    "calc/dates.py",
+    "tests/test_dates.py"
+   ],
+   "type": "implementation",
+   "verification": "`python3 -m unittest tests.test_dates`",
+   "verifications": []
+  }
+ },
+ "worktree_paths": {
+  "rein3-ship-canary": "/Users/luisfarfan/orca/workspaces/rein3-ship-canary/s7-kill"
+ },
+ "worktrees": {
+  "rein3-ship-canary": "1ff7749d-ddcb-434d-9644-aa53d9448ab2::/Users/luisfarfan/orca/workspaces/rein3-ship-canary/s7-kill"
+ }
+}

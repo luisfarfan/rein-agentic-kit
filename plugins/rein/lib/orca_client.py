@@ -284,7 +284,7 @@ class OrcaClient:
             "worktree", "create", "--repo", repo, "--name", name, "--base-branch", base,
             "--agent", agent, "--model", model, "--prompt", prompt,
             # A chat surface has no terminal handle, so the owner's answers,
-            # the "listo" and `rein quick resend` could never reach the agent.
+            # the "listo" and `rein quick answer` could never reach the agent.
             "--surface", "terminal",
             "--setup", "run", "--activate", "--no-parent",  # a quick task is not the caller's child
         ]
@@ -470,6 +470,19 @@ def terminal_handle_of(terminal_create_result: dict) -> str:
 def terminals_of(terminal_list_result: dict) -> list:
     items = _dict(terminal_list_result).get("terminals")
     return [t for t in items if isinstance(t, dict)] if isinstance(items, list) else []
+
+
+def terminals_in(client: "OrcaClient", worktrees) -> set:
+    """The handles of the terminals Orca places in (or under) one of `worktrees`. Raises OrcaError."""
+    roots = [os.path.realpath(w).rstrip(os.sep) for w in worktrees if w]
+    if not roots:
+        return set()
+    found = set()
+    for row in terminals_of(client.terminal_list()):
+        path = os.path.realpath(_str(row.get("worktreePath"))) if row.get("worktreePath") else ""
+        if path and row.get("handle") and any(path == r or path.startswith(r + os.sep) for r in roots):
+            found.add(_str(row.get("handle")))
+    return found
 
 
 SETUP_TAB_TITLE = "Setup"

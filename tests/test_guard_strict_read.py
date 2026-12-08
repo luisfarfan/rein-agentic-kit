@@ -9,6 +9,7 @@ be listed) raises, and the guard fails closed (126). A missing file is still jus
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import builtins
 import json
 import os
@@ -156,11 +157,11 @@ class QuickDone(DoneCase):
             fh.write(MISE)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "chore: runner")
-        with open(os.path.join(self.ws, ".rein", "quick.json")) as fh:
+        with open(_state.record(self.ws)) as fh:
             record = json.load(fh)
         record["base_sha"] = subprocess.run(["git", "-C", self.ws, "rev-parse", "HEAD"], capture_output=True,
                                             text=True).stdout.strip()
-        with open(os.path.join(self.ws, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(self.ws), "w") as fh:
             json.dump(record, fh)
         os.remove(os.path.join(self.ws, "mise.toml"))
         self.write("src/foo.ts", "v2\n")

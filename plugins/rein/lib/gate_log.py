@@ -1,16 +1,17 @@
 """Every gate Rein runs, kept where it can be read afterwards.
 
-A run's per-task gates and per-repo full gates were only lines in the driver's tab: which
-tier ran, which slots, how long each took, which were reused from the cache and which
-`gate.env` names were applied could not be audited once the tab was gone. Each gate now
-appends one JSON line:
+Each gate appends one JSON line per run: which checks ran (`slots`: the check id, its command, outcome
+and the zero-test fact), under ONE tree identity (`treeState`, taken before the first check and again
+after the last; a run during which the tree changed is `treeChanged` and carries no `treeState`: it is
+evidence for neither tree). `rein status` reads only this log.
 
-- the ship driver, next to the change's state: `<root>/.rein/ship/<change>.gates.jsonl`
-  (archived with it by `rein done`);
 - `rein gate` and `rein quick done`, per checkout: `~/.claude/rein/verify/log/<name>-<hash>.jsonl`
-  (`$REIN_GATE_LOG_DIR` moves it).
+  (`$REIN_GATE_LOG_DIR` moves it);
+- the ship driver, a record of its own per-task and per-repo gates, next to the change's state:
+  `<root>/.rein/ship/<change>.gates.jsonl` (archived with it by `rein done`). Nothing reads it for
+  evidence: the checkout it lives in is the implementer's to write.
 
-`rein gate-log` prints either. Values of the environment are never written, only names.
+Values of the environment are never written, only names.
 """
 
 from __future__ import annotations
@@ -21,11 +22,12 @@ import os
 import threading
 import time
 
-import verify as _verify
+from version import VERSION
 
 _LOCK = threading.Lock()
 SLOT_FIELDS = ("outcome", "exitCode", "elapsedMs", "budgetSeconds", "command",
-               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence")
+               "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence", "zeroTests",
+               "zeroRunner", "testsObserved")
 
 
 def ship_log_path(state_file: str) -> str:
@@ -34,7 +36,7 @@ def ship_log_path(state_file: str) -> str:
 
 
 def root_log_path(root: str) -> str:
-    folder = os.environ.get("REIN_GATE_LOG_DIR") or os.path.join(_verify.STATE_DIR, "log")
+    folder = os.environ.get("REIN_GATE_LOG_DIR") or os.path.join(os.path.expanduser("~/.claude/rein/verify"), "log")
     abs_root = os.path.abspath(root)
     digest = hashlib.sha256(abs_root.encode("utf-8")).hexdigest()[:16]
     base = "".join(c if c.isalnum() or c in "-_." else "-" for c in os.path.basename(abs_root.rstrip(os.sep)))
@@ -42,9 +44,9 @@ def root_log_path(root: str) -> str:
 
 
 def summarize(report) -> dict:
-    """What a gate report says about itself: tier, slots (with time, cache and budget), env names,
-    affected tests and the decision. `report` is `rein gate --json` output (text or parsed), or a
-    bare `gate_run` report; anything unreadable gives no slots."""
+    """What a gate report says about itself: tier, checks (`slots`, with time and budget), env names,
+    affected tests, the tree it judged and the decision. `report` is `rein gate --json` output (text or
+    parsed), or a bare `gate_run` report; anything unreadable gives no slots."""
     if isinstance(report, str):
         try:
             report = json.loads(report)
@@ -59,11 +61,12 @@ def summarize(report) -> dict:
     for name, res in results.items():
         if not isinstance(res, dict):
             continue
-        slot = {"slot": res.get("slot") or name, "cached": bool(res.get("cached"))}
+        slot = {"slot": res.get("slot") or name}
         slot.update({k: res.get(k) for k in SLOT_FIELDS if k in res})
         slots.append(slot)
     out = {"slots": slots}
-    for key in ("tier", "env", "affected"):
+    for key in ("tier", "env", "affected", "declared", "treeState", "head", "treeChanged", "changedDuringRun",
+                "baseRef", "baseSha", "plan", "policyDigest", "envDigest", "covered"):
         if key in inner:
             out[key] = inner[key]
     if decision:
@@ -72,16 +75,19 @@ def summarize(report) -> dict:
     return out
 
 
-def append(path: str, entry: dict) -> None:
-    """Add one line; a log that cannot be written never fails the gate it describes."""
-    line = json.dumps(dict(entry, at=entry.get("at") or time.time()), sort_keys=True)
+def append(path: str, entry: dict) -> bool:
+    """Add one line; a log that cannot be written never fails the gate it describes. False when it was not
+    written: the caller says so, because `rein status` will find no evidence of the run."""
+    line = json.dumps(dict(entry, at=entry.get("at") or time.time(),
+                           reinVersion=entry.get("reinVersion") or VERSION), sort_keys=True)
     try:
         with _LOCK:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
     except OSError:
-        pass
+        return False
+    return True
 
 
 def read(path: str) -> list:
@@ -98,43 +104,3 @@ def read(path: str) -> list:
     except OSError:
         return []
     return out
-
-
-def render(entries: list) -> str:
-    """One block per gate: when, what (task or repo), exit, tier, env names, then a line per slot."""
-    lines = []
-    for e in entries:
-        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(e.get("at") or 0)))
-        what = " ".join(str(x) for x in (e.get("kind"), e.get("task") or "", e.get("repo") or "") if x)
-        head = "%s  %s  exit=%s  tier=%s" % (when, what or "gate", e.get("exit"), e.get("tier") or "default")
-        if e.get("env"):
-            head += "  env=%s" % ",".join(map(str, e["env"]))
-        lines.append(head)
-        affected = e.get("affected") if isinstance(e.get("affected"), dict) else None
-        if affected:
-            lines.append("    affected tests: %s (%s file(s))" % (affected.get("mode"), affected.get("count")))
-        for s in e.get("slots") or []:
-            lines.append("    %-15s %-13s exit=%s %6sms%s%s" % (
-                s.get("slot"), s.get("outcome"), "-" if s.get("exitCode") is None else s.get("exitCode"),
-                s.get("elapsedMs", "-"), " cached" if s.get("cached") else "",
-                "  budget %gs" % s["budgetSeconds"] if isinstance(s.get("budgetSeconds"), (int, float)) else ""))
-            if "queueMs" in s:
-                lines[-1] += "  queue=%sms run=%sms" % (s["queueMs"], s["runMs"])
-            if s.get("reusedEvidence"):
-                lines[-1] += "  evidence reused"
-        if e.get("verificationExecution"):
-            report = e["verificationExecution"]
-            lines.append("    verification admission: %s queue=%sms run=%sms%s" % (
-                report.get("executionState"), report.get("queueMs"), report.get("runMs"),
-                " evidence reused" if report.get("reusedEvidence") else ""))
-        for extra in ("verification", "guard", "error"):
-            if e.get(extra):
-                lines.append("    %s: %s" % (extra, e[extra]))
-        # Deferred is not passed: each line says who runs it (or ran it).
-        for key, label in (("verificationDeferred", "verification deferred to the candidate (not run, not passed)"),
-                           ("certificationOwns", "left to the integration's certification (not run, not passed)"),
-                           ("deferredRun", "deferred verification run once"),
-                           ("deferredReused", "deferred verification not run again")):
-            if isinstance(e.get(key), list) and e[key]:
-                lines.append("    %s: %s" % (label, "; ".join(str(x) for x in e[key])))
-    return "\n".join(lines)

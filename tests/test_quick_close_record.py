@@ -6,6 +6,7 @@ files (`.rein/reviews` is versioned in some repos)."""
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import sys
@@ -18,8 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 from test_ship_done import FakeOrca, QuickCloseBase  # noqa: E402
 
 
-class RefusesUntracked(FakeOrca):
-    """Orca's real behaviour: a worktree with the record still in it is not removed."""
+class WatchesTheRecord(FakeOrca):
+    """Notes whether the task's record still existed when Orca was asked to remove the worktree."""
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -27,23 +28,20 @@ class RefusesUntracked(FakeOrca):
 
     def __call__(self, argv):
         if argv[1:3] == ["worktree", "rm"]:
-            path = argv[4][len("path:"):]
-            present = os.path.isfile(os.path.join(path, ".rein", "quick.json"))
-            self.record_seen.append(present)
-            if present:
-                self.calls.append(list(argv))
-                return 1, json.dumps({"ok": False, "error": {"code": "dirty", "message": "untracked files"}})
+            self.record_seen.append(os.path.isfile(_state.record(argv[4][len("path:"):])))
         return super().__call__(argv)
 
 
 class RecordBeforeRemove(QuickCloseBase):
-    def test_the_record_is_deleted_before_orca_removes_the_worktree(self):
+    def test_the_record_is_outside_the_worktree_and_goes_only_once_orca_removed_it(self):
         path, _ = self.linked("fix")
         self.record(path)
-        orca = RefusesUntracked()
+        self.assertFalse(os.path.exists(os.path.join(path, ".rein")), "nothing of the task is an untracked file there")
+        orca = WatchesTheRecord()
         code, _ = self.close(arg=path, orca=orca)
         self.assertEqual(code, 0, self.text())
-        self.assertEqual(orca.record_seen, [False])
+        self.assertEqual(orca.record_seen, [True])
+        self.assertFalse(os.path.isfile(_state.record(path)))
         self.assertIn("removed worktree %s" % path, self.text())
 
     def test_only_the_record_goes_never_the_rest_of_rein(self):
@@ -57,14 +55,14 @@ class RecordBeforeRemove(QuickCloseBase):
         self.assertEqual(code, 126)
         self.assertTrue(os.path.isfile(os.path.join(reviews, "episode.json")))
 
-    def test_a_failed_remove_puts_the_record_back(self):
+    def test_a_failed_remove_keeps_the_record(self):
         path, _ = self.linked("fix")
         self.record(path)
-        with open(os.path.join(path, ".rein", "quick.json")) as fh:
+        with open(_state.record(path)) as fh:
             before = fh.read()
         code, _ = self.close(arg=path, orca=FakeOrca(fail_rm=(path,)))
         self.assertEqual(code, 126)
-        with open(os.path.join(path, ".rein", "quick.json")) as fh:
+        with open(_state.record(path)) as fh:
             self.assertEqual(fh.read(), before)
         self.assertIn("orca could not remove", self.text())
 
@@ -78,7 +76,7 @@ class FromInsideTheWorktree(QuickCloseBase):
         code, orca = self.close(arg=path, cwd=inside)
         self.assertEqual(code, 1)
         self.assertEqual(orca.rm_paths(), [])
-        self.assertTrue(os.path.isfile(os.path.join(path, ".rein", "quick.json")))
+        self.assertTrue(os.path.isfile(_state.record(path)))
         self.assertIn("inside the worktree", self.text())
         self.assertIn("rein quick close", self.text())
 

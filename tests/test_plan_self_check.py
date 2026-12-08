@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import unittest
@@ -119,35 +118,12 @@ class TestFailureNeverSilentNeverHardStop(unittest.TestCase):
         self.assertIn("do NOT hard-stop", self.flat)
 
 
-class TestOpenspecIsReportedNotReimplemented(unittest.TestCase):
-    """D4: structural checking belongs to openspec where openspec is in use.
-    Its errors are reported as its own, never paraphrased or re-derived."""
-
-    def setUp(self):
-        self.text = _read(SKILL_MD)
-        self.flat = _flatten(self.text)
-
-    def test_runs_openspec_validate_strict_first_and_verbatim(self):
-        self.assertIn("openspec validate --strict", self.flat)
-        self.assertIn("VERBATIM", self.flat)
-        self.assertIn("labeled as openspec's own", self.flat)
-
-    def test_disclaims_reimplementing_structural_rules(self):
-        self.assertIn("reimplements none of openspec's structural checks", self.flat)
-
+class TestMechanicalFindingsAreNotStructural(unittest.TestCase):
     def test_mechanical_findings_ignores_structural_defects(self):
-        """Behavioural proof, not a prose match: mechanical_findings() must
-        implement NO structural rule of its own (missing Acceptance block,
-        malformed task header, missing required section) -- that is
-        openspec's job (D4). If a re-derived structural rule were added to
-        plan_check.py tomorrow, this plan (which has none of the two defects
-        mechanical_findings DOES decide -- no reused Verification, no broken
-        dependency) would start producing findings and this test would fail."""
-        # A plan with a genuinely absent Acceptance block, a header line that
-        # doesn't match any of Why/Scope/Decisions, and no Scope/Decisions
-        # section at all -- structurally malformed by any openspec-style rule,
-        # but with valid, non-conflicting Verification commands and dependencies
-        # so classes 1 and 3 (the ONLY two this module decides) stay silent.
+        """Behavioural proof: mechanical_findings() implements NO structural rule of its own (missing
+        Acceptance block, malformed task header, missing required section). This plan has none of the
+        two defects it DOES decide -- no reused Verification, no broken dependency -- so a re-derived
+        structural rule would start producing findings and fail this test."""
         malformed = (
             "# Change: not-a-recognized-header\n\n"
             "not even a proper section title\n\n"
@@ -162,36 +138,24 @@ class TestOpenspecIsReportedNotReimplemented(unittest.TestCase):
         )
         self.assertEqual(plan_check.mechanical_findings(malformed), [])
 
-    def test_missing_binary_is_named_as_a_skip_not_a_failure(self):
-        self.assertIn("missing `openspec` binary skips this half silently", self.flat)
-        self.assertIn("not a failure", self.flat)
-
-    def test_skill_runs_command_v_openspec_itself(self):
-        """D4/D5's openspec-availability check is a single, honest mechanism:
-        the shipped skill's own `command -v openspec` in step 5(a), not a
-        Python helper no production path calls. (Round-1 finding 1 closed
-        this exact gap for mechanical_findings; this closes it for the
-        openspec half by deleting the unreached plan_check.openspec_binary
-        rather than leaving it covered only by tests that monkeypatch
-        shutil.which.)"""
-        self.assertFalse(hasattr(plan_check, "openspec_binary"))
-        self.assertIn("command -v openspec", _read(SKILL_MD))
+    def test_the_skill_no_longer_runs_openspec(self):
+        self.assertNotIn("openspec", _read(SKILL_MD))
 
 
 class TestPlanCheckIsShippedAndReachable(unittest.TestCase):
     """Round-1 finding 1: `plan_check.py` was dead code -- nothing in the
-    shipped path ever ran it. `rein plan-check <file>` is the entry point;
+    shipped path ever ran it. `rein plan --check --plan <file>` is the entry point;
     these tests prove it is actually wired in (the SKILL names the exact
     command) and actually works end-to-end (the CLI subprocess, not a direct
     `import plan_check`, produces the real defect's BLOCKING finding)."""
 
     def test_skill_names_the_plan_check_command(self):
         src = _read(SKILL_MD)
-        self.assertIn("rein plan-check --gate", src, "SKILL.md step 5 must name the concrete `rein plan-check` command")
+        self.assertIn("rein plan --gate", src, "SKILL.md step 5 must name the concrete `rein plan --gate` command")
 
     def test_plan_check_command_precedes_the_agent_critique(self):
         flat = _flatten(_read(SKILL_MD))
-        mechanical_at = flat.index("rein plan-check --gate")
+        mechanical_at = flat.index("rein plan --gate")
         agent_at = flat.index("Critique every task yourself against the two classes no command can decide")
         self.assertLess(mechanical_at, agent_at, "the mechanical command must run before the agent critique")
 
@@ -200,10 +164,10 @@ class TestPlanCheckIsShippedAndReachable(unittest.TestCase):
         caller. IMPORTANT, not BLOCKING -- see TestRealDefectFixtureIsReported."""
         fixture = os.path.join(FIXTURES, "plan_defect_t003.md")
         proc = subprocess.run(
-            [sys.executable, REIN_BIN, "plan-check", fixture],
+            [sys.executable, REIN_BIN, "plan", "--plan", fixture, "--check"],
             capture_output=True, text=True, check=True,
         )
-        self.assertEqual(proc.returncode, 0, "D5: plan-check never fails the caller")
+        self.assertEqual(proc.returncode, 0, "D5: plan --check never fails the caller")
         report = json.loads(proc.stdout)
         t003 = [f for f in report["findings"] if f["taskId"] == "T003"]
         self.assertTrue(t003, f"expected a finding on T003 from the CLI, got {report['findings']}")
@@ -211,7 +175,7 @@ class TestPlanCheckIsShippedAndReachable(unittest.TestCase):
 
     def test_cli_never_fails_on_a_missing_file(self):
         proc = subprocess.run(
-            [sys.executable, REIN_BIN, "plan-check", "/no/such/plan.md"],
+            [sys.executable, REIN_BIN, "plan", "--plan", "/no/such/plan.md", "--check"],
             capture_output=True, text=True, check=True,
         )
         self.assertEqual(proc.returncode, 0)
@@ -451,8 +415,8 @@ class TestGateFlagBeforeDraft(unittest.TestCase):
             with open(path, "w") as fh:
                 fh.write("# Change: empty-draft\n")
             results = []
-            for args in (["--gate", path], [path, "--gate"]):
-                proc = subprocess.run([sys.executable, REIN_BIN, "plan-check", *args],
+            for args in (["--gate", "--plan", path], ["--plan", path, "--gate"]):
+                proc = subprocess.run([sys.executable, REIN_BIN, "plan", *args],
                                       capture_output=True, text=True)
                 result = json.loads(proc.stdout)
                 self.assertFalse(result.get("error"), proc.stdout)

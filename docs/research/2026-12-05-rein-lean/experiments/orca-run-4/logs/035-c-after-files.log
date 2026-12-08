@@ -1,0 +1,9 @@
+== files
+?? calc/bits.py
+?? tests/test_bits.py
+uncommitted files byte-identical to pre-cancel
+31f4ba4 Add display_name helper to calc/names (Last, First)
+== ps any claude/rein for c-cancel
+(none above = none)
+== reviews dir
+ls: ~/orca/workspaces/rein3-ship-canary/c-cancel/.rein/reviews: No such file or directory

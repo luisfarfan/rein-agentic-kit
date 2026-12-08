@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""A GitHub Actions that answers from files under $CANARY_GH. It never touches the network.
+
+Supports exactly what the queue and the handoff call:
+  gh api repos/<o>/<r>/actions/<path>      workflows/ci.yml/runs?head_sha=.., runs/<id>, runs/<id>/jobs,
+                                           runs/<id>/attempts/<n>/jobs, runs/<id>/artifacts?name=.., jobs/<id>/logs
+  gh run download <id> --repo R --name N --dir D
+  gh run rerun|cancel ...                  (recorded, answers success)
+Files: runs.json (list), jobs/<run id>.json, artifacts/<run id>.json, evidence/<run id>/<artifact name>/<file>, logs/<job id>.txt
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import urllib.parse
+
+DIR = os.environ.get("CANARY_GH")
+if not DIR or not os.path.isdir(DIR):
+    sys.exit("canary gh: CANARY_GH is not set")
+with open(os.path.join(DIR, "calls.log"), "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+
+
+def load(*parts, default=None):
+    path = os.path.join(DIR, *parts)
+    if not os.path.exists(path):
+        return default
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def fail(message, code=1):
+    sys.stderr.write("canary gh: %s\n" % message)
+    sys.exit(code)
+
+
+args = sys.argv[1:]
+if args[:1] == ["api"] and len(args) == 2:
+    url = urllib.parse.urlparse(args[1])
+    query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+    match = re.fullmatch(r"repos/[^/]+/[^/]+/actions/(.*)", url.path)
+    if not match:
+        fail("unsupported api path %s" % args[1])
+    path = match[1]
+    runs = load("runs.json", default=[])
+    if path == "workflows/ci.yml/runs":
+        found = [r for r in runs if r["head_sha"] == query.get("head_sha", r["head_sha"])]
+        if query.get("status") == "success":
+            found = [r for r in found if r.get("conclusion") == "success"]
+        print(json.dumps({"total_count": len(found), "workflow_runs": found}))
+    elif re.fullmatch(r"runs/\d+", path):
+        found = [r for r in runs if r["id"] == int(path.split("/")[1])]
+        if not found:
+            fail("no such run", 1)
+        print(json.dumps(found[0]))
+    elif re.fullmatch(r"runs/\d+(?:/attempts/\d+)?/jobs", path):
+        jobs = load("jobs", "%s.json" % path.split("/")[1], default=[])
+        print(json.dumps({"total_count": len(jobs), "jobs": jobs}))
+    elif re.fullmatch(r"runs/\d+/artifacts", path):
+        found = load("artifacts", "%s.json" % path.split("/")[1], default=[])
+        found = [a for a in found if a["name"] == query.get("name", a["name"])]
+        print(json.dumps({"total_count": len(found), "artifacts": found}))
+    elif re.fullmatch(r"jobs/\d+/logs", path):
+        file = os.path.join(DIR, "logs", "%s.txt" % path.split("/")[1])
+        sys.stdout.write(open(file).read() if os.path.exists(file) else "")
+    else:
+        fail("unsupported api path %s" % args[1])
+elif args[:2] == ["run", "download"]:
+    run_id = args[2]
+    options = dict(zip(args[3::2], args[4::2]))
+    source = os.path.join(DIR, "evidence", run_id, options["--name"])
+    if not os.path.isdir(source):
+        fail("no artifact %s of run %s" % (options["--name"], run_id))
+    shutil.copytree(source, options["--dir"], dirs_exist_ok=True)
+elif args[:2] in (["run", "rerun"], ["run", "cancel"]):
+    pass
+else:
+    fail("unsupported command: %s" % " ".join(args))

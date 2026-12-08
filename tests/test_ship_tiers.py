@@ -14,6 +14,7 @@ committed test-setup changes nobody asked for).
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import unittest
@@ -80,7 +81,6 @@ class TestTheRepoGateRunsBeforeTheAudit(unittest.TestCase):
         st.tasks["GATE1-api"].dispatch_id = "d9"
         st, actions = sd.decide(st, sd.WorkerDone("d9", "succeeded"), CFG)
         st, actions = sd.decide(st, sd.GateVerdict("GATE1-api", 0, ""), CFG)
-        self.assertNotIn(sd.CloseTask("GATE1-api"), actions)  # no checkbox in the plan
         self.assertEqual(st.phase, "verifying")
         self.assertIn(sd.RunRepoGate("api"), actions)
 
@@ -249,7 +249,7 @@ class TestDriverTiers(ShipCase):
     def test_task_gates_are_task_tier_and_each_repo_gets_one_full_gate_before_the_audit(self):
         calls = []
 
-        def gates(path, unit_only, timeout=None, **kw):
+        def gates(path, timeout=None, **kw):
             calls.append((os.path.basename(path), kw.get("tier"), kw.get("base")))
             return 0, "ok"
         fake = FakeOrca(self.root)
@@ -266,7 +266,7 @@ class TestDriverTiers(ShipCase):
     RED = "test [failed] exit=1 $ pytest\nFAILED tests/test_totals.py::test_x - E   assert totals() == 3"
 
     def full_red_once(self, state):
-        def gates(path, unit_only, timeout=None, **kw):
+        def gates(path, timeout=None, **kw):
             if kw.get("tier") == "full" and path.endswith("proxima-api"):
                 state["full"] += 1
                 if state["full"] == 1:
@@ -327,7 +327,7 @@ class TestDriverTiers(ShipCase):
         saved = ship.subprocess.run
         ship.subprocess.run = fake_run
         self.addCleanup(setattr, ship.subprocess, "run", saved)
-        ship.default_gate_runner("/wt", True, 900, tier="task", base="origin/develop")
+        ship.default_gate_runner("/wt", 900, tier="task", base="origin/develop")
         argv = seen["argv"]
         self.assertEqual(argv[argv.index("--tier") + 1], "task")
         self.assertEqual(argv[argv.index("--base") + 1], "origin/develop")

@@ -118,7 +118,7 @@ class PlanCheckCliTestCase(unittest.TestCase):
             path = os.path.join(tmp, "tasks.md")
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
-            return subprocess.run([sys.executable, REIN, "plan-check", path, "--gate", *extra],
+            return subprocess.run([sys.executable, REIN, "plan", "--plan", path, "--gate", *extra],
                                   capture_output=True, text=True, cwd=tmp)
 
     def test_a_plan_with_blocking_findings_exits_1(self):
@@ -138,13 +138,13 @@ class PlanCheckCliTestCase(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout)
 
     def test_a_missing_file_is_setup_for_a_runner(self):
-        res = subprocess.run([sys.executable, REIN, "plan-check", "/nope/nothing.md", "--gate"],
+        res = subprocess.run([sys.executable, REIN, "plan", "--plan", "/nope/nothing.md", "--gate"],
                              capture_output=True, text=True)
         self.assertEqual(res.returncode, 126, res.stdout)
 
-    def test_no_argument_is_setup_too(self):
-        res = subprocess.run([sys.executable, REIN, "plan-check", "--gate"],
-                             capture_output=True, text=True)
+    def test_no_plan_at_the_root_is_setup_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = subprocess.run([sys.executable, REIN, "plan", "--gate"], capture_output=True, text=True, cwd=tmp)
         self.assertEqual(res.returncode, 126, res.stdout)
 
     # -- D5 is the default and must stay that way --------------------------
@@ -156,14 +156,14 @@ class PlanCheckCliTestCase(unittest.TestCase):
             path = os.path.join(tmp, "tasks.md")
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(self.PLAN)
-            res = subprocess.run([sys.executable, REIN, "plan-check", path],
+            res = subprocess.run([sys.executable, REIN, "plan", "--plan", path, "--check"],
                                  capture_output=True, text=True, cwd=tmp)
         self.assertEqual(res.returncode, 0, res.stdout)
         self.assertEqual(json.loads(res.stdout)["decision"], STOP,
                          "the verdict is still reported -- it just does not fail the caller")
 
     def test_without_the_flag_a_missing_file_still_exits_0(self):
-        res = subprocess.run([sys.executable, REIN, "plan-check", "/nope/nothing.md"],
+        res = subprocess.run([sys.executable, REIN, "plan", "--plan", "/nope/nothing.md", "--check"],
                              capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout)
 

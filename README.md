@@ -130,11 +130,11 @@ criteria goes straight to a quick check and then implementation.
 **Models.** Name the model on every subagent call. In Claude Code, a subagent with no
 model in its call or definition and no `CLAUDE_CODE_SUBAGENT_MODEL` runs on the main
 session's model. For Quick and Ship, [`ship.models`](docs/reference.md#model-policy)
-lists the choices you allow to implement, escalate and audit.
+lists the choices you allow to implement and audit.
 
 **Verification.** The project owns its test policy, certification, integration and
 deployment. `flow.config.json` sets the commands. With an eligible
-[`gate.integrationReady`](docs/reference.md#configuration) handoff, Ship runs the
+[`gate.certifier`](docs/reference.md#configuration) handoff, Ship runs the
 task-tier check and leaves the full one to your pipeline. Without it, the full gate
 runs locally. Missing evidence never counts as a pass.
 
@@ -191,10 +191,8 @@ You can invoke a capability directly:
 | Investigate | `/rein:rein-discover` | `$rein:rein-discover` |
 | Plan | `/rein:rein-plan` | `$rein:rein-plan` |
 | Delegate a small change | `/rein:rein-quick` | `$rein:rein-quick` |
-| Coordinate a plan | `/rein:rein-ship` | `$rein:rein-ship` |
+| Coordinate a plan and answer its questions | `/rein:rein-ship` | `$rein:rein-ship` |
 | Audit | `/rein:rein-audit` | `$rein:rein-audit` |
-| Answer questions | `/rein:rein-answer` | `$rein:rein-answer` |
-| Assign a session's role | `/rein:rein-role` | `$rein:rein-role` |
 
 Standalone installation may expose names without the prefix. Use the skill picker
 to resolve ambiguity.
@@ -207,13 +205,13 @@ To install from this checkout in an isolated environment:
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install .
-.venv/bin/rein doctor .
+.venv/bin/rein context .
 ```
 
 You can also run the source directly:
 
 ```sh
-python3 plugins/rein/bin/rein doctor .
+python3 plugins/rein/bin/rein context .
 ```
 
 For ordinary terminals, install the CLI with `uv tool install rein-agentic-kit`
@@ -225,7 +223,7 @@ Ship needs no supervising agent. `rein watch <change> --root <root>` waits witho
 model turns, and questions stay pending until you answer them. Whether a session
 wakes up by itself depends on the host: see [supervision](plugins/rein/SHIP-WATCH.md).
 Ship runs inside an Orca terminal; `rein ship <change> --detach` opens that
-terminal. Local checks such as `doctor`, `detect`, and `gate` work without Orca.
+terminal. Local checks such as `context`, `plan`, and `gate` work without Orca.
 
 ## Configuration and checks
 
@@ -239,18 +237,15 @@ The [example configuration](plugins/rein/flow.config.example.json) and
 per-worktree environments, execution limits, and protections.
 
 ```sh
-rein doctor .                            # Inspect stack, commands, and configuration
+rein context .                           # What REIN knows about the project, and how
 rein gate .                              # Run checks and decide whether they pass
-rein plan-check tasks.md --root . --gate  # Check a plan mechanically
+rein plan --plan tasks.md --gate         # Check a plan mechanically
 rein review check                        # Check whether the review is still current
-rein done my-change --native closure.json --root /plan/repo --dry-run
-                                         # Preview native/multirepo closure; see docs/native-closure.md
 ```
 
 `rein gate` returns `0` for a pass, `1` for a failure, and `126` when it cannot
-verify the result. `rein verify` diagnoses whether commands can run: its exit code
-does not certify that tests passed. See the [command reference](docs/reference.md#cli)
-for flags and complete workflows.
+verify the result (a command that cannot run is a setup problem, never a failed test).
+See the [command reference](docs/reference.md#cli) for flags and complete workflows.
 
 ## Evidence and current limits
 
@@ -274,26 +269,18 @@ Keep these limits in mind:
 - Worktree protections observe watched checkouts through Git. Ignored files and
   changes outside those repositories are outside that detection.
 - Ship ends in review. Publishing, opening a PR, merging, and deploying remain
-  outside its execution. `rein done --push` allows only an optional push of the
-  plan-archive commit, with its own restrictions.
+  outside its execution.
 - Quota checks depend on usable Orca observations. REIN can resume dispatch when
   valid data arrives, but cannot guarantee that the source refreshes or that
   enough capacity remains to finish a task.
 
-To see how you work and what to change, run `rein token-report --sessions --days 7`. It
-reads local Claude Code transcripts (native sessions too) and REIN's own records, shows totals
-with no conversation content, and gives recommendations with their evidence and how certain
-they are. It sends nothing. You can [save a baseline, compare windows](docs/reference.md#how-you-use-rein-and-what-to-change)
-and turn a finding into [an experiment](docs/laboratory.md).
-The [latest measurement](docs/research/2026-11-29-native-first/RESULTS.md) also fixes an
-earlier double count. `ledger` and `baseline` keep run history. Token reports read Claude Code transcripts; they are not complete
-accounting for all Codex sessions. Historical studies are linked from the research
-documentation.
+Historical studies are linked from the research documentation.
 
 ## Documentation and development
 
 - [Installation, providers, and project adoption](docs/native-providers.md).
 - [CLI, configuration, and delegated execution reference](docs/reference.md).
+- [Moving from 2.5.2 to 3.0](docs/migration-3.0.md).
 - [Shared core structure](plugins/rein/README.md).
 - [Project decisions](docs/decisions.md).
 - [Evolution and evidence record](docs/research/2026-11-01-evolution/README.md).

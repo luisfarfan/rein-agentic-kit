@@ -7,6 +7,7 @@ now, and any error inside the guard is reported as the environment's (126), not 
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -78,7 +79,7 @@ class ShipGateSurvivesTheGuard(ShipCase):
         drv, _ = self.driver(FakeOrca(self.root, repos=("proxima-api",)))
         drv.state.tasks["T001"].status = "gating"
         with mock.patch.object(ship._guard, "check", side_effect=IsADirectoryError(21, "Is a directory")):
-            verdict = drv.task_gate_job(sd.RunGate("T001", True))()
+            verdict = drv.task_gate_job(sd.RunGate("T001"))()
         self.assertEqual(verdict.exit_code, 126)
         self.assertIn("guard could not run", verdict.reason)
 

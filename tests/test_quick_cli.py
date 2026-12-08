@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -34,6 +35,36 @@ def _run(argv):
 
 
 class TestQuickCli(unittest.TestCase):
+    def test_a_removed_subcommand_or_option_is_a_usage_error_naming_its_replacement_never_a_task(self):
+        # A17: `rein quick resend` was read as a task called "resend" and went on to launch a worker.
+        cases = ((rein_cli.cmd_quick, ["resend"], "retry"), (rein_cli.cmd_quick, ["resend", "quick-x"], "retry"),
+                 (rein_cli.cmd_quick, ["allow-config", "quick-x", "a.json"], "--allow-config"),
+                 (rein_cli.cmd_quick, ["done", "--accept-hook", "abc1234"], "commit-msg"),
+                 (rein_cli.cmd_ship, ["demo", "--status"], "rein watch"),
+                 (rein_cli.cmd_ship, ["--status", "demo"], "rein watch"),
+                 (rein_cli.cmd_ship, ["demo", "--stop-wait"], "no automatic waits"),
+                 (rein_cli.cmd_accept_outside, ["--hook", "abc1234"], "commit-msg"))
+        for handler, argv, names in cases:
+            with self.subTest(argv=argv), mock.patch.object(rein_cli._quick, "start_quick") as start, \
+                    mock.patch.object(rein_cli._quick, "done_quick") as done, \
+                    mock.patch.object(rein_cli._ship, "run_ship") as run, \
+                    mock.patch.object(rein_cli._ship, "OrcaClient") as client:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = handler(argv)
+                self.assertEqual(code, 2, out.getvalue())
+                self.assertIn("was removed", out.getvalue())
+                self.assertIn(names, out.getvalue())
+                for called in (start, done, run, client):
+                    called.assert_not_called()
+
+    def test_a_sentence_that_merely_starts_with_a_removed_name_is_still_a_task(self):
+        with mock.patch.object(rein_cli._quick, "start_quick", return_value=0) as start, \
+                mock.patch.object(rein_cli._quick, "OrcaClient"):
+            code, _out = _run(["resend the welcome email when it bounces"])
+        self.assertEqual(code, 0)
+        start.assert_called_once()
+
     def test_quick_usage_errors(self):
         for argv in (
             [],                                              # no sentence
@@ -80,13 +111,20 @@ class TestQuickCli(unittest.TestCase):
                 mock.patch.object(rein_cli._quick, "done_quick", return_value=126) as done:
             code, _ = _run(["done"])
             self.assertEqual(code, 126)
-            done.assert_called_once_with(cwd=".", client=client, accept_outside=False,
-                                         accept_paths=[], accept_commits=[], accept_hooks=[])
+            done.assert_called_once_with(target="", cwd=os.getcwd(), client=client, accept_outside=False,
+                                         accept_paths=[], accept_commits=[])
             start.assert_not_called()
             done.reset_mock()
             _run(["done", "--accept-outside"])
-            done.assert_called_once_with(cwd=".", client=client, accept_outside=True,
-                                         accept_paths=[], accept_commits=[], accept_hooks=[])
+            done.assert_called_once_with(target="", cwd=os.getcwd(), client=client, accept_outside=True,
+                                         accept_paths=[], accept_commits=[])
+            # The orchestrator names the workspace from outside it: a path or a quick-<slug> name.
+            for named in ("quick-arregla-el-boton", "/w/quick-arregla-el-boton"):
+                done.reset_mock()
+                _run(["done", named, "--accept-commit", "abc1234"])
+                done.assert_called_once_with(target=named, cwd=os.getcwd(), client=client, accept_outside=False,
+                                             accept_paths=[], accept_commits=["abc1234"])
+            start.assert_not_called()
 
     def test_quick_lone_agent_routes_with_empty_model(self):
         client = object()

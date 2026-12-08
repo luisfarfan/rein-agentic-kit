@@ -1,0 +1,2 @@
+terminal: term_6f2b692f-14fe-4a94-884f-752dfcf4a97b
+rein ship is running in the Orca tab 'rein ship s7-kill'; it needs no supervising agent. `rein watch s7-kill --root /Users/luisfarfan/Developer/sandbox/rein3-ship-canary` waits without model turns and exits on a question or the end; questions stay pending until answered.

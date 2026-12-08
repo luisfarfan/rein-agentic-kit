@@ -1,8 +1,8 @@
 """`rein answer`: show and resolve the owner gates of a `rein ship` run in plain language.
 
 Read-only on the ship state: the running driver notices a resolution by polling
-`gate-list`, so this module only asks Orca. It reads `<root>/.rein/ship/*.json`
-as plain JSON (never through `ship_state.load`, which quarantines files it
+`gate-list`, so this module only asks Orca. It reads the plan root's state files (`ship_state.ship_dir`)
+as plain JSON (not through `ship_state.load`, which refuses a file it
 cannot parse) and resolves a gate as the run's coordinator terminal, which is
 what `gate-resolve --from` requires when the caller is another terminal.
 Orca fences a caller that is itself another attested terminal (`consumer_fenced`);
@@ -15,11 +15,11 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import time
 from typing import Mapping, Optional
 
 import orca_client as oc
-import ship_decide as sd
 import ship_state as ss
 from orca_client import OrcaClient, OrcaError
 
@@ -36,9 +36,9 @@ def _read_state(path: str) -> Optional[dict]:
 
 
 def _state_files(root: str) -> list:
-    """`(change, state)` for every readable state file under `<root>/.rein/ship/`."""
+    """`(change, state)` for every readable state file of the plan root `root`."""
     found = []
-    for path in sorted(glob.glob(os.path.join(root, ".rein", "ship", "*.json"))):
+    for path in sorted(glob.glob(os.path.join(ss.ship_dir(root), "*.json"))):
         data = _read_state(path)
         if data is not None:
             found.append((str(data.get("change") or os.path.basename(path)[:-5]), data))
@@ -57,26 +57,6 @@ def _open_gates(state: dict, client: OrcaClient) -> list:
             meta = mine[g["id"]] if isinstance(mine[g["id"]], dict) else {}
             out.append({**g, "kind": str(meta.get("kind") or "?"), "task": meta.get("task_id") or "-"})
     return out
-
-
-def wait_lines(state: dict, now: float) -> list:
-    """One status line per gate of the run that waits for execution capacity by itself: not a
-    question, nothing to answer (`rein ship <change> --stop-wait` stops it and asks instead)."""
-    state = state if isinstance(state, dict) else {}
-    lines = []
-    tasks = state.get("tasks") if isinstance(state.get("tasks"), dict) else {}
-    for tid, t in sorted(tasks.items()):
-        if isinstance(t, dict) and t.get("status") == sd.WAITING:
-            lines.append("status: task %s %s" % (tid, sd.wait_status(t.get("admission_wait") or {}, now)))
-    gates = state.get("repo_gates") if isinstance(state.get("repo_gates"), dict) else {}
-    waits = state.get("repo_waits") if isinstance(state.get("repo_waits"), dict) else {}
-    for repo, status in sorted(gates.items()):
-        if status == sd.WAITING:
-            lines.append("status: full gate of %s %s" % (repo, sd.wait_status(waits.get(repo) or {}, now)))
-    for key in ("host_wait", "audit_host_wait"):
-        if state.get(key):
-            lines.append("status: %s" % state[key])
-    return lines
 
 
 def _show(gates: list) -> None:
@@ -113,9 +93,31 @@ def _pick_change(root: str, change: str, client: OrcaClient):
     return chosen[0], chosen[1], chosen[2], None
 
 
+def worker_refusal(command: str, root: str, env: Mapping, cwd: str, client: Optional[OrcaClient],
+                   states: Optional[list] = None, handle: str = "") -> str:
+    """Why `command` is refused for this caller (ship_state.worker_refusal), judged against the worktrees
+    of `states` (default: every run of the plan root `root`). With `client`, a caller that runs in an Orca
+    terminal (`handle`, default its ORCA_TERMINAL_HANDLE) is also looked up among the terminals Orca places
+    in those worktrees; when Orca cannot say, the command is refused rather than guessed."""
+    if states is None:
+        states = [s for _c, s in _state_files(root)]
+    worktrees = sorted({p for s in states for p in ss.worker_worktrees(s)})
+    handle = handle or str(env.get("ORCA_TERMINAL_HANDLE") or "")
+    terminals = set()
+    if client is not None and handle and worktrees and not env.get(ss.WORKER_ENV):
+        try:
+            terminals = oc.terminals_in(client, worktrees)
+        except OrcaError as exc:
+            return ("%s is the owner's, and Orca could not say whose terminal %s is (%s): nothing was done. "
+                    "Run it again when Orca answers, or from a terminal outside Orca"
+                    % (command, handle, exc.message))
+    return ss.worker_refusal(command, dict(env, ORCA_TERMINAL_HANDLE=handle), cwd, worktrees, terminals)
+
+
 def run_answer(root: str, change: str, text: Optional[str], gate_id: str, client: OrcaClient,
-               env: Optional[Mapping] = None) -> int:
-    """List the open gates (`text` empty) or resolve one with `text`. Exit 0 / 1 failure / 2 usage."""
+               env: Optional[Mapping] = None, cwd: str = ".") -> int:
+    """List the open gates (`text` empty) or resolve one with `text`. Exit 0 / 1 failure / 2 usage /
+    126 refused: a worker or an auditor of the run does not answer the owner's gates."""
     root = os.path.abspath(root)
     env = os.environ if env is None else env
     try:
@@ -127,9 +129,11 @@ def run_answer(root: str, change: str, text: Optional[str], gate_id: str, client
                 _show(gates)
             else:
                 print("no questions pending")
-            for line in wait_lines(state, time.time()):
-                print(line)
             return 0
+        refusal = worker_refusal("rein answer", root, env, cwd, None, [state])
+        if refusal:
+            print(refusal)
+            return 126
         if not gates:
             print("no questions pending for %s; nothing to answer" % change)
             return 1
@@ -169,7 +173,20 @@ def run_answer(root: str, change: str, text: Optional[str], gate_id: str, client
                 if exc.code != "consumer_fenced":
                     raise
                 queued = True
+                # Orca attests this caller as a terminal its environment did not name: the one it says.
+                named = re.search(r"\bterm_[A-Za-z0-9_-]+", exc.message or "")
+                mine = mine or (named.group(0) if named else "")
+                if not mine:
+                    print("rein answer is the owner's, and Orca fences this caller without saying which "
+                          "terminal it is (ORCA_TERMINAL_HANDLE is not set): nothing was queued. Answer from "
+                          "the driver's tab or from a terminal outside Orca")
+                    return 126
         if queued:
+            # A queued answer is applied by the driver as the coordinator: never one from a worker's terminal.
+            refusal = worker_refusal("rein answer", root, env, cwd, client, [state], handle=mine)
+            if refusal:
+                print(refusal)
+                return 126
             ss.write_answer(root, change, chosen["id"], resolution, time.time())
             print("answered %s (%s): Rein will apply it within a few seconds" % (chosen["id"], chosen["kind"]))
             return 0

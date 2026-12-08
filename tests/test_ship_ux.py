@@ -5,6 +5,7 @@ A fake runner records argv and answers like Orca; nothing shells out to `orca`.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import io
 import json
 import os
@@ -201,8 +202,8 @@ class TestDetach(UxCase):
         fake = FakeOrca(terminals=[live])
         code, out = self.detach(fake)
         self.assertEqual(code, 1)
-        self.assertIn("a 'rein ship demo' tab already exists in %s; if its run finished, "
-                      "close that tab and try again" % os.path.abspath(self.root), out)
+        self.assertIn("a 'rein ship demo' tab already exists in %s and no driver is running in it"
+                      % os.path.abspath(self.root), out)
         self.assertEqual(fake.commands("terminal", "create"), [])
 
     def test_a_dead_or_foreign_tab_does_not_block(self):
@@ -268,7 +269,7 @@ class TestAnswerCli(unittest.TestCase):
         loader.exec_module(self.cli)
         self.seen = []
         self._real = self.cli._answer.run_answer
-        self.cli._answer.run_answer = lambda *a: self.seen.append(a) or 0
+        self.cli._answer.run_answer = lambda *a, **kw: self.seen.append(a) or 0
         self.addCleanup(lambda: setattr(self.cli._answer, "run_answer", self._real))
 
     def test_argument_shapes(self):
@@ -353,7 +354,7 @@ class TestAnswerList(UxCase):
 
     def test_a_corrupt_state_file_is_left_alone(self):
         self.write_state("demo", {"g1": "question"})
-        bad = os.path.join(self.root, ".rein", "ship", "bad.json")
+        bad = os.path.join(_state.ship(self.root), "bad.json")
         with open(bad, "w") as fh:
             fh.write("{nope")
         fake = FakeOrca(gates=[_gate("g1")])

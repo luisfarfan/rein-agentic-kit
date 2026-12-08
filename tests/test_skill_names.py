@@ -4,7 +4,7 @@ Three of this kit's skills shipped under names Claude Code already reserves
 (`loop`, `run`, `review`); a fourth (`run-auto`) rode along so the family
 reads as one. The rename is `loop -> apply`, `run -> step`, `run-auto ->
 steps`, `review -> audit`. v2 removed apply/step/steps (and the `ping` /
-`setup` commands); `plan`, `role` and `discover` are untouched, and `rein-ship` and `rein-answer` are the new skills.
+`setup` commands); `plan` and `discover` are untouched, and `rein-ship` is the new skill.
 
 Globs the real skills directory and reads what actually ships, not a
 restatement of it.
@@ -12,6 +12,7 @@ restatement of it.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import re
 import subprocess
@@ -27,7 +28,7 @@ RENAMED = {
     "review": "rein-audit",
     "audit": "rein-audit",
 }
-UNTOUCHED_SKILLS = {"rein-plan", "rein-role", "rein-discover", "rein-ship", "rein-answer", "rein-quick"}
+UNTOUCHED_SKILLS = {"rein-plan", "rein-discover", "rein-ship", "rein-quick"}
 RETIRED = set(RENAMED) | {
     "loop", "run", "run-auto", "apply", "step", "steps",
     "ship", "answer", "quick",

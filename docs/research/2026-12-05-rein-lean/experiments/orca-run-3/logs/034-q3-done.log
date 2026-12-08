@@ -1,0 +1,5 @@
+integration handoff unavailable (gate.certifier is not configured)
+verdict: green
+lint exit=0 40ms
+test exit=0 54ms
+delivery: implemented (not integrated yet)

@@ -13,10 +13,8 @@ import re
 import unicodedata
 
 import quota
-import ship_decide
+import risk as _risk
 
-RECORD = ".rein/quick.json"
-REPORT_FILE = ".rein/quick-report.md"  # the agent's report as a file (rein quick report)
 SLUG_MAX = 30
 VERSION = 1
 
@@ -44,7 +42,7 @@ def looks_like_bug(sentence: str) -> bool:
     return any(word in low for word in _BUG_WORDS)
 
 
-# Lo que el agente no puede hacer; `rein quick done` comprueba las dos últimas (guard.py).
+# Lo que el agente no puede hacer; `quick done` comprueba las dos últimas (guard.py).
 GUARDRAILS = [
     "Solo dentro de este worktree: no ejecutes tú scripts de fuera (repo hermano, harness, update) "
     "ni escribas fuera.",
@@ -57,13 +55,14 @@ GUARDRAILS = [
 ]
 
 
-def build_brief(sentence: str, linear: str = "", bug: bool = False, bin_path: str = "",
-                env_lines: list = (), allowed_config: list = ()) -> str:
+def build_brief(sentence: str, linear: str = "", bug: bool = False, rein: str = "rein",
+                env_lines: list = (), allowed_config: list = (), project_brief: list = ()) -> str:
     """The agent's first message, in Spanish (spec section 4).
 
-    `bin_path` is this checkout's `bin/rein`, named as the fallback when `rein` is not on PATH.
+    `rein` is the running REIN as a command (ship.REIN: absolute, so another version on PATH is never run).
     `env_lines` (the repo's `gate.env`) open it: Orca cannot pass an environment to the agent.
-    `allowed_config` (--allow-config) is named: the agent must not ask about files its task may change."""
+    `allowed_config` (--allow-config) is named: the agent must not ask about files its task may change.
+    `project_brief` (project_brief.render) is what the project declares; empty, and the text is unchanged."""
     lines = []
     if env_lines:
         lines.append("Entorno de tests: ejecuta `%s` antes de cualquier comando de test (en el mismo "
@@ -72,22 +71,19 @@ def build_brief(sentence: str, linear: str = "", bug: bool = False, bin_path: st
         sentence,
         "Iteramos juntos: propón, aplica, y espera mi visto bueno antes de seguir.",
     ]
+    lines += list(project_brief)
     if bug:
         lines.append("Primero escribe un test que lo reproduzca.")
     lines.append("Corre solo los tests afectados, no la suite completa.")
     lines.append("Si tienes una duda para mí, no la dejes solo en esta terminal: ejecuta "
-                 "`rein quick ask \"<pregunta>\"` y espera; mi respuesta llegará aquí.")
-    lines.append("Cuando diga *listo*, ejecuta `rein quick done` y muéstrame el resultado.")
+                 "`" + rein + " quick ask \"<clase>: <pregunta>\"` (clase: operational = entorno/herramientas, "
+                 "scope = alcance, product = decisión mía) y espera; mi respuesta llegará aquí.")
     lines.append("Tu informe final viaja como texto, no por la pantalla: cuando termines, ejecuta "
-                 "`rein quick report \"<texto o ruta de un archivo>\"` con lo que cambiaste y el resultado de "
+                 "`" + rein + " quick report \"<texto o ruta de un archivo>\"` con lo que cambiaste y el resultado de "
                  "los tests; el orquestador lo lee de ahí.")
-    if bin_path:
-        lines.append("Si `rein` no está en el PATH, usa `python3 %s quick done`." % bin_path)
-    lines.append(
-        "`rein quick done` puede tardar hasta 30 minutos si hay auditoría: ejecútalo con un "
-        "timeout de 35 minutos o en segundo plano y espera su resultado; no hagas commit "
-        "hasta que termine en verde."
-    )
+    lines.append("Cuando tus tests pasen, haz commit de tu trabajo y avísame con ese informe. La verificación "
+                 "final (`quick done`: gate completo y, si toca, auditoría) no es tuya: la corre el orquestador "
+                 "desde fuera cuando yo diga *listo*; en tu terminal se rehúsa.")
     lines.append(
         "No hagas push, merge ni PR salvo que yo lo pida; "
         "si la rama destino es main, pide confirmación antes."
@@ -102,7 +98,7 @@ def build_brief(sentence: str, linear: str = "", bug: bool = False, bin_path: st
         lines.append("Esta tarea AUTORIZA expresamente cambiar estos archivos de config: %s "
                      "(--allow-config); no preguntes por ellos. Cualquier otro archivo de config "
                      "sigue prohibido." % ", ".join(allowed_config))
-    lines.append("`rein quick close` no es tuyo: lo corre el orquestador desde fuera.")
+    lines.append("`quick close` tampoco es tuyo: lo corre el orquestador desde fuera.")
     lines.append("No leas `.env*` ni credenciales.")
     return "\n".join(lines)
 
@@ -119,7 +115,7 @@ def start_refusal(here: bool, base_given: bool, dirty: bool, dirty_ok: bool) -> 
 
 
 def new_record(repo: str, workspace: str, base: str, base_sha: str, agent: str,
-               model: str, sentence: str, linear: str, now: float, allow_config=()) -> dict:
+               model: str, sentence: str, linear: str, now: float, allow_config=(), here: bool = False) -> dict:
     record = {
         "version": VERSION,
         "repo": repo,
@@ -132,6 +128,9 @@ def new_record(repo: str, workspace: str, base: str, base_sha: str, agent: str,
         "linear": linear,
         "started_at": now,
         "audit_rounds": 0,
+        # --here: the agent works in the checkout the task was started from, not in a worktree of its own
+        # (so `rein quick done` is run there, and only the agent's terminal is refused).
+        "here": bool(here),
     }
     if allow_config:
         record["allow_config"] = list(allow_config)  # the gate config this task may change (guard.py)
@@ -143,7 +142,8 @@ def owner_decisions(record: dict) -> list:
     a quick audit's brief lists them as binding."""
     found = record.get("questions") if isinstance(record.get("questions"), list) else []
     return [{"gate": q.get("id"), "kind": "question", "task_id": None, "question": str(q.get("text") or ""),
-             "answer": q["answer"]} for q in found if isinstance(q, dict) and q.get("answer") is not None]
+             "answer": q["answer"]} for q in found
+            if isinstance(q, dict) and q.get("answer") is not None and not q.get("auto")]  # an auto answer is the brief's, not a decision of the owner
 
 
 # --- close: `rein quick done` ------------------------------------------------
@@ -158,9 +158,13 @@ def verdict(results: list) -> str:
     # Anything else but ok/failed (not_invocable, timeout, inconclusive,
     # proves_nothing, or an outcome this code does not know) is not a verdict
     # on the code.
-    if any(o not in ("ok", "failed") for o in outcomes):
+    others = [r for r in results if r.outcome not in ("ok", "failed", "skipped")]
+    if any(not getattr(r, "zero_tests", False) for r in others):
         return "setup"
-    return "red" if "failed" in outcomes else "green"
+    if "failed" in outcomes:
+        return "red"
+    # A test slot that exited 0 and ran no test (cargo, go): not a verdict on the code, but not green either.
+    return "unproven" if others else "green"
 
 
 def summary(results: list, outputs: dict, notes: list, audit_pending: bool = False) -> str:
@@ -185,9 +189,10 @@ def summary(results: list, outputs: dict, notes: list, audit_pending: bool = Fal
     return "\n".join(out)
 
 
-def needs_audit(changed: list, cfg: ship_decide.ShipConfig) -> bool:
-    """Only risky paths trigger the audit; a large change alone does not."""
-    return ship_decide.touches_risky(changed, cfg.risky_paths)
+def needs_audit(changed: list, extra=()) -> bool:
+    """Only risky paths trigger the audit (the one rule, risk.py: its path classes plus the project's
+    `review.riskyPaths` globs in `extra`); a large change alone does not."""
+    return _risk.is_risky(changed, extra)
 
 
 def reviewer(limits: dict, brake_percent: float = 90.0, models: dict | None = None):

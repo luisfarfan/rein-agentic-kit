@@ -1,70 +1,190 @@
-"""Optional project-owned handoff from independent approval to integration.
+"""Optional project-owned certifier: the handoff from independent approval to integration.
 
-`gate.integrationReady` in the repo's flow.config.json is a command prefix the project owns
-(`<prefix> eligible <base>`, `<prefix> enqueue <change> <review_root>`, `<prefix> status <change>`).
+`gate.certifier` in the repo's flow.config.json is `{"command": [<prefix words>], "covers": [<check>...]}`.
+`command` is a prefix the project owns (`<prefix> eligible <base>`, `<prefix> enqueue <change> <review_root>`,
+`<prefix> status <change>`); `covers` names the checks it certifies instead of this machine: a slot (`test`,
+`testIntegration`), a group (`alwaysRun`, `areas`, `full`) or one check id (`full#2`). `certifier()` is the one
+reader of that key.
 It is used only as it is at an exact base already published on the integration branch
-(`gate.integrationBranch`, default `develop`): config and scripts unchanged since that base. Every
-way it is unavailable comes back with its reason, so no caller falls back in silence.
+(`resolve_branch`: `gate.integrationBranch`, else the remote's default branch, else the only local
+branch of a repo without a remote; never a guess between two): config and scripts unchanged since that base. Every way it is
+unavailable comes back with its reason, so no caller falls back in silence.
 """
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
-DEFAULT_BRANCH = "develop"
-INTEGRATION_BRANCH = "refs/heads/" + DEFAULT_BRANCH  # the default; see integration_branch()
+import gitcmd as _gitcmd
+import risk as _risk
+
+# Not a default: the one branch whose presence on the remote makes a different default ambiguous.
+AMBIGUITY_WITNESS = "develop"
+# `source` of a repo with no remote and no single local branch: only a declaration can name the branch.
+UNDECLARED = "undeclared"
 STATUS_UNSUPPORTED = 78
 STATUS_STATES = ("waiting", "held", "verifying", "integrated", "failed", "stalled", "unknown")
 TAIL = 300
+
+# What `gate.certifier.covers` may name: the check ids gate_run requirements gives, and their groups
+# (`full#2`, `alwaysRun#1`, `verify#3`, `areas:<glob>#1`). Kept equal to gate_run's by a test.
+COVERABLE_SLOTS = ("lint", "typecheck", "build", "test", "testIntegration")
+COVERABLE_GROUPS = ("alwaysRun", "areas", "full", "verify")
+_COVER_ID = re.compile(r"^(?:(?:alwaysRun|full|verify)#[1-9][0-9]*|areas:.+#[1-9][0-9]*)$")
+
+
+def covers_name(name: str) -> bool:
+    """Whether `name` can ever select a check: a slot, a group, or one check id."""
+    return name in COVERABLE_SLOTS or name in COVERABLE_GROUPS or bool(_COVER_ID.match(name))
+
+
+def certifier(cfg):
+    """`{"command": [...], "covers": [...], "errors": [...]}` of a config's `gate.certifier`; nothing declared
+    reads as empty command and covers."""
+    gate = (cfg or {}).get("gate")
+    gate = gate if isinstance(gate, dict) else {}
+    errors, out = [], {"command": [], "covers": [], "errors": []}
+    block = gate.get("certifier")
+    if block is not None:
+        words = block.get("command") if isinstance(block, dict) else None
+        covers = block.get("covers", []) if isinstance(block, dict) else None
+        if not isinstance(block, dict):
+            errors.append("gate.certifier must be an object {command, covers}")
+        elif not isinstance(words, list) or not words or any(not isinstance(w, str) or not w or "\0" in w for w in words):
+            errors.append("gate.certifier.command must be a non-empty list of words")
+        elif not isinstance(covers, list) or any(not isinstance(c, str) or not c.strip() for c in covers):
+            errors.append("gate.certifier.covers must be a list of check names")
+        elif not covers:
+            errors.append("gate.certifier.covers must name at least one check it certifies (a certifier that "
+                          "covers nothing certifies nothing): a slot (%s), a group (%s) or one check id such as "
+                          "full#2" % (", ".join(COVERABLE_SLOTS), ", ".join(COVERABLE_GROUPS)))
+        elif [c for c in covers if not covers_name(c.strip())]:
+            errors.append("gate.certifier.covers names no check: %s (a slot: %s; a group: %s; or one check id: "
+                          "alwaysRun#1, full#2, verify#3, areas:<glob>#1)" % (
+                              ", ".join(repr(c.strip()) for c in covers if not covers_name(c.strip())),
+                              ", ".join(COVERABLE_SLOTS), ", ".join(COVERABLE_GROUPS)))
+        else:
+            out.update(command=list(words), covers=[c.strip() for c in covers])
+    out["errors"] = errors
+    return out
+
+
+def _git(root, *args, timeout=10):
+    """`(code, stdout)` of `git --no-replace-objects <args>` in `root`: a replace ref never changes a commit's identity here."""
+    return _gitcmd.run(root, "--no-replace-objects", *args, timeout=timeout)
 
 
 def base_commit(root, ref):
     if not root or not ref:
         return ""
-    try:
-        return subprocess.check_output(
-            ["git", "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
-            cwd=root, stderr=subprocess.DEVNULL, timeout=10, text=True,
-        ).strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    code, out = _git(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    return out.strip() if code == 0 else ""
 
 
 def _branch_ref(branch):
-    branch = str(branch or DEFAULT_BRANCH).strip()
+    branch = str(branch or "").strip()
     return branch if branch.startswith("refs/heads/") else "refs/heads/" + branch
 
 
-def integration_branch(config):
-    """`gate.integrationBranch` of a parsed flow.config (a branch name), else `develop`."""
-    value = ((config or {}).get("gate") or {}).get("integrationBranch") if isinstance(config, dict) else None
-    if isinstance(value, str) and value.strip() and "\0" not in value and ".." not in value:
-        return value.strip()
-    return DEFAULT_BRANCH
+def _ref_exists(git, root, ref):
+    return git(root, "rev-parse", "--verify", "--quiet", ref)[0] == 0
 
 
-def remote_tip(root, branch=DEFAULT_BRANCH):
+def _unresolved(source, reason):
+    return {"name": "", "source": source, "reason": reason, "ref": ""}
+
+
+def resolve_branch(root, config=None, git=None, with_ref=True):
+    """Which branch is the project's integration branch, and how that was decided:
+    `{"name", "source", "reason", "ref"}`. The one rule every caller shares; it never guesses.
+
+    1. `gate.integrationBranch` of `config` (the parsed flow.config.json; read from `root` when None):
+       source `config`;
+    2. else the remote's default branch (`origin/HEAD`): source `remote-default`;
+    3. else, with no remote at all, the only local branch: source `current`. Several local branches and none
+       declared is `undeclared`; a remote without a default is `unresolved`.
+    A branch decided by 2 or 3 that is not `develop`, while `origin/develop` exists, is ambiguous (a
+    repo that integrates on develop whose host default is main): `name` "" and source `ambiguous`,
+    with the reason. Likewise a malformed declaration, or nothing to decide from (`unresolved`).
+    `name` "" means no caller may proceed on a branch. `ref` is what to compare against: origin/<name>
+    when the remote has it, else the local branch ("" when `name` is). Read-only: git is only asked.
+    `git(root, *args) -> (code, stdout)` is for callers that already have one. `with_ref` False skips the
+    one git call that finds `ref`, for a caller that only needs the name."""
+    git = git or (lambda root, *args: _gitcmd.run(root, *args, timeout=10))
+    if config is None:
+        config = _risk.work_config(str(root or ""))
+    gate = config.get("gate") if isinstance(config, dict) else None
+    declared = gate.get("integrationBranch") if isinstance(gate, dict) else None
+    name, source = "", ""
+    if declared is not None:
+        if not isinstance(declared, str) or not declared.strip() or "\0" in declared or ".." in declared:
+            return _unresolved("ambiguous", "gate.integrationBranch is malformed (a branch name is required)")
+        name, source = declared.strip(), "config"
+    else:
+        code, out = git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+        head = out.strip()
+        if code == 0 and head:
+            name, source = (head[len("origin/"):] if head.startswith("origin/") else head), "remote-default"
+        else:
+            remotes = git(root, "remote")[1].strip()
+            if remotes:
+                here = git(root, "rev-parse", "--abbrev-ref", "HEAD")[1].strip()
+                if (here and here not in ("HEAD", AMBIGUITY_WITNESS)
+                        and _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS)):
+                    return _unresolved("ambiguous", "both %s and %s exist on the remote; declare "
+                                       "gate.integrationBranch" % (here, AMBIGUITY_WITNESS))
+                return _unresolved("unresolved", "the remote names no default branch (origin/HEAD is unset) and the "
+                                   "checked-out branch may be the change's own; declare gate.integrationBranch")
+            # No remote: the only local branch is the project's. Several and none declared: nothing can say
+            # which, and the checked-out one may be the change's own.
+            heads = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")[1].split()
+            if not heads:  # not a git checkout, or no commit yet
+                return _unresolved("unresolved", "no remote and no branch here; declare gate.integrationBranch")
+            if len(heads) > 1:
+                return _unresolved(UNDECLARED, "this repository has no remote and %d local branches; declare "
+                                   "gate.integrationBranch" % len(heads))
+            name, source = heads[0], "current"
+        if name != AMBIGUITY_WITNESS and _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS):
+            return _unresolved("ambiguous", "both %s and %s exist on the remote; declare gate.integrationBranch"
+                               % (name, AMBIGUITY_WITNESS))
+    ref = ""
+    if with_ref:
+        ref = "origin/" + name if _ref_exists(git, root, "refs/remotes/origin/" + name) else name
+    return {"name": name, "source": source, "reason": "", "ref": ref}
+
+
+def candidates(root, git=None):
+    """The branches that can be the integration branch without anyone's declaration: the remote's default and
+    `develop` when the remote has it, else the only local branch of a repo with no remote."""
+    git = git or (lambda root, *args: _gitcmd.run(root, *args, timeout=10))
+    found = resolve_branch(root, {}, git, with_ref=False)["name"]
+    names = {found} if found else set()
+    head = git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")[1].strip()
+    if head:
+        names.add(head[len("origin/"):] if head.startswith("origin/") else head)
+    if _ref_exists(git, root, "refs/remotes/origin/" + AMBIGUITY_WITNESS):
+        names.add(AMBIGUITY_WITNESS)
+    return names
+
+
+def remote_tip(root, branch):
     """The integration branch's tip on origin as git ls-remote says, or ""."""
+    if not str(branch or "").strip():
+        return ""
     ref = _branch_ref(branch)
-    tip = subprocess.check_output(
-        ["git", "--no-replace-objects", "ls-remote", "--refs", "origin", ref],
-        cwd=root, stderr=subprocess.DEVNULL, timeout=10, text=True,
-    ).split()
+    tip = _git(root, "ls-remote", "--refs", "origin", ref)[1].split()
     if len(tip) != 2 or tip[1] != ref or base_commit(root, tip[0]) != tip[0]:
         return ""
     return tip[0]
 
 
 def is_ancestor(root, commit, tip):
-    result = subprocess.run(
-        ["git", "--no-replace-objects", "merge-base", "--is-ancestor", commit, tip],
-        cwd=root, stderr=subprocess.DEVNULL, timeout=10,
-    )
-    return result.returncode == 0
+    return _git(root, "merge-base", "--is-ancestor", commit, tip)[0] == 0
 
 
-def integrated(root, base, branch=DEFAULT_BRANCH):
+def integrated(root, base, branch):
     tip = remote_tip(root, branch)
     return bool(tip) and is_ancestor(root, base, tip)
 
@@ -77,17 +197,11 @@ def unchanged_file(root, base, name):
     path = root / relative
     if path.resolve() != path or not path.is_file():
         return None
-    entry = subprocess.check_output(
-        ["git", "--no-replace-objects", "ls-tree", base, "--", name],
-        cwd=root, stderr=subprocess.DEVNULL, timeout=10,
-    )
-    if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+    code, entry = _gitcmd.run(root, "--no-replace-objects", "ls-tree", base, "--", name, timeout=10, text=False)
+    if code != 0 or not entry.startswith((b"100644 blob ", b"100755 blob ")):
         return None
-    upstream = subprocess.check_output(
-        ["git", "--no-replace-objects", "show", f"{base}:{name}"],
-        cwd=root, stderr=subprocess.DEVNULL, timeout=10,
-    )
-    return upstream if path.read_bytes() == upstream else None
+    code, upstream = _gitcmd.run(root, "--no-replace-objects", "show", f"{base}:{name}", timeout=10, text=False)
+    return upstream if code == 0 and path.read_bytes() == upstream else None
 
 
 def _tail(text):
@@ -96,7 +210,7 @@ def _tail(text):
 
 
 def _handoff(root, base):
-    """`(command, branch, base sha, reason)`: the integrationReady prefix as it is at `base`, without
+    """`(command, branch, base sha, reason)`: the certifier's command as it is at `base`, without
     running anything of it; command () with the reason when it cannot be used."""
     if not root or not base:
         return (), "", "", "no worktree or base is known"
@@ -111,20 +225,23 @@ def _handoff(root, base):
         parsed = json.loads(config)
     except ValueError as exc:
         return (), "", sha, "flow.config.json at the base does not parse: %s" % exc
-    command = (parsed.get("gate") or {}).get("integrationReady") if isinstance(parsed, dict) else None
-    branch = integration_branch(parsed)
-    if command is None:
-        return (), branch, sha, "gate.integrationReady is not configured"
-    if not isinstance(command, list) or not command or any(
-        not isinstance(word, str) or not word or "\0" in word for word in command
-    ):
-        return (), branch, sha, "gate.integrationReady is malformed (a non-empty list of words is required)"
+    declared = certifier(parsed if isinstance(parsed, dict) else {})
+    command = declared["command"]
+    # The base's own declaration; the remote's default and the checked-out branch come from `root`.
+    decided = resolve_branch(root, parsed if isinstance(parsed, dict) else {}, with_ref=False)
+    branch = decided["name"]
+    if declared["errors"]:
+        return (), branch, sha, "; ".join(declared["errors"])
+    if not command:
+        return (), branch, sha, "gate.certifier is not configured"
     scripts = [word for word in command if "/" in word]
     if not scripts:
-        return (), branch, sha, "gate.integrationReady names no repo script to verify against the base"
+        return (), branch, sha, "gate.certifier.command names no repo script to verify against the base"
     changed = [word for word in scripts if unchanged_file(root, sha, word) is None]
     if changed:
         return (), branch, sha, "the handoff script %s differs from the base %s" % (", ".join(changed), sha[:12])
+    if not branch:
+        return (), "", sha, "no integration branch: %s" % decided["reason"]
     return tuple(command), branch, sha, ""
 
 
@@ -148,16 +265,18 @@ def resolve(root, base):
         return (), "the handoff check failed: %s: %s" % (type(error).__name__, _tail(error))
 
 
-def status(root, base, change):
-    """`(payload, branch, reason)`: what `<prefix> status <change>` says of a handed-off change (one
-    JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
+def status(root, base, change, head=""):
+    """`(payload, branch, reason)`: what `<prefix> status <change> [--head <sha>]` says of a handed-off change
+    (one JSON object, `state` one of STATUS_STATES, or "published" when the project defines it), else
     `(None, branch, why not)`; exit 78 is "unsupported", for the caller's fallback. `branch` is the
-    integration branch the base's config names, "" when it could not be read."""
+    integration branch the base's config names, "" when it could not be read. With `head`, the certifier is
+    asked about that commit, and `certifies` says whether its answer is about it."""
     try:
         command, branch, _sha, why = _handoff(root, base)
         if not command:
             return None, branch, why
-        result = subprocess.run([*command, "status", change], cwd=Path(root).resolve(), timeout=30,
+        result = subprocess.run([*command, "status", change, *(("--head", head) if head else ())],
+                                cwd=Path(root).resolve(), timeout=30,
                                 capture_output=True, text=True)
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
         return None, "", "the status check failed: %s: %s" % (type(error).__name__, _tail(error))
@@ -175,20 +294,27 @@ def status(root, base, change):
     return payload, branch, ""
 
 
-def fetch(root, branch=DEFAULT_BRANCH):
+def certifies(payload, head, change=""):
+    """Whether a certifier's `status` answer certifies the commit `head`: it says `integrated` or `published`
+    AND echoes that same commit in `head`. An answer about a change by name alone is about some other tree,
+    and one that names another change than the one asked about is not an answer to the question."""
+    return (isinstance(payload, dict) and payload.get("state") in ("integrated", "published")
+            and bool(head) and payload.get("head") == head
+            and payload.get("change") in (None, change))
+
+
+def fetch(root, branch):
     """Bring origin/<branch> up to date for an ancestry proof; never prompts. "" or why it failed."""
-    try:
-        result = subprocess.run(["git", "fetch", "--quiet", "origin", "--", branch], cwd=root, timeout=60,
-                                capture_output=True, text=True, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
-    except (OSError, subprocess.SubprocessError) as error:
-        return "git fetch failed: %s" % _tail(error)
-    return "" if result.returncode == 0 else "git fetch failed: %s" % _tail(result.stderr or result.stdout)
+    code, _out = _gitcmd.run(root, "fetch", "--quiet", "origin", "--", branch, timeout=60)
+    return "" if code == 0 else "git fetch failed (exit %d)" % code
 
 
-def contains(root, head, branch=DEFAULT_BRANCH):
+def contains(root, head, branch):
     """`(True | False | None, why)`: whether the commit `head` is in origin/<branch> (None = unknown)."""
     if not root or not head:
         return None, "no checkout or commit to check"
+    if not str(branch or "").strip():
+        return None, "no integration branch is known here"
     try:
         failed = fetch(root, branch)
         tip = remote_tip(root, branch)

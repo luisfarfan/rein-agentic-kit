@@ -12,6 +12,7 @@ The answers are the owner's decisions, so a quick audit's brief lists them too."
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import contextlib
 import io
 import json
@@ -68,13 +69,12 @@ class Case(unittest.TestCase):
                              text=True).stdout.strip()
         record = quick.new_record("api", self.ws, "develop", sha, "codex", "gpt", "arregla x", "", 1.0)
         record["terminal"] = "term_worker"
-        os.makedirs(os.path.join(self.ws, ".rein"))
-        with open(os.path.join(self.ws, quick.RECORD), "w") as fh:
+        with open(_state.record(self.ws), "w") as fh:
             json.dump(record, fh)
         self.out = []
 
     def record(self):
-        with open(os.path.join(self.ws, quick.RECORD)) as fh:
+        with open(_state.record(self.ws)) as fh:
             return json.load(fh)
 
     def text(self):
@@ -93,7 +93,7 @@ class Ask(Case):
         self.assertIn("espera", self.text())
 
     def test_ask_outside_a_quick_task_is_usage(self):
-        os.remove(os.path.join(self.ws, quick.RECORD))
+        os.remove(_state.record(self.ws))
         self.assertEqual(quick_inbox.ask(self.ws, "x", say=self.out.append), 2)
 
     def test_an_empty_question_is_usage(self):

@@ -1,6 +1,6 @@
 """T003: the CLI is readable, and still machine-safe.
 
-`doctor` prints plain text: no colour, no escape bytes, whether piped, under
+`context` prints plain text: no colour, no escape bytes, whether piped, under
 NO_COLOR or with --json. Its resolved-commands table aligns on the longest
 slot name, and its --json keys are pinned.
 """
@@ -25,10 +25,10 @@ _ESCAPE = "\x1b"
 _ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
-class DoctorFixture(unittest.TestCase):
-    """Same shape as tests/test_doctor_cli.py's fixture: a tmp HOME (own
+class ContextFixture(unittest.TestCase):
+    """Same shape as tests/test_context_cli.py's fixture: a tmp HOME (own
     ~/.claude/rein state) and a throwaway project root with one resolved
-    command, so `rein doctor` prints a deterministic table."""
+    command, so `rein context` prints a deterministic table."""
 
     def setUp(self):
         self.home_tmp = tempfile.TemporaryDirectory()
@@ -66,13 +66,13 @@ class DoctorFixture(unittest.TestCase):
             timeout=30,
         )
 
-class TestOutputIsPlainText(DoctorFixture):
-    """Escape bytes never appear in `doctor` output -- piped, under NO_COLOR
+class TestOutputIsPlainText(ContextFixture):
+    """Escape bytes never appear in `context` output -- piped, under NO_COLOR
     or with --json."""
 
-    def test_piped_doctor_output_has_no_escape_byte(self):
+    def test_piped_context_output_has_no_escape_byte(self):
         self._write_config({"commands": {"test": "./ok.sh"}})
-        result = self._run("doctor", self.root)
+        result = self._run("context", self.root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(_ESCAPE, result.stdout)
 
@@ -80,20 +80,20 @@ class TestOutputIsPlainText(DoctorFixture):
         self._write_config({"commands": {"test": "./ok.sh"}})
         env = self._base_env()
         env["NO_COLOR"] = "1"
-        result = self._run("doctor", self.root, env=env)
+        result = self._run("context", self.root, env=env)
         self.assertNotIn(_ESCAPE, result.stdout)
 
 
-class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
-    """AC3: nothing that greps this breaks. Piped `doctor` output for a
+class TestPipedOutputIsByteIdenticalToBefore(ContextFixture):
+    """AC3: nothing that greps this breaks. Piped `context` output for a
     fixture with only short slot names has an exact, stable format -- the
     resolved-commands column width is the historical 10 when no slot exceeds
     it.
     """
 
-    def test_doctor_output_unchanged_for_a_short_slot_name_fixture(self):
+    def test_context_output_unchanged_for_a_short_slot_name_fixture(self):
         self._write_config({"commands": {"test": "./ok.sh"}})
-        result = self._run("doctor", self.root)
+        result = self._run("context", self.root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
         sys.path.insert(0, LIB_DIR)
@@ -101,21 +101,8 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
 
         plugin_root = os.path.join(REPO_ROOT, "plugins", "rein")
         rein_on_path = shutil.which("rein") or "(not on PATH -- call it via $CLAUDE_PLUGIN_ROOT/bin/rein)"
-        ledger_path = os.path.join(self.home, ".claude", "rein", "runs.jsonl")
-        with open(REIN_BIN, encoding="utf-8") as fh:
-            rein_version = re.search(r'^VERSION\s*=\s*"([^"]+)"', fh.read(), re.M).group(1)
-        # The capabilities section reports what is actually on THIS machine's
-        # PATH (and in this throwaway root) -- hardcoding a literal tool list
-        # would pin this host's tooling into a portable test. Deriving it the
-        # same way `cmd_doctor` does keeps the assertion an exact-equality
-        # check on FORMAT (spacing, ordering, colour absence) rather than on
-        # which tools happen to be installed here.
-        caps = _detect._capabilities(self.root)
-        optional_lines = "".join(
-            f"    {name:<10} {'ok' if name in caps else 'absent (optional -- flow degrades, never breaks)'}\n"
-            for name in ("graphify", "openspec", "serena", "codegraph")
-        )
-
+        import version as _version  # noqa: E402 -- the single source `bin/rein` imports
+        rein_version = _version.VERSION
         expected = (
             f"rein {rein_version}\n"
             f"  plugin root : {plugin_root}\n"
@@ -127,32 +114,35 @@ class TestPipedOutputIsByteIdenticalToBefore(DoctorFixture):
             "  stack : unknown\n"
             "  package manager : -\n"
             "  task runner : -\n"
-            "  plan source : tasks-md   tracker: none\n"
+            "  plan path   : tasks.md\n"
             f"  plan        : NOT FOUND at {os.path.join(self.root, 'tasks.md')}\n"
             "\n"
-            "  resolved commands:\n"
-            "    test       ./ok.sh                                  "
-            "[flow.config.json]  verified: unknown -- run `rein verify`\n"
-            "    MISSING: testOne, lint, typecheck -- set them in flow.config.json\n"
+            "  commands:\n"
+            "    test       ./ok.sh                                  declared\n"
+            "    testOne    -                                        unknown    a plan's test target cannot be run on its own\n"
+            "    lint       -                                        unknown    rein gate has no lint step\n"
+            "    typecheck  -                                        unknown    rein gate has no typecheck step\n"
             "\n"
             "  verify : mode=unit  tools=(none reachable)\n"
             "\n"
-            "  models : aux=haiku  impl=sonnet  review=opus\n"
-            "  limits : maxTaskSteps=8  maxReviewRounds=3\n"
+            "  ci                 : unavailable  no CI definition in the repository\n"
+            "  hooks              : unavailable  no commit hook to re-run\n"
+            "  certifier          : unavailable  certification is local and nothing enforces it\n"
+            "  integration branch : unknown      no remote and no branch here; declare gate.integrationBranch\n"
+            "  test selector      : unknown      the task gate runs the whole suite\n"
             "\n"
-            f"  capabilities : {', '.join(caps) or '(none)'}\n"
-            f"{optional_lines}"
+            "  also unknown:\n"
+            "    - test evidence: `./ok.sh` is not a runner REIN reads: unless its output carries a known runner's "
+            "summary, rein gate and rein status exit 126 until gate.testEvidence is declared\n"
             "\n"
-            f"  ledger : {ledger_path} (0 run(s) recorded)\n"
-            "  latest workflow run : (none found)\n"
         )
         self.assertEqual(
             result.stdout, expected,
-            f"doctor output drifted from the pinned format.\n--- got ---\n{result.stdout}",
+            f"context output drifted from the pinned format.\n--- got ---\n{result.stdout}",
         )
 
 
-class TestResolvedCommandsTableAligns(DoctorFixture):
+class TestResolvedCommandsTableAligns(ContextFixture):
     """AC4: the table aligns on the longest slot name actually present, so
     a long name like `harnessTest` cannot break the columns."""
 
@@ -164,7 +154,7 @@ class TestResolvedCommandsTableAligns(DoctorFixture):
 
     def test_a_long_slot_name_does_not_break_column_alignment(self):
         self._write_config({"commands": {"test": "./ok.sh", "harnessTest": "./ok.sh"}})
-        result = self._run("doctor", self.root)
+        result = self._run("context", self.root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
         short_row = self._row_for(result.stdout, "test")
@@ -177,26 +167,28 @@ class TestResolvedCommandsTableAligns(DoctorFixture):
 
     def test_short_names_alone_still_use_the_historical_width_of_ten(self):
         self._write_config({"commands": {"test": "./ok.sh"}})
-        result = self._run("doctor", self.root)
+        result = self._run("context", self.root)
         row = self._row_for(result.stdout, "test")
         self.assertEqual(row.index("./ok.sh"), row.index("test") + 11)  # 10-wide slot + 1 space
 
 
-class TestDoctorJsonKeysArePinned(DoctorFixture):
-    """AC6: `rein doctor --json` keeps every key unchanged."""
+class TestContextJsonKeysArePinned(ContextFixture):
+    """`rein context --json` is what is resolved, plus the plan summary and the installation."""
 
-    TOP_LEVEL = {"version", "pluginRoot", "project", "plan", "verifyState", "ledger"}
-
-    def test_top_level_keys_are_exactly_the_pinned_set(self):
+    def test_top_level_keys_are_the_resolved_ones_plus_the_two_extras(self):
         self._write_config({"commands": {"test": "./ok.sh"}})
-        result = self._run("doctor", self.root, "--json")
+        result = self._run("context", self.root, "--json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
-        self.assertEqual(set(report.keys()), self.TOP_LEVEL)
+        # The resolved keys are the same set the facts-bearing `detect.resolve` has, plus the two extras.
+        self.assertEqual({"rein", "states", "plan", "commands", "unknown"} - set(report), set())
+        self.assertNotIn("project", report)
+        self.assertEqual(set(report["plan"]), {"path", "file", "exists", "tasks", "pending", "error"})
+        self.assertEqual(set(report["rein"]), {"version", "pluginRoot"})
 
     def test_json_output_has_no_escape_byte_regardless_of_tty(self):
         self._write_config({"commands": {"test": "./ok.sh"}})
-        result = self._run("doctor", self.root, "--json")
+        result = self._run("context", self.root, "--json")
         self.assertNotIn(_ESCAPE, result.stdout)
 
 
@@ -232,7 +224,7 @@ class TestTheReviewsCoherenceGaps(unittest.TestCase):
 
 
 class TestReadPlanHasOneShape(unittest.TestCase):
-    """`rein doctor --json` and `rein context` splat this dict verbatim, so a
+    """`rein context --json` splats this dict verbatim, so a
     key that appears on one branch and not another is a contract a machine
     consumer cannot rely on."""
 
@@ -242,14 +234,15 @@ class TestReadPlanHasOneShape(unittest.TestCase):
         import plan
         return plan
 
-    def test_available_changes_is_present_on_every_branch(self):
+    def test_every_branch_has_the_same_keys(self):
         plan = self._plan()
         import tempfile
         with tempfile.TemporaryDirectory() as empty:
             shapes = [
-                plan.read_plan(REPO_ROOT, ""),          # exists: this repo's tasks.md
-                plan.read_plan(empty, ""),         # nothing at all
+                plan.read_plan(REPO_ROOT),                                  # exists: this repo's tasks.md
+                plan.read_plan(empty),                                      # nothing at all
+                plan.read_plan(empty, configured="x/{change}/tasks.md"),    # a change that was not named
             ]
-        for r in shapes:
-            self.assertIn("availableChanges", r, f"missing on {r.get('source')}/{r.get('exists')}")
-            self.assertIsInstance(r["availableChanges"], list)
+        self.assertEqual(len({tuple(sorted(r)) for r in shapes}), 1, [sorted(r) for r in shapes])
+        for gone in ("source", "availableChanges", "artifacts"):
+            self.assertNotIn(gone, shapes[0])

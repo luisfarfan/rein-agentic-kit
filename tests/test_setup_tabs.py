@@ -7,6 +7,7 @@ No test shells out to `orca`: a fake runner answers `terminal list` / `terminal 
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -207,8 +208,8 @@ class ShipDriverTests(unittest.TestCase):
                 mock.patch.object(drv, "task_base", return_value="origin/develop", create=True), \
                 mock.patch.object(drv, "worktree_env", return_value={}, create=True):
             clock.time.return_value = NOW
-            drv.execute(sd.RunGate("T1", True))
-            drv.execute(sd.RunGate("T1", True))
+            drv.execute(sd.RunGate("T1"))
+            drv.execute(sd.RunGate("T1"))
             drv.execute(sd.RunRepoGate("api"))
             drv.execute(sd.RunRepoGate("admin"))
             drv.execute(sd.RunRepoGate("admin"))
@@ -237,7 +238,7 @@ class QuickDoneTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, ws, True)
         order = []
         with mock.patch.object(quick_driver, "run_git", return_value=(0, ws + "\n")), \
-                mock.patch.object(quick_driver, "_load_record", return_value=({"base_sha": "a" * 40}, "")), \
+                mock.patch.object(quick_driver, "_load_record", return_value=({"base_sha": "a" * 40, "here": True}, "")), \
                 mock.patch.object(quick_driver.ship, "changed_files",
                                   side_effect=lambda *a: order.append("gate-input") or []), \
                 mock.patch.object(quick_driver.oc, "close_idle_setup_tabs",

@@ -7,6 +7,7 @@ Every silent `except`/`return` of the guard is covered here, one path per test."
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import builtins
 import json
 import os
@@ -222,7 +223,7 @@ class QuickDoneFailsClosed(DoneCase):
     def test_a_write_error_rebuilding_the_base_is_126_and_logged(self):
         self.make_repo()
         self.write("src/foo.ts", "v2\n")
-        self.write("flow.config.json", json.dumps({"commands": {"test": "true"}}))
+        self.write("flow.config.json", json.dumps({"commands": {"test": "echo ok"}}))
         real_open = builtins.open
 
         def no_space(file, mode="r", *a, **kw):

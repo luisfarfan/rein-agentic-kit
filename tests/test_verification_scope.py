@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib")
 import verification_scope as vs  # noqa: E402
 
 CONFIG = {"commands": {"test": "mise run test", "build": "pnpm build",
-                       "testOne": "pytest {target}", "testAffected": "vitest related {files}"},
+                       "testOne": "pytest {target}"},
           "gate": {"fullVerify": ["mise run verify", "mise run ci"]}}
 
 

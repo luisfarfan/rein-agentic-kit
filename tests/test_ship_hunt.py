@@ -5,6 +5,7 @@ Decide-level cases build a ShipState by hand; driver-level cases reuse test_ship
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import sys
@@ -393,7 +394,7 @@ class ResumeLimitIsPerIncident(ShipCase):
     def test_restarts_spread_over_a_long_run_each_resume(self):
         self.write_plan(PLAN.split("- [ ] T002")[0])
         with open(os.path.join(self.root, "flow.config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"ship": {"taskTimeoutMinutes": 10 ** 6}}, fh)
+            json.dump({"ship": {"taskTimeoutMinutes": 1440}}, fh)
         fake = SpacedRestarts(self.root)
         fake.on_audit = self.approve_audit()
 
@@ -437,8 +438,8 @@ class TaskVerificationRuns(ShipCase):
 """)
         seen = []
 
-        def gate(path, unit_only, timeout=None, **kw):
-            seen.append((unit_only, kw.get("tier"), kw.get("keep_policy")))
+        def gate(path, timeout=None, **kw):
+            seen.append((kw.get("tier"), kw.get("keep_policy")))
             return 0, "ok"
         fake = FakeOrca(self.root)
         fake.on_audit = self.approve_audit()
@@ -446,8 +447,8 @@ class TaskVerificationRuns(ShipCase):
         self.assertEqual([c for c, _ in self.verifications], ["pnpm test:e2e -- health"])
         # Its task gate is the task tier with the render demand kept, never the whole build/e2e tier;
         # the repo's full gate before the audit is unchanged.
-        self.assertEqual(seen[0], (False, "task", True))
-        self.assertIn((True, "full", None), seen)
+        self.assertEqual(seen[0], ("task", True))
+        self.assertIn(("full", None), seen)
 
     def test_a_manual_task_is_not_run_by_the_driver(self):
         self.write_plan("""# Change: demo
@@ -506,10 +507,11 @@ class VerificationAndGateBothFail(ShipCase):
         drv = ship._Driver.__new__(ship._Driver)
         drv.state = state_of(task("T1", repo="r", verification="`pytest -k own`"))
         drv.state.worktree_paths = {"r": "/wt"}
-        drv.gate_runner = lambda path, unit_only, timeout=900.0: (1, gate_out)
+        drv.gate_runner = lambda path, timeout=900.0: (1, gate_out)
+        drv.ctx = {"repos": {"r": {"worktreeBaseRef": "origin/main"}}}  # a base: without one the gate refuses
         drv.cfg = CFG
         drv.say = lambda *a, **k: None
-        v = drv.run_gate(sd.RunGate("T1", True))
+        v = drv.run_gate(sd.RunGate("T1"))
         self.assertEqual(v.exit_code, 1)
         self.assertIn("assert own_check()", v.reason)
         self.assertIn("pytest -k own", v.reason)

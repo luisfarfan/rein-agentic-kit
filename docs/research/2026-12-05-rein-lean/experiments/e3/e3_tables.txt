@@ -1,0 +1,56 @@
+
+red task gates by repo x class
+  ('admin', 'WS_escape')                                                 36
+  ('api', 'WS_escape')                                                   27
+  ('api', 'targeted_test_red')                                           21
+  ('auth', 'lint_typecheck_red')                                         4
+  ('api', 'WS_caught_by_verification')                                   3
+  ('builder-v2', 'WS_escape')                                            1
+  ('hub', 'targeted_test_red')                                           1
+  ('intelligence-v2', 'WS_escape')                                       1
+  ('intelligence-v2', 'lint_typecheck_red')                              1
+  ('pos', 'targeted_test_red')                                           1
+
+whole-suite reds: repo x N catch point
+  ('admin', 'certification_unknown')                                     17
+  ('api', 'certification_unknown')                                       17
+  ('admin', 'certification')                                             11
+  ('admin', 'task_gate')                                                 8
+  ('api', 'certification')                                               8
+  ('api', 'task_gate')                                                   5
+  ('builder-v2', 'certification')                                        1
+  ('intelligence-v2', 'certification')                                   1
+
+whole-suite reds: month x N
+  ('Oct', 'certification_unknown')                                       29
+  ('Oct', 'certification')                                               11
+  ('Nov', 'certification')                                               10
+  ('Oct', 'task_gate')                                                   9
+  ('Nov', 'certification_unknown')                                       5
+  ('Nov', 'task_gate')                                                   4
+
+whole-suite reds: requirements.py FP x N
+  ('False', 'certification_unknown')                                     17
+  ('True', 'certification_unknown')                                      17
+  ('False', 'certification')                                             16
+  ('False', 'task_gate')                                                 10
+  ('True', 'certification')                                              5
+  ('True', 'task_gate')                                                  3
+
+N_why among known
+  known name(s) outside alwaysRun/areas: not in alwaysRun/areas          19
+  alwaysRun(admin test:architecture)                                     8
+  alwaysRun(api architecture tier)                                       2
+  known name(s) outside alwaysRun/areas: repo declares nothing           2
+
+hindsight+unknown-all-caught: residual gates by class
+  environment_or_timing_flake                                            8
+  collateral_domain_test                                                 4
+  same_failure_in_several_runs_(inherited?)                              3
+residual (run,repo) pairs 11 gates 15
+residual excl flake+inherited: gates 4
+
+C certification reds by repo
+  proxima-api                                                            20
+  proxima-storefront-v2                                                  2
+  proxima-app                                                            1

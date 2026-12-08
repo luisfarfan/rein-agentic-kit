@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import subprocess
@@ -17,7 +18,6 @@ sys.path.insert(0, LIB)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import failure_triage as triage  # noqa: E402
-import gate_execution as execution  # noqa: E402
 import quick  # noqa: E402
 import quick_driver  # noqa: E402
 import quota  # noqa: E402
@@ -78,30 +78,9 @@ class Implementers(unittest.TestCase):
         self.assertEqual(dispatched(state_of(), config(implement=["claude/sonnet"]), BUSY), quota.SONNET)
 
     def test_the_owner_choice_wins(self):
-        cfg = config(implement=["claude/haiku"], escalate=["claude/opus"])
+        cfg = config(implement=["claude/haiku"])
         cfg.override = ("codex", "mine")
-        self.assertEqual(dispatched(state_of(code_reds=5, failing=['x']), cfg), ("codex", "mine"))
-
-
-class Escalation(unittest.TestCase):
-    CFG = config(escalate=["claude/opus"])
-
-    def test_only_repeated_code_failures_escalate(self):
-        self.assertEqual(dispatched(state_of(code_reds=1, failing=['x']), self.CFG), quota.SONNET)
-        self.assertEqual(dispatched(state_of(code_reds=2, failing=['x']), self.CFG), quota.OPUS)
-        self.assertEqual(dispatched(state_of(code_reds=9, failing=['x']), CFG), quota.SONNET, "opt-in")
-
-    def test_it_needs_measured_capacity(self):
-        limits = {"claude": {"session": 95.0, "weekly": 10.0}, "codex": OK["codex"]}
-        self.assertEqual(dispatched(state_of(code_reds=2, failing=['x']), self.CFG, limits), quota.CODEX)
-
-    def test_what_counts_as_a_code_failure(self):
-        for checks, count in ((["code"], 1), (["infra", "code"], 1), (["code", "policy"], 0),
-                              (["timeout"], 0), (["unproven"], 0), ([], 0)):
-            new, _ = sd.decide(state_of(status="gating"),
-                               sd.GateVerdict("1", 1, "test [failed] exit=1", checks=checks,
-                                              defects=["x"] * ("code" in checks)), self.CFG)
-            self.assertEqual((new.tasks["1"].status, new.tasks["1"].code_reds), ("pending", count), checks)
+        self.assertEqual(dispatched(state_of(), cfg), ("codex", "mine"))
 
 
 class Auditors(unittest.TestCase):
@@ -163,8 +142,8 @@ class BlockedChecks(unittest.TestCase):
             [gate] = actions
             self.assertEqual((gate.kind, gate.options), ("task_gate", ["retry", "fix", "skip"]))
             task = new.tasks["1"]
-            self.assertEqual((task.status, task.attempts, task.dispatch_id, task.code_reds),
-                             ("gated", 1, "d1", 0))
+            self.assertEqual((task.status, task.attempts, task.dispatch_id),
+                             ("gated", 1, "d1"))
 
     def test_each_failed_check_is_judged_on_its_own(self):
         infra = "E  ConnectionRefusedError: Connection refused"
@@ -195,7 +174,7 @@ class BlockedChecks(unittest.TestCase):
             self.assertEqual(checks, ["infra"], noise)
             new, [gate] = sd.decide(state_of(status="gating", dispatch_id="d1", rechecked=True),
                                     sd.GateVerdict("1", 1, ship.failure_detail(out), "d1", checks=checks), CFG)
-            self.assertEqual((gate.kind, new.tasks["1"].code_reds), ("task_gate", 0), noise)
+            self.assertEqual(gate.kind, "task_gate", noise)
         self.assertEqual(ship.red_checks("not json"), ["unreadable"])
 
     def test_a_verification_reports_its_structured_outcome(self):
@@ -217,7 +196,7 @@ class BlockedChecks(unittest.TestCase):
         state = state_of(status="gated", dispatch_id="d1")
         state.gates["g"] = {"task_id": "1", "kind": "setup", "message_id": ""}
         new, actions = sd.decide(state, sd.GateResolved("g", "retry"), CFG)
-        self.assertEqual((actions, new.tasks["1"].status), ([sd.RunGate("1", True)], "gating"))
+        self.assertEqual((actions, new.tasks["1"].status), ([sd.RunGate("1")], "gating"))
 
     def test_a_rerun_waits_for_the_cancelled_check_to_exit(self):
         pool, release, started = ship.GatePool(), threading.Event(), threading.Event()
@@ -248,7 +227,7 @@ class BlockedChecks(unittest.TestCase):
 
     def test_retry_runs_only_the_check_of_the_same_attempt(self):
         new, actions = self.answer("retry")
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         task = new.tasks["1"]
         self.assertEqual((task.status, task.dispatch_id, task.attempts, task.check_blocked),
                          ("gating", "d1", 1, ""))
@@ -291,7 +270,7 @@ class Launches(unittest.TestCase):
             self.assertEqual(quota.authorized(allowed, agent, model), ok, (allowed, agent, model))
 
     def test_each_launch_carries_the_list_it_was_chosen_from(self):
-        cfg = config(implement=["codex/m"], escalate=["codex/m", "claude/opus"])
+        cfg = config(implement=["codex/m"])
 
         def carried(state, event, cfg):
             before = [list(state.tasks["1"].allowed), list(state.audit_allowed)]
@@ -300,7 +279,6 @@ class Launches(unittest.TestCase):
             return next(a.allowed for a in actions if isinstance(a, (sd.Dispatch, sd.StartAudit)))
         tick = sd.Tick(10_000.0, OK)
         self.assertEqual(carried(state_of(), tick, cfg), [["codex", "m"]])
-        self.assertEqual(carried(state_of(code_reds=2, failing=['x']), tick, cfg), [["codex", "m"], ["claude", "opus"]])
         cfg.override = ("codex", "mine")
         self.assertEqual(carried(state_of(allowed=[["x", "y"]]), tick, cfg), [])
         state = state_of(status="done")
@@ -394,14 +372,6 @@ class Launches(unittest.TestCase):
                 except Exception as exc:  # noqa: BLE001
                     self.fail("%s: %r" % (text, exc))
                 self.assertTrue(problems, text)
-
-    def test_execution_names_agree_whatever_was_inherited(self):
-        old, new = "PROXIMA_EXEC_FRESH", "REIN_EXEC_FRESH"
-        for inherited, own, value in (({old: "1"}, None, "1"), ({new: "1"}, {}, "1"),
-                                      ({old: "1", new: "2"}, None, "2"), ({new: "1"}, {old: "3"}, "3")):
-            with mock.patch.dict(os.environ, inherited):
-                env = execution.child_env(own)
-            self.assertEqual((env[old], env[new]), (value, value))
 
 
 class SwappedLaunches(ShipCase):

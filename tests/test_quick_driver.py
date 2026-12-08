@@ -7,6 +7,7 @@ The workspaces are temp dirs so the record can be really written.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import shutil
@@ -20,11 +21,14 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
+sys.path.insert(0, HERE)
 import gate  # noqa: E402
+import project_brief  # noqa: E402
 import quick  # noqa: E402
 import quick_driver  # noqa: E402
 import ship  # noqa: E402
 import verify  # noqa: E402
+import version as rein_version  # noqa: E402
 from orca_client import OrcaClient  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "orca")
@@ -108,6 +112,8 @@ class _Git:
             return (1, "") if self.exclude is None else (0, self.exclude + "\n")
         if args[:2] == ("rev-parse", "--abbrev-ref"):
             return 0, self.branch + "\n"
+        if args[:1] == ("for-each-ref",):
+            return 0, "".join(b + "\n" for b in sorted(self.local_refs))
         if args == ("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"):
             return (1, "") if self.origin_head is None else (0, self.origin_head + "\n")
         if args[:3] == ("rev-parse", "--verify", "--quiet"):
@@ -189,7 +195,7 @@ class DriverCase(unittest.TestCase):
         return code, orca, git
 
     def record(self, workspace):
-        with open(os.path.join(workspace, ".rein", "quick.json"), encoding="utf-8") as fh:
+        with open(_state.record(workspace), encoding="utf-8") as fh:
             return json.load(fh)
 
     def text(self):
@@ -211,7 +217,10 @@ class StartTests(DriverCase):
         code, orca, git = self.run_quick("arregla el boton", linear="PPR-9")
         self.assertEqual(code, 0)
         [argv] = orca.launches()
-        brief = quick.build_brief("arregla el boton", "PPR-9", False, ship.BIN)
+        # The standing project brief: the branch it starts from is the one fact this repo declares.
+        brief = quick.build_brief("arregla el boton", "PPR-9", False, ship.worker_rein("quick"),
+                                  project_brief=project_brief.render(project_brief.gather(self.repo_path, "develop")))
+        self.assertIn("Integration branch: develop", brief)
         self.assertEqual(argv, [
             "ORCA", "worktree", "create", "--repo", "id:r1", "--name", "quick-arregla-el-boton",
             "--base-branch", "develop", "--agent", "claude", "--model", "sonnet",
@@ -219,9 +228,9 @@ class StartTests(DriverCase):
             "--linear-issue", "PPR-9",
             "--json"])
         rec = self.record(self.worktree)
-        self.assertEqual(rec.pop("brief"), brief)  # kept for `rein quick resend`
         self.assertIsInstance(rec.pop("outside_before"), dict)  # the other checkouts, for the guard
         self.assertEqual(rec.pop("policy_root"), self.repo_path)  # whose ship.models its audit obeys
+        self.assertEqual(rec.pop("reinVersion"), rein_version.VERSION)  # which REIN wrote the file
         self.assertEqual(rec, quick.new_record(
             "proxima-api", self.worktree, "develop", SHA, "claude", "sonnet",
             "arregla el boton", "PPR-9", 1234.5))
@@ -305,21 +314,20 @@ class StartTests(DriverCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.base_branch_of(orca), "origin/main")
         self.assertEqual(self.record(self.worktree)["base"], "main")
-        self.assertIn("este repo no tiene develop; parto de main", self.out)
+        self.assertNotIn("este repo no tiene develop", self.text())  # develop is not special any more
         self.assertIn((self.repo_path, "fetch", "origin", "--", "main"), git.calls)
 
-    def test_without_develop_or_origin_head_it_uses_origin_main(self):
-        git = _Git()
-        git.local_refs = set()
+    def test_without_origin_head_the_checked_out_branch_is_the_base(self):
+        git = _Git(branch="main")  # was: the fixture's checkout said develop while no develop existed
+        git.local_refs = {"main"}
         git.remote_refs = {"main"}
         code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
         self.assertEqual(self.base_branch_of(orca), "origin/main")
         self.assertEqual(self.record(self.worktree)["base"], "main")
-        self.assertIn("este repo no tiene develop; parto de main", self.out)
 
-    def test_without_develop_or_origin_head_it_uses_a_local_main(self):
-        git = _Git()
+    def test_without_origin_head_it_uses_the_local_checked_out_branch(self):
+        git = _Git(branch="main")  # was: the fixture's checkout said develop while only main existed
         git.local_refs = {"main"}
         code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
@@ -335,7 +343,7 @@ class StartTests(DriverCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.base_branch_of(orca), "origin/trunk")
         self.assertEqual(self.record(self.worktree)["base"], "trunk")
-        self.assertIn("este repo no tiene develop; parto de trunk", self.out)
+        self.assertNotIn("este repo no tiene develop", self.text())
 
     def test_a_missing_develop_fetch_failure_is_not_reported_when_falling_back(self):
         git = _Git()
@@ -349,26 +357,48 @@ class StartTests(DriverCase):
         self.assertEqual(code, 0)
         self.assertNotIn("no pude actualizar", self.text())
 
-    def test_only_a_local_develop_is_still_develop(self):
+    def test_a_local_develop_does_not_outrank_the_remote_default(self):
+        # was test_only_a_local_develop_is_still_develop: develop is no longer special
         git = _Git()
         git.local_refs = {"develop"}
         git.origin_head = "origin/main"
         git.remote_refs = {"main"}
         code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
-        self.assertEqual(self.base_branch_of(orca), "develop")
-        self.assertEqual(self.record(self.worktree)["base"], "develop")
-        self.assertNotIn("este repo no tiene develop", self.text())
+        self.assertEqual(self.base_branch_of(orca), "origin/main")
+        self.assertEqual(self.record(self.worktree)["base"], "main")
 
-    def test_develop_on_origin_wins_over_the_remote_default(self):
+    def test_origin_develop_beside_another_remote_default_is_ambiguous_and_refused(self):
+        # was test_develop_on_origin_wins_over_the_remote_default: Rein never guesses between the two
         git = _Git()
         git.local_refs = set()
         git.remote_refs = {"develop", "main"}
         git.origin_head = "origin/main"
         code, orca, _ = self.run_quick(git=git)
+        self.assertEqual(code, 2)
+        self.assertEqual(orca.launches(), [])
+        self.assertIn("both main and develop exist on the remote; declare gate.integrationBranch", self.text())
+        self.assertIn("--base", self.text())
+
+    def test_a_declared_integration_branch_settles_the_ambiguity(self):
+        git = _Git()
+        git.local_refs = set()
+        git.remote_refs = {"develop", "main"}
+        git.origin_head = "origin/main"
+        with open(os.path.join(self.repo_path, "flow.config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"gate": {"integrationBranch": "develop"}}, fh)
+        code, orca, _ = self.run_quick(git=git)
         self.assertEqual(code, 0)
         self.assertEqual(self.base_branch_of(orca), "origin/develop")
-        self.assertNotIn("este repo no tiene develop", self.text())
+
+    def test_an_explicit_base_needs_no_integration_branch(self):
+        git = _Git()
+        git.local_refs = set()
+        git.remote_refs = {"develop", "main"}
+        git.origin_head = "origin/main"  # ambiguous, but the owner named the base
+        code, orca, _ = self.run_quick(git=git, base="main")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.base_branch_of(orca), "origin/main")
 
     def test_no_develop_and_no_default_asks_for_base_and_calls_orca_not_at_all(self):
         git = _Git()
@@ -534,7 +564,7 @@ class AgentTests(DriverCase):
         self.assertEqual(code, 1)
         self.assertTrue(orca.called("account", "list"))
         self.assertFalse(orca.launches())
-        self.assertFalse(os.path.exists(os.path.join(self.worktree, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(self.worktree)))
 
     def test_override_keeps_explicit_model_when_capacity_is_known(self):
         orca = _Orca(self.repos, _limits(20, 20), self.worktree)
@@ -565,21 +595,19 @@ class PlacementTests(DriverCase):
         self.assertEqual(argv[argv.index("--name") + 1], "quick-arregla-el-boton-3")
 
     def test_existing_record_refuses(self):
-        os.makedirs(os.path.join(self.repo_path, ".rein"))
-        with open(os.path.join(self.repo_path, ".rein", "quick.json"), "w") as fh:
+        with open(_state.record(self.repo_path), "w") as fh:
             fh.write("{}")
         code, orca, _ = self.run_quick(here=True)
         self.assertEqual(code, 2)
-        self.assertIn("quick.json", self.text())
-        self.assertIn("borra %s cuando la tarea anterior esté commiteada"
-                      % os.path.join(self.repo_path, ".rein", "quick.json"), self.text())
+        self.assertIn("already has a quick task", self.text())
+        self.assertIn("rein quick close %s" % self.repo_path, self.text())
         self.assertEqual(orca.launches(), [])
-        self.assertTrue(os.path.exists(os.path.join(self.repo_path, ".rein", "quick.json")))
+        self.assertTrue(os.path.exists(_state.record(self.repo_path)))
 
-    def test_the_brief_names_this_checkouts_rein_as_the_fallback(self):
+    def test_the_brief_names_this_checkouts_rein_by_absolute_path(self):
         _, orca, _ = self.run_quick()
         brief = orca.launches()[0][orca.launches()[0].index("--prompt") + 1]
-        self.assertIn("python3 %s quick done" % ship.BIN, brief)
+        self.assertIn("%s quick report" % ship.REIN, brief)
         self.assertTrue(os.path.isabs(ship.BIN))
 
     def test_orca_failure_is_126_and_writes_no_record(self):
@@ -602,37 +630,20 @@ class PlacementTests(DriverCase):
         self.assertEqual(code, 126)
         self.assertIn("no orca", self.text())
 
-    def test_unignored_rein_prints_the_exclude_line(self):
+    def test_the_task_leaves_nothing_in_the_worktree_so_no_exclude_hint_is_needed(self):
         code, _, _ = self.run_quick(git=_Git(ignored=False))
         self.assertEqual(code, 0)
-        self.assertIn('add ".rein/" to %s/.git/info/exclude' % self.worktree, self.text())
-        self.assertFalse(os.path.exists(os.path.join(self.worktree, ".git")))
-
-    def test_linked_worktree_hint_names_the_common_dirs_exclude(self):
-        git = _Git(ignored=False)
-        git.exclude = "/repos/proxima-api/.git/info/exclude"
-        code, _, _ = self.run_quick(git=git)
-        self.assertEqual(code, 0)
-        self.assertIn('add ".rein/" to /repos/proxima-api/.git/info/exclude', self.text())
-        self.assertNotIn(self.worktree + "/.git/info/exclude", self.text())
-
-    def test_relative_exclude_path_is_made_absolute(self):
-        git = _Git(ignored=False)
-        git.exclude = ".git/info/exclude"
-        self.run_quick(git=git)
-        self.assertIn('add ".rein/" to %s' % os.path.join(self.worktree, ".git/info/exclude"),
-                      self.text())
-
-    def test_ignored_rein_prints_no_exclude_line(self):
-        self.run_quick(git=_Git(ignored=True))
         self.assertNotIn("info/exclude", self.text())
+        self.assertFalse(os.path.exists(os.path.join(self.worktree, ".rein")))
+        self.assertTrue(os.path.isfile(_state.record(self.worktree)))
 
     def test_brief_is_one_argv_element(self):
         sentence = 'arregla "el boton" $(rm -rf ~) y `id`; \'x\''
         code, orca, _ = self.run_quick(sentence)
         self.assertEqual(code, 0)
         [argv] = orca.launches()
-        brief = quick.build_brief(sentence, "", quick.looks_like_bug(sentence), ship.BIN)
+        brief = quick.build_brief(sentence, "", quick.looks_like_bug(sentence), ship.worker_rein("quick"),
+                                  project_brief=project_brief.render(project_brief.gather(self.repo_path, "develop")))
         self.assertEqual(argv[argv.index("--prompt") + 1], brief)
         self.assertEqual(argv.count(brief), 1)
 
@@ -656,11 +667,15 @@ class RunGitTests(unittest.TestCase):
 DISPATCH = "ctx_audit"
 LINT, TYPES, SUITE, ONE = "make lint", "make types", "make test", "make one {target}"
 CONFIG = {"commands": {"lint": LINT, "typecheck": TYPES, "test": SUITE, "testOne": ONE},
-          "ship": {"riskyPaths": ["**/auth/**"], "largeChangeFiles": 3}}
+          "ship": {"largeChangeFiles": 3}}
 
 
-def _result(slot, outcome="ok", code=0, output=""):
-    return verify.CommandResult(slot, "cmd", outcome != "not_invocable", outcome, code, [], 7,
+def _result(slot, outcome="ok", code=0, output="", command="cmd"):
+    # A test check that exits 0 with no output proves nothing (RED), and one whose output no runner summary
+    # accounts for is not observed (126): a green test slot prints the summary of the tests it ran.
+    if not output and outcome == "ok" and slot in ("test", "testOne", "testIntegration"):
+        output = "1 passed in 0.01s"
+    return verify.CommandResult(slot, command, outcome != "not_invocable", outcome, code, [], 7,
                                 output=output)
 
 
@@ -673,7 +688,7 @@ class _Gate:
 
     def __call__(self, slot, command, cwd, timeout, configured=None):
         self.calls.append((slot, command, cwd, timeout, configured))
-        return self.results.get(slot) or _result(slot)
+        return self.results.get(slot) or _result(slot, command=command)
 
     def slots(self):
         return [c[0] for c in self.calls]
@@ -795,29 +810,48 @@ class DoneCase(unittest.TestCase):
         self.write(".gitignore", ".rein/\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "base")
+        # The base is published, as in the worktree Orca made: with nothing to compare with REIN cannot tell
+        # a change from the history under it.
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
         code = subprocess.run(["git", "-C", self.ws, "rev-parse", "HEAD"],
                               capture_output=True, text=True).stdout.strip()
         if record:
             rec = quick.new_record("proxima-api", self.ws, "develop", code, "claude", "sonnet",
                                    "arregla el login", "", 1.0)
             rec.update(record_fields)
-            self.write(".rein/quick.json", json.dumps(rec))
+            _state.write_record(self.ws, json.dumps(rec))
 
     def audit_rounds(self):
-        with open(os.path.join(self.ws, ".rein", "quick.json"), encoding="utf-8") as fh:
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
             return json.load(fh)["audit_rounds"]
 
     def reviewer(self, verdict, findings=(), files=("src/auth/login.ts",)):
         def play():
+            # A real schema-3 episode, judged from the base the quick record carries.
+            with open(_state.record(self.ws), encoding="utf-8") as fh:
+                record = json.load(fh)
+            # The id the driver gave this audit round; "opus-reviewer" is anyone else recording on their own.
             gate.record_review(self.ws, "quick-quick-fix", verdict, list(files), list(findings),
-                               "opus-reviewer")
+                               record.get("audit_token") or "opus-reviewer", base=record["base_sha"])
         return play
 
+    def standing(self, files=("src/auth/login.ts",)):
+        """An approval from an audit round this driver ran before: the episode its auditor recorded under
+        that round's id, and what the driver kept of the verdict it read (in the record)."""
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            record = json.load(fh)
+        _state.write_record(self.ws, json.dumps(dict(record, audit_token="audit-earlier-round")))
+        self.reviewer("APPROVED", files=files)()
+        seen = ship.observed(gate.latest_episode(self.ws, "quick-quick-fix"), "d_earlier")
+        _state.write_record(self.ws, json.dumps(dict(record, audit_token="audit-earlier-round", audit=seen)))
+
     def done(self, *, run=None, orca=None, cwd=None, env=None, clock=None, **kw):
+        """`rein quick done <workspace>` as the orchestrator runs it: from outside the agent's worktree."""
         run = run or _Gate()
         orca = orca or _AuditOrca()
+        kw.setdefault("target", self.ws)
         code = quick_driver.done_quick(
-            cwd=cwd or self.ws, client=OrcaClient(executable="ORCA", runner=orca), run=run,
+            cwd=cwd or self.root, client=OrcaClient(executable="ORCA", runner=orca), run=run,
             clock=clock or _Clock(), env={} if env is None else env, say=self.out.append, **kw)
         return code, run, orca
 
@@ -834,14 +868,44 @@ def _beyond_tidying(calls):
 
 
 class DoneGateTests(DoneCase):
+    # e2e D01: a green `quick done` ran the certification's checks and left evidence `rein status` accepts.
+    def status(self):
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            base = json.load(fh)["base_sha"]
+        rein = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins", "rein", "bin", "rein")
+        return subprocess.run([sys.executable, rein, "status", self.ws, "--base", base],
+                              capture_output=True, text=True)
+
+    def test_a_green_done_runs_every_required_check_and_rein_status_then_stands(self):
+        self.make_repo()
+        self.write("src/foo.ts", "v2\n")
+        self.write("src/new.test.ts", "new\n")  # an untracked file: the tree `done` judged is the tree as it is
+        before = self.status()
+        self.assertEqual(before.returncode, 1, before.stdout)
+        code, run, _ = self.done()
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
+        self.assertEqual([c[1] for c in run.calls][-1], SUITE, "the full suite, not the affected tests")
+        after = self.status()
+        self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+        self.write("src/foo.ts", "v3\n")  # and only for that tree
+        self.assertEqual(self.status().returncode, 1)
+
+    def test_a_red_done_does_not_stand(self):
+        self.make_repo()
+        self.write("src/foo.ts", "v2\n")
+        code, _, _ = self.done(run=_Gate({"test": _result("test", "failed", 1, "1 failed")}))
+        self.assertEqual(code, 1, self.text())
+        self.assertEqual(self.status().returncode, 1)
+
     def test_a_green_change_without_review_is_implemented_not_integrated(self):
         self.make_repo()
         self.write("src/foo.ts", "v2\n")
         code, _, _ = self.done()
         self.assertEqual(code, 0)
         self.assertIn("delivery: implemented (not integrated yet)", self.text())
-        self.assertIn("integration handoff unavailable (gate.integrationReady is not configured)", self.text())
-        with open(os.path.join(self.ws, ".rein", "quick.json"), encoding="utf-8") as fh:
+        self.assertIn("integration handoff unavailable (gate.certifier is not configured)", self.text())
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["delivery"], "implemented")
 
     def test_no_record_is_usage(self):
@@ -852,21 +916,21 @@ class DoneGateTests(DoneCase):
         self.assertEqual(run.calls, [])
 
     def test_outside_a_git_repo_is_126(self):
-        code, run, _ = self.done(cwd=self.root)
+        code, run, _ = self.done(cwd=self.root, target="")
         self.assertEqual(code, 126)
         self.assertEqual(run.calls, [])
 
     def test_unreadable_record_is_usage(self):
         self.make_repo()
-        self.write(".rein/quick.json", "{not json")
+        _state.write_record(self.ws, "{not json")
         code, _, _ = self.done()
         self.assertEqual(code, 2)
-        self.assertIn(quick.RECORD, self.text())
+        self.assertIn(_state.record(self.ws), self.text())
 
-    def test_finds_the_record_from_a_subdirectory(self):
+    def test_finds_the_record_from_a_path_inside_the_workspace(self):
         self.make_repo()
         self.write("src/foo.ts", "v2\n")
-        code, run, _ = self.done(cwd=os.path.join(self.ws, "src"))
+        code, run, _ = self.done(target=os.path.join(self.ws, "src"))
         self.assertEqual(code, 0)
         self.assertEqual({c[2] for c in run.calls}, {self.ws})
 
@@ -891,18 +955,11 @@ class DoneGateTests(DoneCase):
         self.assertEqual(code, 0)
         self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
         slot, command, cwd, timeout, configured = run.calls[2]
-        self.assertEqual((command, configured), ("make one src/foo.test.ts", ONE))
+        self.assertEqual((command, configured), (SUITE, SUITE))  # the certification's test check, not a selection
         self.assertEqual((cwd, timeout), (self.ws, 900.0))
         self.assertIn("verdict: green", self.text())
         self.assertEqual(_beyond_tidying(orca.calls), [])  # no audit, no Orca
         self.assertEqual(self.audit_rounds(), 0)
-
-    def test_gate_timeout_comes_from_the_config(self):
-        cfg = dict(CONFIG, ship=dict(CONFIG["ship"], gateTimeoutSeconds=42))
-        self.make_repo(config=cfg)
-        self.write("src/foo.ts", "v2\n")
-        _, run, _ = self.done()
-        self.assertEqual({c[3] for c in run.calls}, {42})
 
     def test_red_shows_error_lines_only(self):
         self.make_repo()
@@ -920,15 +977,15 @@ class DoneGateTests(DoneCase):
         self.assertNotIn("late noise 15", text)
         self.assertIn("early noise 29", text)  # two lines of context around the error
 
-    def test_admission_timeout_leaves_quick_pending_without_starting_audit(self):
+    def test_a_queue_timeout_is_setup_without_starting_audit(self):
         self.make_repo()
         self.write("src/auth/login.ts", "v2\n")
         result = _result("lint", "not_invocable", 75)
         result.execution = {"executionState": "queue_timeout", "queueMs": 100, "runMs": 0}
         run = _Gate({"lint": result})
         code, _, orca = self.done(run=run, env=TERMINAL)
-        self.assertEqual(code, 75)
-        self.assertIn("Waiting for execution capacity", self.text())
+        self.assertEqual(code, 126)
+        self.assertIn("verdict: setup", self.text())
         self.assertEqual(self.audit_rounds(), 0)
         self.assertEqual(_beyond_tidying(orca.calls), [])
 
@@ -951,22 +1008,20 @@ class DoneGateTests(DoneCase):
         self.assertIn("plan", self.text())
         self.assertEqual(_beyond_tidying(orca.calls), [])
 
-    def test_no_related_tests_is_said(self):
+    def test_a_file_no_test_reaches_still_runs_the_suite(self):
         self.make_repo()
         self.write("src/bar.ts", "v2\n")
         code, run, _ = self.done()
         self.assertEqual(code, 0)
-        self.assertEqual(run.slots(), ["lint", "typecheck"])
-        self.assertIn("sin tests relacionados", self.text())
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
 
-    def test_without_testone_the_suite_runs_once_and_says_so(self):
+    def test_without_testone_the_suite_runs_once(self):
         cfg = {"commands": {"test": SUITE}, "ship": CONFIG["ship"]}
         self.make_repo(config=cfg)
         self.write("src/foo.ts", "v2\n")
         code, run, _ = self.done()
         self.assertEqual(code, 0)
         self.assertEqual(run.slots(), ["test"])
-        self.assertIn("suite", self.text())
 
     def test_without_test_or_testone_it_says_no_tests_ran(self):
         cfg = {"commands": {"lint": LINT}, "ship": CONFIG["ship"]}
@@ -975,7 +1030,7 @@ class DoneGateTests(DoneCase):
         code, run, _ = self.done()
         self.assertEqual(code, 0)
         self.assertEqual(run.slots(), ["lint"])
-        self.assertIn("el repo no define `test` ni `testOne`", self.text())
+        self.assertIn("el repo no define `test`", self.text())
 
     def test_too_many_affected_tests_without_a_suite_says_so(self):
         cfg = {"commands": {"lint": LINT, "testOne": ONE}, "ship": CONFIG["ship"], "gate": {"affectedMax": 5}}
@@ -996,28 +1051,56 @@ class DoneGateTests(DoneCase):
         self.assertEqual(run.slots(), ["lint"])
         self.assertIn("skipped", self.text())
 
-    def test_the_same_state_is_not_checked_twice(self):
-        self.make_repo()
-        self.write("src/foo.ts", "v2\n")
-        first, second = _Gate(), _Gate()
-        self.done(run=first)
-        self.done(run=second)
-        self.assertEqual(first.slots(), ["lint", "typecheck", "test"])
-        self.assertEqual(second.slots(), [])
-        self.assertIn("cached", self.text())
-
 
 class DoneAuditTests(DoneCase):
+    # D1 / A08: only an audit the driver ran approves a quick.
+    def forge(self, reviewer="definitely-not-me"):
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            base = json.load(fh)["base_sha"]
+        gate.record_review(self.ws, "quick-quick-fix", "APPROVED", ["src/auth/login.ts"], [], reviewer, base=base)
+
+    def test_an_episode_the_implementer_recorded_does_not_spare_the_audit(self):
+        self.risky()
+        self.forge()
+        code, _, orca = self.done(env=TERMINAL, orca=_AuditOrca(on_start=self.reviewer("APPROVED")))
+        self.assertEqual(len(orca.called("orchestration", "worker-start")), 1, self.text())
+        self.assertNotIn("auditoría vigente", self.text())
+        self.assertEqual(code, 0, self.text())
+
+    def test_an_episode_forged_while_the_auditor_runs_is_not_its_verdict(self):
+        self.risky()
+        code, _, orca = self.done(env=TERMINAL, orca=_AuditOrca(on_start=self.forge))  # the auditor records nothing
+        self.assertEqual(code, 126, self.text())
+        self.assertIn("not under the reviewer id this audit round was given", self.text())
+        self.assertNotIn("audit: APPROVED", self.text())
+
+    def test_the_brief_gives_the_auditor_an_id_nobody_else_has_and_the_record_keeps_what_was_observed(self):
+        self.risky()
+        orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
+        self.assertEqual(self.done(env=TERMINAL, orca=orca)[0], 0, self.text())
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            record = json.load(fh)
+        [task] = orca.called("orchestration", "task-create")
+        self.assertIn("--reviewer %s " % record["audit_token"], " ".join(task))
+        episode = gate.latest_episode(self.ws, "quick-quick-fix")
+        self.assertEqual(record["audit"]["reviewed_state_hash"], episode["reviewed_state_hash"])
+        self.assertEqual((record["audit"]["verdict"], record["audit"]["reviewer"]),
+                         ("APPROVED", record["audit_token"]))
+        # ... and that approval is reused while it stands: no second auditor
+        again = _AuditOrca()
+        self.assertEqual(self.done(env=TERMINAL, orca=again)[0], 0, self.text())
+        self.assertEqual(again.called("orchestration", "worker-start"), [])
+
     def risky(self, **kw):
         self.make_repo(**kw)
         self.write("src/auth/login.ts", "v2\n")
 
-    def test_a_standing_approval_runs_no_full_suite(self):
+    def test_a_standing_approval_launches_no_second_audit(self):
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         code, run, orca = self.done(env=TERMINAL)
         self.assertEqual(code, 0, self.text())
-        self.assertNotIn(SUITE, [c[1] for c in run.calls])
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test"])  # the certification's checks still run
         self.assertEqual(orca.called("orchestration", "worker-start"), [])
 
     def test_risky_without_terminal_is_126(self):
@@ -1066,10 +1149,8 @@ class DoneAuditTests(DoneCase):
         orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
         code, run, _ = self.done(orca=orca, env=TERMINAL)
         self.assertEqual(code, 0)
-        # A risky change goes to the audit: the full suite runs first, instead of the affected tests.
         self.assertEqual(run.slots(), ["lint", "typecheck", "test"])
         self.assertEqual(run.calls[2][1], SUITE)
-        self.assertIn("suite completa", self.text())
         [create] = orca.called("orchestration", "run-create")
         self.assertEqual(create[create.index("--objective") + 1], "rein quick quick-fix")
         [task] = orca.called("orchestration", "task-create")
@@ -1079,6 +1160,8 @@ class DoneAuditTests(DoneCase):
         self.assertIn("Run the rein-audit skill on " + self.ws, spec)
         self.assertIn("--change quick-quick-fix", spec)
         self.assertIn("src/auth/login.ts", spec)
+        with open(_state.record(self.ws), encoding="utf-8") as fh:
+            self.assertIn("--base %s " % json.load(fh)["base_sha"], spec)  # the record covers what changed
         [start] = orca.called("orchestration", "worker-start")
         for flag, value in (("--worktree", "path:" + self.ws), ("--agent", "claude"),
                             ("--model", "opus"), ("--task", "task_1")):
@@ -1088,7 +1171,7 @@ class DoneAuditTests(DoneCase):
         self.assertEqual([c[c.index("--ack") + 1] for c in acks], ["d1"])
         self.assertEqual(self.audit_rounds(), 0)  # an approval spends no round
         self.assertIn("APPROVED", self.text())
-        self.assertTrue(os.path.exists(os.path.join(self.ws, quick.RECORD)))  # never deleted
+        self.assertTrue(os.path.exists(_state.record(self.ws)))  # never deleted
 
     def test_changes_requested_is_red_and_counts_a_round(self):
         self.risky()
@@ -1106,7 +1189,7 @@ class DoneAuditTests(DoneCase):
 
         def play():
             seen.append(self.audit_rounds())
-            self.reviewer("APPROVED")()
+            self.standing()
         orca = _AuditOrca(on_start=play)
         self.done(orca=orca, env=TERMINAL)
         self.assertEqual(seen, [0])
@@ -1144,7 +1227,7 @@ class DoneAuditTests(DoneCase):
 
     def test_an_old_episode_is_not_a_new_verdict(self):
         self.risky()
-        self.reviewer("APPROVED")()  # left over from an earlier round...
+        self.standing()  # left over from an earlier round...
         self.write("src/auth/login.ts", "v3\n")  # ...and no longer matching the files
         code, _, _ = self.done(orca=_AuditOrca(), env=TERMINAL)
         self.assertEqual(code, 126)
@@ -1197,25 +1280,27 @@ class DoneAuditTests(DoneCase):
 
     def test_a_still_valid_approval_launches_nothing(self):
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         code, run, orca = self.done()  # no Orca terminal needed either
         self.assertEqual(code, 0)
         self.assertIn("auditoría vigente: aprobada", self.text())
         self.assertEqual(_beyond_tidying(orca.calls), [])
         self.assertEqual(self.audit_rounds(), 0)
 
-    def test_approved_then_a_tweak_outside_the_reviewed_files_stays_approved(self):
+    def test_approved_then_a_tweak_outside_the_reviewed_files_is_audited_again(self):
+        # The approval is bound to the state: every file that changed since the base is part of it.
         self.risky()
-        self.reviewer("APPROVED")()
-        self.write("src/bar.ts", "v2\n")  # not risky, not reviewed
-        code, _, orca = self.done(env=TERMINAL)
-        self.assertEqual(code, 0)
-        self.assertIn("auditoría vigente: aprobada", self.text())
-        self.assertEqual(orca.called("orchestration", "worker-start"), [])
+        self.standing()
+        self.write("src/bar.ts", "v2\n")  # not risky, but not reviewed either
+        orca = _AuditOrca(on_start=self.reviewer("APPROVED", files=("src/auth/login.ts", "src/bar.ts")))
+        code, _, _ = self.done(orca=orca, env=TERMINAL)
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(len(orca.called("orchestration", "worker-start")), 1)
+        self.assertNotIn("auditoría vigente", self.text())
 
     def test_approved_then_a_tweak_to_a_reviewed_file_is_audited_again(self):
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         self.write("src/auth/login.ts", "v3\n")
         orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
         code, _, _ = self.done(orca=orca, env=TERMINAL)
@@ -1225,7 +1310,7 @@ class DoneAuditTests(DoneCase):
 
     def test_a_new_risky_file_after_an_approval_is_audited(self):
         self.risky()
-        self.reviewer("APPROVED")()  # reviewed src/auth/login.ts only
+        self.standing()  # reviewed src/auth/login.ts only
         self.write("src/auth/session.ts", "v1\n")  # a second risky file, never reviewed
         orca = _AuditOrca(on_start=self.reviewer(
             "APPROVED", files=("src/auth/login.ts", "src/auth/session.ts")))
@@ -1238,7 +1323,7 @@ class DoneAuditTests(DoneCase):
     def test_an_approval_covering_every_risky_file_stands(self):
         self.risky()
         self.write("src/auth/session.ts", "v1\n")
-        self.reviewer("APPROVED", files=("src/auth/login.ts", "src/auth/session.ts"))()
+        self.standing(files=("src/auth/login.ts", "src/auth/session.ts"))
         code, _, orca = self.done()
         self.assertEqual(code, 0)
         self.assertIn("auditoría vigente: aprobada", self.text())
@@ -1246,7 +1331,7 @@ class DoneAuditTests(DoneCase):
 
     def test_an_approval_stands_even_after_the_cap(self):
         self.risky(audit_rounds=2)
-        self.reviewer("APPROVED")()
+        self.standing()
         code, _, _ = self.done()
         self.assertEqual(code, 0)
         self.assertIn("auditoría vigente: aprobada", self.text())
@@ -1283,7 +1368,7 @@ class DoneAuditTests(DoneCase):
         self.risky(audit_rounds=1)
         orca = _AuditOrca(on_start=self.reviewer("CHANGES_REQUESTED", ["BLOCKING: the real problem"]))
         self.done(orca=orca, env=TERMINAL)  # round 2 of 2: CHANGES_REQUESTED
-        self.reviewer("APPROVED")()  # a later episode of another verdict, now stale
+        self.standing()  # a later episode of another verdict, now stale
         self.write("src/auth/login.ts", "v9\n")
         self.out.clear()
         code, _, orca = self.done(env=TERMINAL)
@@ -1309,7 +1394,7 @@ class DoneAuditTests(DoneCase):
 
     def test_no_pending_audit_when_an_approval_stands(self):
         self.risky()
-        self.reviewer("APPROVED")()
+        self.standing()
         self.done()
         self.assertIn("verdict: green", self.text())
 
@@ -1404,7 +1489,7 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
         return code, orca
 
     def record(self, path):
-        with open(os.path.join(path, ".rein", "quick.json"), encoding="utf-8") as fh:
+        with open(_state.record(path), encoding="utf-8") as fh:
             return json.load(fh)
 
     def test_here_in_a_linked_worktree_uses_it_and_its_local_branch(self):
@@ -1418,7 +1503,7 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
         self.assertEqual(rec["base_sha"], self.g(self.linked, "rev-parse", "HEAD").strip())
         self.assertEqual(rec["workspace"], self.linked)
         self.assertEqual(self.fetches, [])
-        self.assertFalse(os.path.exists(os.path.join(self.main, ".rein", "quick.json")))
+        self.assertFalse(os.path.exists(_state.record(self.main)))
 
     def test_here_from_a_subdirectory_with_the_repo_named(self):
         sub = os.path.join(self.linked, "src")
@@ -1437,9 +1522,15 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
 
     def test_a_worktree_task_from_a_linked_worktree_finds_its_repo(self):
         orca = _Orca(self.repos, _limits(10, 10), worktree_path=self.linked)
-        code = quick_driver.start_quick("otra cosa", repo="", cwd=self.linked, agent="claude", model="sonnet",
-                                        client=OrcaClient(executable="ORCA", runner=orca), fetch=self.fetch,
-                                        now=lambda: 1.0, say=self.out.append)
+
+        def start(**kw):
+            return quick_driver.start_quick("otra cosa", repo="", cwd=self.linked, agent="claude", model="sonnet",
+                                            client=OrcaClient(executable="ORCA", runner=orca), fetch=self.fetch,
+                                            now=lambda: 1.0, say=self.out.append, **kw)
+        # No remote and two local branches (the repo's and the worktree's): nothing says which integrates.
+        self.assertEqual(start(), 2, self.out)
+        self.assertIn("gate.integrationBranch", self.out[-1])
+        code = start(base=self.g(self.main, "rev-parse", "--abbrev-ref", "HEAD").strip())
         self.assertEqual(code, 0, self.out)
         argv = orca.launches()[0]
         self.assertEqual(argv[argv.index("--repo") + 1], "id:r1")
@@ -1450,24 +1541,6 @@ class HereInLinkedWorktreeTests(unittest.TestCase):
         self.assertIn("path:" + self.main, orca.launches()[0])
         self.assertEqual(self.record(self.main)["base"], "develop")
 
-
-
-class TrackNewFilesTests(unittest.TestCase):
-    def test_new_files_are_marked_for_the_gate_and_unmarked_after(self):
-        import subprocess as sp
-        with tempfile.TemporaryDirectory() as root:
-            sp.run(["git", "init", "-q", root], check=True)
-            for name in ("new_test.py", "notes[1].txt"):
-                with open(os.path.join(root, name), "w") as handle:
-                    handle.write("x\n")
-            marked = quick_driver.track_new_files(root, ["new_test.py", "notes[1].txt"])
-            self.assertEqual(sorted(marked), ["new_test.py", "notes[1].txt"])
-            status = sp.run(["git", "-C", root, "status", "--porcelain"], capture_output=True, text=True).stdout
-            self.assertIn(" A new_test.py", status)
-            quick_driver.untrack_new_files(root, marked)
-            status = sp.run(["git", "-C", root, "status", "--porcelain"], capture_output=True, text=True).stdout
-            self.assertIn("?? new_test.py", status)
-            self.assertEqual(quick_driver.track_new_files(root, []), [])
 
 
 if __name__ == "__main__":

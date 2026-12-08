@@ -1,8 +1,5 @@
-"""Quick lane, three gaps of the retest.
+"""Quick lane, two gaps of the retest.
 
-- `rein quick allow-config <workspace> <path,...>` grants --allow-config to a quick already
-  running: the record is updated and the agent is told in its own terminal (the orchestrator had
-  to discard and relaunch before);
 - the brief of a quick (and of a ship task) names the config files its task is authorized to
   change, so the agent does not ask about them;
 - the agent's report travels as text: `rein quick report "<text or file>"` stores it in the
@@ -11,6 +8,7 @@
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import contextlib
 import io
 import json
@@ -32,55 +30,6 @@ from orca_client import OrcaClient  # noqa: E402
 from test_quick_cli import _run, rein_cli  # noqa: E402
 from test_quick_driver import DriverCase  # noqa: E402
 from test_quick_inbox import Case, Orca  # noqa: E402
-
-
-class AllowConfig(Case):
-    def client(self, orca):
-        return OrcaClient(executable="ORCA", runner=orca)
-
-    def test_it_updates_the_record_and_tells_the_agent(self):
-        orca = Orca()
-        code = quick_inbox.allow_config(self.ws, "flow.config.json, mise.toml", self.client(orca),
-                                        say=self.out.append)
-        self.assertEqual(code, 0, self.text())
-        self.assertEqual(self.record()["allow_config"], ["flow.config.json", "mise.toml"])
-        [(handle, message)] = orca.sent()
-        self.assertEqual(handle, "term_worker")
-        self.assertIn("flow.config.json", message)
-        self.assertIn("mise.toml", message)
-
-    def test_it_adds_to_what_was_granted_at_the_start(self):
-        record = self.record()
-        record["allow_config"] = ["flow.config.json"]
-        with open(os.path.join(self.ws, quick.RECORD), "w") as fh:
-            json.dump(record, fh)
-        quick_inbox.allow_config(self.ws, "flow.config.json,Makefile", self.client(Orca()), say=self.out.append)
-        self.assertEqual(self.record()["allow_config"], ["flow.config.json", "Makefile"])
-
-    def test_the_guard_then_lets_that_file_change(self):
-        quick_inbox.allow_config(self.ws, "flow.config.json", self.client(Orca()), say=self.out.append)
-        allowed = guard.declared_paths(self.record()["allow_config"])
-        self.assertEqual(guard.config_changes(["flow.config.json", "mise.toml"], ["flow.config.json", "mise.toml"],
-                                              allowed), ["mise.toml"])
-
-    def test_an_unreachable_terminal_still_records_and_says_what_to_tell_the_agent(self):
-        code = quick_inbox.allow_config(self.ws, "flow.config.json", self.client(Orca(fail_send=True)),
-                                        say=self.out.append)
-        self.assertEqual(code, 126)
-        self.assertEqual(self.record()["allow_config"], ["flow.config.json"])
-        self.assertIn("flow.config.json", self.text())
-
-    def test_no_paths_or_no_quick_task(self):
-        self.assertEqual(quick_inbox.allow_config(self.ws, "  ", self.client(Orca()), say=self.out.append), 2)
-        os.remove(os.path.join(self.ws, quick.RECORD))
-        self.assertEqual(quick_inbox.allow_config(self.ws, "a", self.client(Orca()), say=self.out.append), 1)
-
-    def test_the_command_routes_to_it(self):
-        with unittest.mock.patch.object(rein_cli._inbox, "allow_config", return_value=0) as called:
-            code, _ = _run(["allow-config", "/w/quick-x", "flow.config.json"])
-        self.assertEqual(code, 0)
-        self.assertEqual(called.call_args[0][:2], ("/w/quick-x", "flow.config.json"))
-        self.assertEqual(_run(["allow-config", "/w/quick-x"])[0], 2)
 
 
 class Brief(unittest.TestCase):
@@ -106,8 +55,9 @@ class StartBrief(DriverCase):
     def test_allow_config_at_the_start_reaches_the_brief(self):
         code, orca, _ = self.run_quick(allow_config="flow.config.json,mise.toml")
         self.assertEqual(code, 0, self.text())
-        record = self.record(self.worktree)
-        self.assertIn("flow.config.json, mise.toml", record["brief"])
+        launch = orca.launches()[0]
+        self.assertIn("flow.config.json, mise.toml", launch[launch.index("--prompt") + 1])
+        self.assertEqual(self.record(self.worktree)["allow_config"], ["flow.config.json", "mise.toml"])
 
 
 class Report(Case):
@@ -116,7 +66,7 @@ class Report(Case):
         self.assertEqual(code, 0, self.text())
         [r] = self.record()["reports"]
         self.assertEqual((r["id"], r["text"], r["at"]), ("r1", "Cambié foo.ts; tests verdes.", 9.0))
-        with open(os.path.join(self.ws, ".rein", "quick-report.md")) as fh:
+        with open(_state.report(self.ws)) as fh:
             self.assertIn("Cambié foo.ts", fh.read())
 
     def test_a_file_argument_is_read(self):
@@ -133,7 +83,7 @@ class Report(Case):
 
     def test_empty_or_no_quick_task_is_usage(self):
         self.assertEqual(quick_inbox.report(self.ws, " ", say=self.out.append), 2)
-        os.remove(os.path.join(self.ws, quick.RECORD))
+        os.remove(_state.record(self.ws))
         self.assertEqual(quick_inbox.report(self.ws, "x", say=self.out.append), 2)
 
     def test_watch_prints_each_report_once(self):

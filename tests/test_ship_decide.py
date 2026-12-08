@@ -6,6 +6,7 @@ list plus the state mutation. Nothing here touches Orca, a clock or a disk.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import os
 import sys
 import unittest
@@ -114,12 +115,6 @@ class TickDispatch(unittest.TestCase):
         self.assertEqual(actions, [sd.Dispatch("1", "a", "new-top-level", "codex", "gpt-6.1-sol")])
         self.assertEqual(new.implementer_agents, ["codex"])
 
-    def test_forced_implementer_beats_override_and_quota(self):
-        state = ship(task("1"), forced_implementer=["codex", "gpt-6.1-sol"])
-        cfg = sd.ShipConfig(override=quota.OPUS)
-        _, actions = tick(state, cfg=cfg)
-        self.assertEqual(actions, [sd.Dispatch("1", "a", "new-top-level", "codex", "gpt-6.1-sol")])
-
     def test_override_is_passed_to_choose_implementer(self):
         _, actions = tick(ship(task("1")), cfg=sd.ShipConfig(override=quota.CODEX))
         self.assertEqual(actions[0].agent, "codex")
@@ -223,12 +218,6 @@ class TickGates(unittest.TestCase):
         new, actions = tick(ship(running("1", "a"), task("2", "a")), limits)
         self.assertEqual((actions, new.phase), ([], "running"))
 
-    def test_brake_reads_the_forced_implementer(self):
-        limits = {"claude": {"session": 99.0, "weekly": 99.0}, "codex": {"session": 5.0, "weekly": 5.0}}
-        state = ship(task("1"), forced_implementer=["codex", "gpt-6.1-sol"])
-        _, actions = tick(state, limits)
-        self.assertEqual([type(a) for a in actions], [sd.Dispatch])
-
     def test_task_timeout_opens_gate(self):
         started = NOW - 45 * 60 - 1
         state = ship(running("1", started_at=started), running("2", "b", dispatch_id="d2", started_at=NOW - 45 * 60))
@@ -258,10 +247,10 @@ class WorkerEvents(unittest.TestCase):
     def test_succeeded_runs_the_gate(self):
         state = ship(running("1"), running("2", "b", dispatch_id="d2", type="verification"))
         new, actions = sd.decide(state, sd.WorkerDone("d1", "succeeded"), CFG)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         self.assertEqual(new.tasks["1"].status, "gating")
         new, actions = sd.decide(new, sd.WorkerDone("d2", "succeeded"), CFG)
-        self.assertEqual(actions, [sd.RunGate("2", False)])
+        self.assertEqual(actions, [sd.RunGate("2")])
 
     def test_failed_outcome_is_red_and_the_retry_goes_through_tick(self):
         state = ship(running("1", attempts=0), worktrees={"a": "wt-a"})
@@ -294,12 +283,6 @@ class WorkerEvents(unittest.TestCase):
         _, actions = tick(red)
         self.assertEqual([a.task_id for a in actions], ["1"], "task 1 keeps its place; 2 waits on the repo")
 
-    def test_a_retry_honours_the_forced_implementer(self):
-        state = ship(running("1", attempts=0), forced_implementer=["codex", "gpt-6.1-sol"])
-        red, _ = sd.decide(state, sd.WorkerDone("d1", "failed"), CFG)
-        _, actions = tick(red)
-        self.assertEqual((actions[0].agent, actions[0].model), ("codex", "gpt-6.1-sol"))
-
     def test_failed_outcome_with_retries_exhausted_opens_gate(self):
         state = ship(running("1", attempts=2))
         new, actions = sd.decide(state, sd.WorkerDone("d1", "failed"), CFG)
@@ -314,7 +297,7 @@ class WorkerEvents(unittest.TestCase):
 
         # green
         new, actions = sd.decide(ship(gating(), other), sd.GateVerdict("1", 0, ""), CFG)
-        self.assertEqual(actions, [sd.CloseTask("1"), sd.Release("d1")])
+        self.assertEqual(actions, [sd.Release("d1")])
         self.assertEqual((new.tasks["1"].status, new.tasks["1"].dispatch_id), ("done", ""))
 
         # red with retries left: back to pending for the next Tick
@@ -351,7 +334,7 @@ class WorkerEvents(unittest.TestCase):
         state = ship(task("1", status="gating", dispatch_id="d1", agent="codex", model="gpt-6.1-sol"),
                      task("2", "b", status="done"), implementer_agents=["codex"])
         new, actions = sd.decide(state, sd.GateVerdict("1", 0, ""), CFG)
-        self.assertEqual(actions, [sd.CloseTask("1"), sd.Release("d1"), sd.ComputeChanges()])
+        self.assertEqual(actions, [sd.Release("d1"), sd.ComputeChanges()])
         self.assertEqual(new.phase, "auditing")
 
     def test_green_fix_task_is_not_closed_in_the_plan(self):
@@ -414,7 +397,7 @@ class QuestionsAndGates(unittest.TestCase):
     def test_human_review_approve_and_reject(self):
         base = lambda: ship(task("1", status="gated", human_review=True), task("2", "b", deps=["1"]))  # noqa: E731
         new, actions = self.resolve(base(), "human_review", "1", "approve")
-        self.assertEqual(actions, [sd.CloseTask("1")])
+        self.assertEqual(actions, [])
         self.assertEqual(new.tasks["1"].status, "done")
         new, actions = self.resolve(base(), "human_review", "1", "reject")
         self.assertEqual(new.tasks["1"].status, "failed")
@@ -422,7 +405,7 @@ class QuestionsAndGates(unittest.TestCase):
     def test_human_review_approve_of_the_last_task_starts_audit(self):
         state = ship(task("1", status="gated", human_review=True), implementer_agents=["claude"])
         new, actions = self.resolve(state, "human_review", "1", "approve")
-        self.assertEqual(actions, [sd.CloseTask("1"), sd.ComputeChanges()])
+        self.assertEqual(actions, [sd.ComputeChanges()])
         self.assertEqual(new.phase, "auditing")
 
     def test_retry_resets_attempts_and_releases_the_held_worker(self):
@@ -532,7 +515,7 @@ class QuestionsAndGates(unittest.TestCase):
         state = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet"))
         state.gates["g"] = {"task_id": "1", "kind": "timeout", "message_id": ""}
         new, actions = sd.decide(state, sd.WorkerDone("d1", "succeeded"), CFG)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         self.assertEqual((new.tasks["1"].status, new.gates), ("gating", {}))
         # The same for a request the driver has not created in Orca yet.
         queued = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet"),
@@ -556,14 +539,14 @@ class QuestionsAndGates(unittest.TestCase):
         state = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet"))
         state.gates["g"] = {"task_id": "1", "kind": "question", "message_id": "m"}
         new, actions = sd.decide(state, sd.WorkerDone("d1", "succeeded"), CFG)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
+        self.assertEqual(actions, [sd.RunGate("1")])
         self.assertEqual((new.tasks["1"].status, new.gates, new.pending_gates), ("gating", {}, []))
         # The same for a question the driver has not created in Orca yet.
         queued = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet"),
                       pending_gates=[{"task_id": "1", "kind": "question", "message_id": "m"}])
         new, actions = sd.decide(queued, sd.WorkerDone("d1", "succeeded"), CFG)
         self.assertEqual((actions, new.pending_gates, new.tasks["1"].status),
-                         ([sd.RunGate("1", True)], [], "gating"))
+                         ([sd.RunGate("1")], [], "gating"))
 
     def test_a_failed_worker_done_while_a_question_is_open_takes_the_red_path(self):
         state = ship(task("1", status="gated", dispatch_id="d1", agent="claude", model="sonnet", attempts=0))
@@ -601,12 +584,11 @@ class QuestionsAndGates(unittest.TestCase):
         self.assertEqual([type(a) for a in actions], [sd.Release, sd.OpenGate])
         self.assertEqual((actions[1].task_id, actions[1].options, actions[1].kind),
                          ("1", ["approve", "reject"], "human_review"))
-        self.assertNotIn(sd.CloseTask("1"), actions)
         self.assertEqual((new.tasks["1"].status, new.tasks["1"].dispatch_id), ("gated", ""))
         # approve closes it; reject fails it
         new.gates["g"] = {"task_id": "1", "kind": "human_review", "message_id": ""}
         done, actions = sd.decide(new, sd.GateResolved("g", "approve"), CFG)
-        self.assertEqual((actions, done.tasks["1"].status), ([sd.CloseTask("1")], "done"))
+        self.assertEqual((actions, done.tasks["1"].status), ([], "done"))
 
     def test_a_red_gate_of_a_human_review_task_retries_without_asking_a_person(self):
         state = ship(task("1", status="gating", dispatch_id="d1", human_review=True, attempts=0))
@@ -624,24 +606,13 @@ class QuestionsAndGates(unittest.TestCase):
         state = ship(task("1"), phase="braked")
         new, actions = self.resolve(state, "brake", None, "retry")
         self.assertEqual(actions, [])
-        self.assertEqual((new.phase, new.forced_implementer), ("running", []))
+        self.assertEqual(new.phase, "running")
         _, actions = tick(new)
         self.assertEqual(actions[0].agent, "claude", "retry routes by quota again")
 
         new, actions = self.resolve(ship(task("1"), phase="braked"), "brake", None, "pause")
         self.assertEqual(actions, [sd.Finish()], "nothing is running: leave now")
         self.assertEqual((new.phase, new.paused), ("running", False), "paused work resumes on the next run")
-
-    def test_a_legacy_switch_to_codex_answer_clears_a_forced_implementer(self):
-        # A run braked before this change has a "switch-to-codex" gate, and maybe a forced Codex
-        # that would keep re-braking after Codex fills up while the other providers recover.
-        state = ship(task("1"), phase="braked", forced_implementer=["codex", "gpt-6.1-sol"])
-        new, _ = self.resolve(state, "brake", None, "switch-to-codex")
-        self.assertEqual((new.phase, new.forced_implementer), ("running", []))
-        limits = {"claude": {"session": 1.0, "weekly": 97.0}, "codex": {"session": 95.0, "weekly": 5.0},
-                  "antigravity": {"session": 0.0, "weekly": 1.0}}
-        _, actions = tick(new, limits)
-        self.assertEqual(actions[0].agent, "antigravity")
 
     def test_pause_keeps_supervising_running_workers_until_they_settle(self):
         state = ship(running("1"), task("2", "b"), phase="braked")
@@ -657,7 +628,7 @@ class QuestionsAndGates(unittest.TestCase):
         gating = copy_state(new)
         gating.tasks["1"].status, gating.tasks["1"].agent = "gating", "claude"
         done, actions = sd.decide(gating, sd.GateVerdict("1", 0, ""), CFG)
-        self.assertEqual([type(a) for a in actions], [sd.CloseTask, sd.Release])
+        self.assertEqual([type(a) for a in actions], [sd.Release])
         done, actions = tick(done)
         self.assertEqual(actions, [sd.Finish()])
         self.assertEqual((done.paused, done.phase, done.tasks["2"].status), (False, "running", "pending"))
@@ -671,8 +642,8 @@ class QuestionsAndGates(unittest.TestCase):
         _, actions = tick(new)
         self.assertEqual(actions, [sd.Finish()])
 
-    def test_audit_exhausted_accept_approves_and_reject_rejects(self):
-        for resolution, result in (("accept", "approved"), ("reject", "rejected")):
+    def test_audit_exhausted_accept_is_owner_accepted_never_approved_and_reject_rejects(self):
+        for resolution, result in (("accept", "owner_accepted"), ("reject", "rejected")):
             state = ship(task("1", status="done"), phase="auditing", audit_rounds=1)
             new, actions = self.resolve(state, "audit_exhausted", None, resolution)
             self.assertEqual(actions, [sd.Finish()])
@@ -723,7 +694,7 @@ class Audit(unittest.TestCase):
 
     def test_changes_computed_uses_the_callers_config(self):
         cfg = sd.ShipConfig(risky_paths=["**/secrets/**"])
-        _, actions = self.changes(["src/auth/x.py"], ["codex"], cfg)
+        _, actions = self.changes(["src/x.py"], ["codex"], cfg)
         self.assertEqual(actions, [sd.StartAudit(*quota.SONNET)])
         _, actions = self.changes(["a/secrets/k"], ["codex"], cfg)
         self.assertEqual(actions, [sd.StartAudit(*quota.OPUS)])
@@ -753,14 +724,17 @@ class Audit(unittest.TestCase):
         self.assertEqual(am(["a/secrets/k"], ["codex"], custom), quota.OPUS)
         self.assertEqual(am(["a", "b"], ["codex"], custom), quota.OPUS)
 
-    def test_touches_risky(self):
-        patterns = ["**/auth/**", "*.sql"]
-        self.assertTrue(sd.touches_risky(["src/auth/login.py"], patterns))
-        self.assertTrue(sd.touches_risky(["auth/x.py"], patterns))
-        self.assertTrue(sd.touches_risky(["a.py", "db/m.sql"], patterns))
-        self.assertFalse(sd.touches_risky(["src/app.py"], patterns))
-        self.assertFalse(sd.touches_risky([], patterns))
-        self.assertFalse(sd.touches_risky(["src/auth/x.py"], []))
+    def test_risk_is_the_built_in_path_classes_plus_the_projects_riskyPaths(self):
+        import risk
+        extra = ["**/vendored/**"]
+        self.assertTrue(risk.is_risky(["src/auth/login.py"]))
+        self.assertTrue(risk.is_risky(["auth/x.py"]))
+        self.assertTrue(risk.is_risky(["a.py", "db/m.sql"]))
+        self.assertTrue(risk.is_risky(["a/vendored/x.py"], extra))
+        self.assertFalse(risk.is_risky(["a/vendored/x.py"]))  # `review.riskyPaths` adds; it is not a default
+        self.assertFalse(risk.is_risky(["src/app.py"], extra))
+        self.assertFalse(risk.is_risky([], extra))
+        self.assertTrue(risk.is_risky(["src/auth/x.py"], []))  # an empty list removes no class
 
     def test_configured_brake_applies_to_reviewers_and_audit_launch(self):
         cfg = sd.ShipConfig.from_flow_config({"ship": {"brakePercent": 100}})
@@ -833,17 +807,21 @@ class Audit(unittest.TestCase):
         self.assertEqual(actions, [sd.StartAudit(*quota.SONNET)])
 
     def test_audit_approved_finishes(self):
-        new, actions = sd.decide(self.audited(), sd.AuditVerdict("APPROVED", 0, ["x.py"]), CFG)
+        new, actions = sd.decide(self.audited(), sd.AuditVerdict("APPROVED", 0, ["x.py"], approved=True), CFG)
         self.assertEqual(actions, [sd.Finish()])
         self.assertEqual(new.phase, "done")
 
-    def test_changes_requested_without_blockers_finishes(self):
-        _, actions = sd.decide(self.audited(), sd.AuditVerdict("CHANGES_REQUESTED", 0, ["x.py"], ["nit"]), CFG)
-        self.assertEqual(actions, [sd.Finish()])
+    def test_only_the_cores_answer_approves_never_a_rule_of_this_module(self):
+        # A20: this module once approved CHANGES_REQUESTED with no blocker, and any verdict named APPROVED.
+        for verdict in (sd.AuditVerdict("CHANGES_REQUESTED", 0, ["x.py"], ["nit"]),
+                        sd.AuditVerdict("APPROVED", 0, ["x.py"])):  # APPROVED the core did not confirm
+            new, actions = sd.decide(self.audited(), verdict, CFG)
+            self.assertNotIn(sd.Finish(), actions, verdict)
+            self.assertNotEqual(new.audit_result, "approved", verdict)
 
     def test_audit_verdict_outside_auditing_is_ignored(self):
         state = ship(task("1", status="done"))
-        new, actions = sd.decide(state, sd.AuditVerdict("APPROVED", 0, []), CFG)
+        new, actions = sd.decide(state, sd.AuditVerdict("APPROVED", 0, [], approved=True), CFG)
         self.assertEqual(actions, [])
         self.assertEqual(new, state)
 
@@ -910,7 +888,7 @@ class Audit(unittest.TestCase):
         self.assertEqual(again, [])
         _, started = sd.decide(gated, sd.ChangesComputed(["a/x"]), CFG)
         self.assertEqual(started, [])
-        for resolution, result in (("accept", "approved"), ("reject", "rejected")):
+        for resolution, result in (("accept", "owner_accepted"), ("reject", "rejected")):
             state = self.audited(audit_rounds=1)
             state.gates["g"] = {"task_id": None, "kind": "audit_exhausted", "message_id": ""}
             new, actions = sd.decide(state, sd.GateResolved("g", resolution), CFG)
@@ -1050,52 +1028,85 @@ class Audit(unittest.TestCase):
         self.assertEqual(len(new.tasks["AUDIT1-a"].last_failure), sd.GATE_FAILURE_CAP)
 
     def test_findings_default_is_not_shared(self):
-        a, b = sd.AuditVerdict("APPROVED", 0, []), sd.AuditVerdict("APPROVED", 0, [])
+        a, b = sd.AuditVerdict("APPROVED", 0, [], approved=True), sd.AuditVerdict("APPROVED", 0, [], approved=True)
         a.findings.append("x")
         self.assertEqual(b.findings, [])
 
 
 class Config(unittest.TestCase):
-    def test_brake_percent_default_valid_and_invalid(self):
+    def test_brake_percent_default_and_valid(self):
         self.assertEqual(sd.ShipConfig().brake_percent, 90)
         self.assertEqual(sd.ShipConfig.from_flow_config({}).brake_percent, 90)
-        for value in (0.1, 50, 100):
-            self.assertEqual(sd.ShipConfig.from_flow_config(
-                {"ship": {"brakePercent": value}}).brake_percent, value)
-        for bad in (0, -1, 100.1, "100", True, False, None, float("nan"),
-                    float("inf"), [], {}):
-            with self.subTest(value=bad):
-                self.assertEqual(sd.ShipConfig.from_flow_config(
-                    {"ship": {"brakePercent": bad}}).brake_percent, 90)
+        for value in (1, 50, 99.5, 100):
+            cfg = sd.ShipConfig.from_flow_config({"ship": {"brakePercent": value}})
+            self.assertEqual((cfg.brake_percent, cfg.config_errors), (value, []))
 
+    def test_a_ship_value_of_the_wrong_type_or_out_of_bounds_is_a_config_error_never_a_silent_default(self):
+        # A15: `brakePercent: 0` kept 90 (looser than asked), `maxConcurrentWorkers: 0` kept 3, no error.
+        bad = {"brakePercent": (0, 0.5, -1, 100.1, "50", True, None, float("nan"), float("inf"), [], {}),
+               "maxConcurrentWorkers": (0, -1, 17, 1000, 1.5, True, None, "2"),
+               "maxRetries": (-1, 11, 10 ** 6, True, 1.5),
+               "maxAuditRounds": (-1, 11, 10 ** 6, "2"),
+               "taskTimeoutMinutes": (0, -5, 1e-6, 1e9, True),
+               "largeChangeFiles": (-1, 10 ** 9, 2.5),
+               "claudeWeeklyThreshold": (-1, 101, 1000, True, "60"),
+               "requireReportedModel": ("yes", None, 1, [])}
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    cfg = sd.ShipConfig.from_flow_config({"ship": {key: value}})
+                    self.assertEqual(len(cfg.config_errors), 1, cfg.config_errors)
+                    self.assertIn("ship." + key, cfg.config_errors[0])
+
+    def test_every_setting_is_read_through_the_one_table_with_its_bounds(self):
+        import config_keys
+        names = {"claudeWeeklyThreshold": "claude_weekly_threshold", "brakePercent": "brake_percent",
+                 "maxConcurrentWorkers": "max_concurrent_workers", "maxRetries": "max_retries",
+                 "maxAuditRounds": "max_audit_rounds", "taskTimeoutMinutes": "task_timeout_minutes",
+                 "largeChangeFiles": "large_change_files"}
+        table = config_keys.params("ship")
+        self.assertEqual(set(names) | {"requireReportedModel"}, set(table))
+        fresh = sd.ShipConfig()
+        for key, attr in names.items():
+            param = table[key]
+            self.assertEqual(getattr(fresh, attr), param.default, key)  # one default, in the table
+            self.assertIsNotNone(param.max, key)  # every number is bounded above too
+            with self.subTest(key=key):
+                good = 7 if param.kind == "int" else 7.5
+                cfg = sd.ShipConfig.from_flow_config({"ship": {key: good}})
+                self.assertEqual((getattr(cfg, attr), cfg.config_errors), (good, []))
+
+    def test_bounds_of_each_setting(self):
+        for key, attr, value in (("maxConcurrentWorkers", "max_concurrent_workers", 1),
+                                 ("maxConcurrentWorkers", "max_concurrent_workers", 16),
+                                 ("maxRetries", "max_retries", 0), ("maxAuditRounds", "max_audit_rounds", 0),
+                                 ("taskTimeoutMinutes", "task_timeout_minutes", 1),
+                                 ("claudeWeeklyThreshold", "claude_weekly_threshold", 0),
+                                 ("claudeWeeklyThreshold", "claude_weekly_threshold", 100),
+                                 ("largeChangeFiles", "large_change_files", 0)):
+            cfg = sd.ShipConfig.from_flow_config({"ship": {key: value}})
+            self.assertEqual((getattr(cfg, attr), cfg.config_errors), (value, []), (key, value))
 
     def test_defaults(self):
         c = sd.ShipConfig()
         self.assertEqual((c.claude_weekly_threshold, c.max_concurrent_workers, c.max_retries,
                           c.max_audit_rounds, c.task_timeout_minutes, c.large_change_files, c.override),
                          (60, 3, 2, 2, 45, 25, None))
-        self.assertEqual(c.risky_paths, ["**/auth/**", "**/payments/**", "**/migrations/**"])
+        self.assertEqual(c.risky_paths, [])  # the built-in classes live in risk.py; this list only adds
         self.assertIsNot(c.risky_paths, sd.ShipConfig().risky_paths)
 
-    def test_gate_timeout_default_and_override(self):
-        self.assertEqual(sd.ShipConfig().gate_timeout_seconds, 900.0)
-        self.assertEqual(sd.ShipConfig.from_flow_config({}).gate_timeout_seconds, 900.0)
-        c = sd.ShipConfig.from_flow_config({"ship": {"gateTimeoutSeconds": 1200}})
-        self.assertEqual(c.gate_timeout_seconds, 1200)
-
-    def test_gate_timeout_invalid_falls_back_to_default(self):
-        for bad in (0, -5, "x", True, float("nan"), [1]):
-            c = sd.ShipConfig.from_flow_config({"ship": {"gateTimeoutSeconds": bad}})
-            self.assertEqual(c.gate_timeout_seconds, 900.0, bad)
-
     def test_from_flow_config_reads_ship_block_and_keeps_defaults(self):
-        c = sd.ShipConfig.from_flow_config({"ship": {"maxRetries": 5, "riskyPaths": ["x/**"],
-                                                      "taskTimeoutMinutes": 10}})
+        c = sd.ShipConfig.from_flow_config({"ship": {"maxRetries": 5, "taskTimeoutMinutes": 10},
+                                            "review": {"riskyPaths": ["x/**"]}})
         self.assertEqual((c.max_retries, c.risky_paths, c.task_timeout_minutes), (5, ["x/**"], 10))
         self.assertEqual((c.max_concurrent_workers, c.claude_weekly_threshold), (3, 60))
 
+    def test_ship_riskyPaths_is_no_longer_read(self):
+        c = sd.ShipConfig.from_flow_config({"ship": {"riskyPaths": ["x/**"]}})
+        self.assertEqual(c.risky_paths, [])
+
     def test_from_flow_config_tolerates_missing_or_malformed_block(self):
-        for cfg in ({}, {"ship": None}, {"ship": []}, {"ship": {"maxRetries": None}}):
+        for cfg in ({}, {"ship": None}, {"ship": []}):
             self.assertEqual(sd.ShipConfig.from_flow_config(cfg), sd.ShipConfig())
 
     def test_config_values_drive_decisions(self):
@@ -1195,7 +1206,7 @@ class AuditSupervision(unittest.TestCase):
         new, actions = sd.decide(state, sd.GateResolved("g1", "retry-audit"), CFG)
         self.assertEqual((actions, new.phase), ([sd.ComputeChanges()], "auditing"))
         new, actions = sd.decide(state, sd.GateResolved("g1", "accept"), CFG)
-        self.assertEqual((actions, new.phase, new.audit_result), ([sd.Finish()], "done", "approved"))
+        self.assertEqual((actions, new.phase, new.audit_result), ([sd.Finish()], "done", "owner_accepted"))
         new, actions = sd.decide(state, sd.GateResolved("g1", "reject"), CFG)
         self.assertEqual((actions, new.phase, new.audit_result), ([sd.Finish()], "done", "rejected"))
         _, ignored = sd.decide(state, sd.GateResolved("g1", "bogus"), CFG)
@@ -1258,7 +1269,7 @@ class AuditSupervision(unittest.TestCase):
         self.assertEqual(again, [])
 
     def test_ending_the_audit_releases_a_held_auditor(self):
-        for resolution, result in (("accept", "approved"), ("reject", "rejected")):
+        for resolution, result in (("accept", "owner_accepted"), ("reject", "rejected")):
             state = self.open_gate(self.auditing(), kind="audit_failed")
             new, actions = sd.decide(state, sd.GateResolved("g1", resolution), CFG)
             self.assertEqual(actions, [sd.Release("da"), sd.Finish()])
@@ -1286,7 +1297,7 @@ class AuditSupervision(unittest.TestCase):
         self.assertEqual(new.pending_gates[0]["audit"], "da")
 
     def test_approval_records_the_result(self):
-        new, _ = sd.decide(self.auditing(), sd.AuditVerdict("APPROVED", 0, []), CFG)
+        new, _ = sd.decide(self.auditing(), sd.AuditVerdict("APPROVED", 0, [], approved=True), CFG)
         self.assertEqual(new.audit_result, "approved")
 
     def test_every_opened_gate_is_queued_until_the_driver_creates_it(self):
@@ -1309,170 +1320,43 @@ class Purity(unittest.TestCase):
         self.assertEqual(repr(state), before)
 
 
-class AdmissionWaiting(unittest.TestCase):
-    """Ordinary contention for the project's execution engine is a mechanical wait, not a question."""
+class QueueTimeout(unittest.TestCase):
+    """No automatic capacity wait: a gate the execution engine did not admit is a setup question."""
 
-    def waiting(self, **kw):
-        state = ship(task("1", status="gating", dispatch_id="d1", started_at=NOW - 10, attempts=1), **kw)
-        state, actions = sd.decide(state, sd.GateVerdict("1", 126, "queue_timeout after 90s in test", "d1",
-                                                         admission_waiting=True,
-                                                         inputs={"head": "h1", "tree": "t1"}), CFG)
-        return state, actions
-
-    def test_task_waits_by_itself_without_a_gate_or_a_spent_attempt(self):
-        state, actions = self.waiting()
-        item = state.tasks["1"]
-        self.assertEqual(actions, [])
-        self.assertEqual((item.status, item.attempts, item.dispatch_id), ("waiting", 1, "d1"))
-        self.assertEqual(state.pending_gates, [])
-        self.assertEqual(item.admission_wait["attempts"], 1)
-        self.assertEqual(item.admission_wait["inputs"], {"head": "h1", "tree": "t1"})
-
-    def test_the_same_gate_is_rerun_after_the_backoff_without_a_new_worker(self):
-        state, _ = self.waiting()
-        state, actions = tick(state, now=NOW)
-        self.assertEqual(state.tasks["1"].admission_wait["next_at"], NOW + sd.WAIT_FIRST_SECONDS)
-        self.assertEqual([type(a) for a in actions], [sd.Say])
-        self.assertIn("waiting for capacity: queue_timeout after 90s in test", actions[0].text)
-        self.assertIn("retry 2 at", actions[0].text)
-        self.assertIn("budget left 120 min", actions[0].text)
-        state, actions = tick(state, now=NOW + 10)
-        self.assertEqual(actions, [])
-        state, actions = tick(state, now=NOW + 31)
-        self.assertIn(sd.RunGate("1", True), actions)
-        self.assertFalse(any(isinstance(a, (sd.Dispatch, sd.OpenGate, sd.Release)) for a in actions))
-        item = state.tasks["1"]
-        # The gate gets its own fresh clock from this tick, never the wait's elapsed time.
-        self.assertEqual((item.status, item.attempts, item.dispatch_id, item.started_at), ("gating", 1, "d1", NOW + 31))
-        # The re-run's green closes the task and forgets the wait.
-        state, actions = sd.decide(state, sd.GateVerdict("1", 0, "", "d1"), CFG)
-        self.assertEqual((state.tasks["1"].status, state.tasks["1"].admission_wait), ("done", {}))
-
-    def test_backoff_doubles_up_to_its_cap(self):
-        self.assertEqual([sd.wait_backoff(n) for n in range(1, 7)], [30, 60, 120, 240, 300, 300])
-
-    def test_a_waiting_task_holds_its_repo_but_no_worker_slot(self):
-        cfg = sd.ShipConfig(max_concurrent_workers=1)
-        state = ship(task("1", status="waiting", dispatch_id="d1",
-                          admission_wait={"attempts": 1, "since": NOW, "next_at": NOW + 100}),
-                     task("2", repo="a"), task("3", repo="b"))
-        _, actions = tick(state, cfg=cfg)
-        self.assertEqual([a.task_id for a in actions if isinstance(a, sd.Dispatch)], ["3"])
-
-    def test_budget_exhaustion_asks_the_owner_with_the_diagnostic(self):
-        cfg = sd.ShipConfig(admission_wait_minutes=1)
-        state = ship(task("1", status="waiting", dispatch_id="d1", attempts=1, admission_wait={
-            "attempts": 3, "since": NOW - 61, "next_at": 0.0, "reason": "queue_timeout after 90s in test"}))
-        state, actions = tick(state, cfg=cfg)
+    def test_a_queue_timeout_asks_the_owner_and_holds_no_slot(self):
+        state = ship(task("1", status="gating", dispatch_id="d1", started_at=NOW - 10, attempts=1))
+        state, actions = sd.decide(state, sd.GateVerdict("1", 126, "queue_timeout after 90s in test", "d1"), CFG)
         [gate] = [a for a in actions if isinstance(a, sd.OpenGate)]
-        self.assertEqual((gate.kind, gate.options), ("admission", ["retry", "skip"]))
-        self.assertIn("queue_timeout after 90s in test", gate.question)
-        self.assertIn("3 automatic run(s)", gate.question)
+        self.assertEqual(gate.kind, "task_gate")
+        self.assertIn("queue_timeout", gate.question)
         self.assertEqual(state.tasks["1"].status, "gated")
-        state.gates["g"] = state.pending_gates.pop()
-        retried, actions = sd.decide(state, sd.GateResolved("g", "retry"), cfg)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
-        self.assertEqual((retried.tasks["1"].status, retried.tasks["1"].attempts), ("gating", 1))
-        # Reset: a later lost timeout or question of this task is never mistaken for a capacity wait.
-        self.assertEqual(retried.tasks["1"].admission_wait, {})
-        skipped, actions = sd.decide(state, sd.GateResolved("g", "skip"), cfg)
-        self.assertEqual(skipped.tasks["1"].status, "failed")
-        self.assertIn(sd.Release("d1"), actions)
 
-    def test_zero_budget_asks_on_the_first_tick(self):
-        cfg = sd.ShipConfig.from_flow_config({"ship": {"admissionWaitMinutes": 0}})
-        state, _ = self.waiting()
-        state, actions = tick(state, cfg=cfg)
-        self.assertEqual([a.kind for a in actions if isinstance(a, sd.OpenGate)], ["admission"])
 
-    def test_the_owner_can_stop_the_wait(self):
-        state, _ = self.waiting()
-        state, _ = tick(state)
-        other, actions = sd.decide(state, sd.WaitCancelled(task_id="other"), CFG)
-        self.assertEqual((other.tasks["1"].status, actions), ("waiting", []))
-        state, actions = sd.decide(state, sd.WaitCancelled(), CFG)
-        [gate] = [a for a in actions if isinstance(a, sd.OpenGate)]
-        self.assertIn("the owner stopped the automatic wait", gate.question)
-        self.assertEqual(state.tasks["1"].status, "gated")
-        # Later ticks never re-run a stopped wait behind the owner's back.
-        _, actions = tick(state, now=NOW + 3600)
-        self.assertFalse(any(isinstance(a, sd.RunGate) for a in actions))
+class BlockedCheckRetries(unittest.TestCase):
+    """A check that keeps crashing cannot loop on `retry` forever: after CHECK_RETRY_MAX retries the
+    owner sees the error and only fix | skip."""
 
-    def test_a_restored_wait_reruns_once(self):
-        import ship_state as ss
-        import tempfile
-        state, _ = self.waiting()
-        state, _ = tick(state, now=NOW)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "c.json")
-            ss.save(state, path)
-            state = ss.load(path)
-        self.assertEqual(state.tasks["1"].status, "waiting")
-        state, early = tick(state, now=NOW + 5)
-        state, due = tick(state, now=NOW + 31)
-        state, again = tick(state, now=NOW + 32)
-        runs = [a for a in early + due + again if isinstance(a, sd.RunGate)]
-        self.assertEqual(runs, [sd.RunGate("1", True)])
+    def test_retry_stops_being_offered_after_the_limit(self):
+        state = ship(task("1", status="gating", dispatch_id="d1", attempts=1))
+        for n in range(sd.CHECK_RETRY_MAX + 1):
+            state, actions = sd.decide(state, sd.GateVerdict("1", 126, "the gate crashed: RuntimeError: boom", "d1"), CFG)
+            [gate] = [a for a in actions if isinstance(a, sd.OpenGate)]
+            self.assertIn("boom", gate.question)
+            state.gates["g%d" % n] = state.pending_gates.pop()
+            if n < sd.CHECK_RETRY_MAX:
+                self.assertIn("retry", gate.options)
+                state, _ = sd.decide(state, sd.GateResolved("g%d" % n, "retry"), CFG)
+                self.assertEqual(state.tasks["1"].status, "gating")
+        self.assertEqual(gate.options, ["fix", "skip"])
+        self.assertIn("no longer offered", gate.question)
+        state, actions = sd.decide(state, sd.GateResolved("g%d" % sd.CHECK_RETRY_MAX, "retry"), CFG)
+        self.assertEqual(state.tasks["1"].status, "failed", "a stale retry cannot start the loop again")
+        self.assertTrue(any(isinstance(a, sd.Say) and "boom" in a.text for a in actions))
 
-    def test_an_old_admission_gate_still_reruns_the_same_gate(self):
-        state = ship(task("1", status="gated", dispatch_id="d1", attempts=1))
-        state.gates["g"] = {"task_id": "1", "kind": "admission", "message_id": ""}
-        resumed, actions = sd.decide(state, sd.GateResolved("g", "retry"), CFG)
-        self.assertEqual(actions, [sd.RunGate("1", True)])
-        item = resumed.tasks["1"]
-        self.assertEqual((item.status, item.attempts, item.dispatch_id, item.started_at), ("gating", 1, "d1", 0.0))
-
-    def test_repo_gate_waits_and_reruns_only_the_targeted_recheck(self):
-        state = ship(phase="verifying", repo_gates={"a": "running"},
-                     repo_gate_reds={"a": "original test failure"})
-        recheck = ("tests/test_v.py::test_x",)
-        event = sd.RepoGateVerdict("a", 126, "queue_timeout after 90s in testOne", recheck, admission_waiting=True)
-        state, actions = sd.decide(state, event, CFG)
-        self.assertEqual(actions, [])
-        self.assertEqual(state.repo_gates, {"a": "waiting"})
-        self.assertEqual((state.repo_gate_fails, state.pending_gates), ({}, []))
-        state, actions = tick(state, now=NOW)
-        self.assertIn("full gate waiting for capacity", actions[0].text)
-        state, actions = tick(state, now=NOW + 31)
-        self.assertIn(sd.RunRepoGate("a", recheck), actions)
-        self.assertEqual(state.repo_gates, {"a": "running"})
-        self.assertEqual(state.repo_gate_reds, {"a": "original test failure"})
-
-    def test_a_repo_gate_out_of_capacity_only_retries(self):
-        cfg = sd.ShipConfig(admission_wait_minutes=1)
-        state = ship(task("1", status="done"), phase="verifying", repo_gates={"a": "waiting"},
-                     repo_waits={"a": {"attempts": 2, "since": NOW - 120, "next_at": 0.0, "reason": "q",
-                                       "recheck": ["t::x"]}},
-                     worktrees={"a": "wt"})
-        state, actions = tick(state, cfg=cfg)
-        self.assertEqual(state.repo_gates, {"a": "admission"})
-        gate = state.pending_gates.pop()
-        self.assertEqual((gate["kind"], gate["repo"], gate["options"]), ("admission", "a", ["retry"]))
-        self.assertIn("not skipped for capacity", gate["question"])
-        state.gates["g"] = gate
-        refused, actions = sd.decide(state, sd.GateResolved("g", "skip"), cfg)
-        # A skip never starts the audit without the full suite: it is said, and taken as a retry.
-        self.assertEqual(refused.repo_gates, {"a": "running"})
-        self.assertNotIn(sd.ComputeChanges(), actions)
-        self.assertTrue(any(isinstance(a, sd.Say) and "never skipped" in a.text for a in actions))
-        retried, actions = sd.decide(state, sd.GateResolved("g", "retry"), cfg)
-        self.assertEqual(actions, [sd.RunRepoGate("a", ("t::x",))])
-        self.assertEqual((retried.repo_gates, retried.repo_waits), ({"a": "running"}, {"a": {}}))
-
-    def test_an_old_repo_gate_answered_skip_is_retried_and_said(self):
-        state = ship(phase="verifying", repo_gates={"a": "admission"}, repo_waits={"a": {"recheck": []}})
-        state.gates["g"] = {"task_id": None, "kind": "admission", "repo": "a", "options": ["retry", "skip"]}
-        state, actions = sd.decide(state, sd.GateResolved("g", "skip"), CFG)
-        [said] = [a for a in actions if isinstance(a, sd.Say)]
-        self.assertIn("ignored the answer 'skip'", said.text)
-        self.assertIn(sd.RunRepoGate("a", ()), actions)
-        self.assertEqual((state.repo_gates, state.gates), ({"a": "running"}, {}))
-
-    def test_a_stopped_repo_wait_only_retries(self):
-        state = ship(phase="verifying", repo_gates={"a": "waiting"}, repo_waits={"a": {"attempts": 1}})
-        state, actions = sd.decide(state, sd.WaitCancelled(repo="a"), CFG)
-        [gate] = [a for a in actions if isinstance(a, sd.OpenGate)]
-        self.assertEqual(gate.options, ["retry"])
+    def test_a_judged_verdict_resets_the_count(self):
+        state = ship(task("1", status="gating", dispatch_id="d1", attempts=1, check_retries=2))
+        state, _ = sd.decide(state, sd.GateVerdict("1", 1, "FAILED x", "d1"), CFG)
+        self.assertEqual(state.tasks["1"].check_retries, 0)
 
 
 class DeferredVerification(unittest.TestCase):
@@ -1541,20 +1425,6 @@ class DeferredVerification(unittest.TestCase):
         new, actions = sd.decide(state, sd.Tick(now=NOW, limits=OK), CFG)
         self.assertEqual((new.phase, new.certification_deferred), ("verifying", {}))
         self.assertIn(sd.RunRepoGate("a"), actions)
-
-    def test_old_saved_state_without_the_fields_loads(self):
-        import json
-        import tempfile
-        import ship_state
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "s.json")
-            old = {"change": "c", "plan_path": "p", "tasks": {"1": {
-                "id": "1", "repo": "a", "deps": [], "human_review": False, "verification": "", "type": "x",
-                "future_field": 1}}}
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(old, fh)
-            loaded = ship_state.load(path)
-        self.assertEqual((loaded.tasks["1"].deferred, loaded.certification_deferred), ([], {}))
 
 
 if __name__ == "__main__":

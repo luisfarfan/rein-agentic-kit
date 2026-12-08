@@ -3,11 +3,12 @@
 A task's Verification that is the repo's own full verification (`gate.fullVerify`, `commands.test`,
 `commands.build`) is deferred: the task gate runs only the targeted part, the repo gate runs the
 deferred commands once on the integrated tree (or the integration's certification owns them, when
-`gate.integrationReady` scopes the repo gate). Deferred is never reported as passed.
+`gate.certifier` scopes the repo gate). Deferred is never reported as passed.
 """
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home)
 import json
 import os
 import subprocess
@@ -19,7 +20,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "plugins", "rein", "lib"))
 
-import gate_cache  # noqa: E402
 import gate_run  # noqa: E402
 import ship  # noqa: E402
 import ship_decide as sd  # noqa: E402
@@ -30,11 +30,11 @@ CONFIG = {"commands": {"test": "mise run test", "build": "pnpm build"},
           "gate": {"fullVerify": ["mise run verify"]}}
 
 
-def gate_report(test_command="mise run test", cached=False):
+def gate_report(test_command="mise run test", reused=False):
     step = {"slot": "test", "command": test_command, "executedCommand": test_command, "outcome": "ok",
-            "exitCode": 0, "invocable": True, "outputHead": [], "errorLines": [], "cached": cached}
+            "exitCode": 0, "invocable": True, "outputHead": [], "errorLines": [], "reusedEvidence": reused}
     return json.dumps({"decision": {"decision": "green"},
-                       "report": {"results": {"test": step}, "envDigest": gate_cache.env_digest(ENV)}})
+                       "report": {"results": {"test": step}, "envDigest": gate_run.digest(ENV)}})
 
 
 class Base(unittest.TestCase):
@@ -90,11 +90,11 @@ class TaskGate(Base):
     def run_task(self, verification, task_type="implementation"):
         self.gate_options = []
 
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             self.gate_options.append(kw)
             return 0, gate_report()
         drv = self.driver(runner, verification, task_type)
-        return drv.run_gate(sd.RunGate("T1", task_type != "verification"))
+        return drv.run_gate(sd.RunGate("T1"))
 
     def test_a_candidate_level_verification_is_not_run_at_the_task_gate(self):
         verdict = self.run_task("`mise run verify`")
@@ -169,7 +169,7 @@ class TaskGate(Base):
 class RepoGate(Base):
     def setUp(self):
         super().setUp()
-        self.handoff = ((), "gate.integrationReady is not configured")
+        self.handoff = ((), "gate.certifier is not configured")
         saved = (ship._ready.resolve, ship._ready.base_commit)
         ship._ready.resolve = lambda path, base: self.handoff
         ship._ready.base_commit = lambda path, ref: "b" * 40
@@ -178,7 +178,7 @@ class RepoGate(Base):
         self.gate_calls = []
 
     def run_repo(self, deferred, out=None, code=0, recheck=(), runner=None):
-        def default(path, unit_only, timeout=900.0, **kw):
+        def default(path, timeout=900.0, **kw):
             self.gate_calls.append(kw)
             return code, out if out is not None else gate_report("something else")
         drv = self.driver(runner or default)
@@ -194,19 +194,12 @@ class RepoGate(Base):
         self.assertNotIn("certificationOwns", entry)
         self.assertTrue(any("the deferred verification ran once" in s for s in self.said))
 
-    def test_a_command_the_full_gate_just_ran_uncached_on_the_same_tree_is_not_run_again(self):
-        verdict = self.run_repo(["mise run test", "mise run verify"], out=gate_report("mise run test"))
-        self.assertEqual((verdict.exit_code, self.ran), (0, ["mise run verify"]))
-        [entry] = self.entries()
-        self.assertIn("reused gate step test", entry["deferredReused"][0])
-        self.assertEqual(entry["deferredRun"], ["exit 0 $ mise run verify"])
-
-    def test_a_cached_gate_step_does_not_stand_in_for_the_run(self):
-        self.run_repo(["mise run test"], out=gate_report("mise run test", cached=True))
+    def test_a_gate_step_the_engine_reused_does_not_stand_in_for_the_run(self):
+        self.run_repo(["mise run test"], out=gate_report("mise run test", reused=True))
         self.assertEqual(self.ran, ["mise run test"])
 
     def test_a_tree_changed_by_the_gate_runs_the_command(self):
-        def runner(path, unit_only, timeout=900.0, **kw):
+        def runner(path, timeout=900.0, **kw):
             with open(os.path.join(path, "generated.py"), "w", encoding="utf-8") as fh:
                 fh.write("y = 2\n")
             return 0, gate_report("mise run test")
@@ -240,16 +233,15 @@ class RepoGate(Base):
         self.assertEqual(self.entries()[0]["deferredRun"], ["exit 1 $ mise run verify"])
         self.assertEqual(self.entries()[0]["exit"], 1)
 
-    def test_a_queue_timeout_waits_like_the_gate(self):
-        self.results["mise run verify"] = (ship._execution.QUEUE_EXIT, "")
+    def test_a_queue_timeout_is_a_command_that_could_not_run(self):
+        self.results["mise run verify"] = (75, "")
         verdict = self.run_repo(["mise run verify"])
-        self.assertEqual((verdict.exit_code, verdict.admission_waiting), (126, True))
-        self.assertTrue(verdict.inputs)
+        self.assertEqual(verdict.exit_code, 126)
 
     def test_a_command_that_cannot_run_is_126(self):
         self.results["mise run verify"] = (126, "mise: command not found")
         verdict = self.run_repo(["mise run verify"])
-        self.assertEqual((verdict.exit_code, verdict.admission_waiting), (126, False))
+        self.assertEqual(verdict.exit_code, 126)
         self.assertIn("could not run", verdict.reason)
 
     def test_a_red_gate_runs_no_deferred_command(self):
@@ -282,10 +274,10 @@ class GatePlan(unittest.TestCase):
     def test_defer_full_test_skips_it_and_says_who_owns_it(self):
         planned = self.plan(defer_full_test=True)
         self.assertEqual([s for s, _c, _k in planned["steps"]], ["lint"])
-        self.assertIn("deferred to the integration's certification (gate.integrationReady)", planned["skipped"]["test"])
+        self.assertIn("deferred to the integration's certification (gate.certifier)", planned["skipped"]["test"])
 
     def test_the_flag_does_not_touch_other_tiers(self):
-        planned = gate_run.plan("/nonexistent", self.RESOLVED, tier="full", defer_full_test=True)
+        planned = gate_run.plan("/nonexistent", self.RESOLVED, tier="", defer_full_test=True)
         self.assertIn("test", [s for s, _c, _k in planned["steps"]])
 
 

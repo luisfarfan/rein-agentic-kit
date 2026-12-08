@@ -1,0 +1,7 @@
+# 17:50:56 $ ~/Developer/labs/agents/rein-e2e/e4-8/rein/plugins/rein/bin/rein quick done ~/orca/workspaces/rein3-quick-canary/quick-add-a-pure-function-percent-pa
+integration handoff unavailable (gate.certifier is not configured)
+verdict: green
+lint exit=0 42ms
+test exit=0 49ms
+delivery: implemented (not integrated yet)
+# 17:50:57 rc=0

@@ -4,7 +4,7 @@
 Why a CLI and not agent exploration: the whole point of this kit is that context
 re-reads are the bill. An agent that greps around to figure out "is this pnpm or
 npm, vitest or jest" burns turns to rediscover something deterministic. One
-`rein detect` call answers it in a single bash round-trip.
+`rein context` call answers it in a single bash round-trip.
 
 Precedence (highest wins):
   1. flow.config.json          -- explicit intent, always wins
@@ -22,7 +22,15 @@ import json
 import os
 import re
 import shlex
+import shutil
 import threading
+
+import affected as _affected
+import config_keys as _config_keys
+import gate_declared as _gate_declared
+import gitcmd as _gitcmd
+import integration_ready as _ready
+import risk as _risk
 
 CONFIG_NAME = "flow.config.json"
 
@@ -113,7 +121,7 @@ def _infra_files(root: str) -> list[str]:
     plan-only guarantee unreachable for most real infra repos while looking
     fixed. Depth is bounded at two levels on purpose: it reaches `envs/prod/` and
     `deploy/terraform/` -- the layouts named above -- while a full walk would make
-    every `rein detect` pay for a recursive scan of the whole tree. Deeper than
+    every `rein context` pay for a recursive scan of the whole tree. Deeper than
     that, set `subtypes` in flow.config.json.
     """
     import glob as _glob
@@ -248,7 +256,7 @@ def _find_subprojects(root: str) -> list[str]:
     manifest -- only consulted when `root` itself has none.
 
     Bounded and dir-skipped the same way `_infra_files` is, and for the same
-    reason: an unbounded walk would make every `rein detect` pay for a
+    reason: an unbounded walk would make every `rein context` pay for a
     recursive scan of the whole tree. A directory that matches is not
     descended into further -- its own subdirectories belong to THAT
     sub-project, not to this scan.
@@ -311,9 +319,9 @@ def _resolve_subproject(root: str, rel: str) -> dict:
     auto = _autodetect(sub_root)
     runner, targets = _task_runner(sub_root)
     runner_cmds = _from_task_runner(runner, targets) if runner else {}
-    cfg = _read_json(os.path.join(sub_root, CONFIG_NAME))
+    cfg = _config_keys.usable(_read_json(os.path.join(sub_root, CONFIG_NAME)))
     cfg_cmds = cfg.get("commands") or {}
-    commands = {**auto.get("commands", {}), **runner_cmds, **cfg_cmds}
+    commands = {**_without_guessed_test_one(auto.get("commands", {}), runner_cmds, cfg_cmds), **runner_cmds, **cfg_cmds}
     return {
         "path": rel,
         "stack": cfg.get("stack") or auto["stack"],
@@ -394,6 +402,30 @@ def _detect_node(root: str) -> dict:
     }
 
 
+def _declares_pytest(root: str, pyproject: str) -> bool:
+    """Whether the project says it uses pytest: named in pyproject.toml, a requirements file, setup.cfg or
+    tox.ini, or by its own files (pytest.ini, a conftest.py at the root or under tests/)."""
+    if _exists(root, "pytest.ini", "conftest.py", os.path.join("tests", "conftest.py"),
+               os.path.join("test", "conftest.py")):
+        return True
+    try:
+        names = sorted(n for n in os.listdir(root) if n.startswith("requirements") and n.endswith((".txt", ".in")))
+    except OSError:
+        names = []
+    return "pytest" in pyproject or any("pytest" in _read_text(os.path.join(root, n))
+                                        for n in names + ["setup.cfg", "tox.ini"])
+
+
+def _without_guessed_test_one(auto_cmds: dict, runner_cmds: dict, cfg_cmds: dict) -> dict:
+    """`auto_cmds` minus a Python `testOne` REIN guessed, when the project's own task runner defines `test`:
+    what `make test` runs is not known, so no single-test command can be assumed to match it."""
+    guessed = str(auto_cmds.get("testOne") or "")
+    if ("test" in runner_cmds and "test" not in cfg_cmds and "testOne" not in runner_cmds
+            and re.search(r"\b(?:pytest|unittest)\b", guessed)):
+        return {slot: cmd for slot, cmd in auto_cmds.items() if slot != "testOne"}
+    return auto_cmds
+
+
 def _detect_python(root: str) -> dict:
     text = _read_text(os.path.join(root, "pyproject.toml"))
     if _exists(root, "uv.lock"):
@@ -403,7 +435,11 @@ def _detect_python(root: str) -> dict:
     else:
         pm, run = "pip", ""
 
-    commands = {"test": f"{run}pytest -q", "testOne": f"{run}pytest -q {{target}}"}
+    if _declares_pytest(root, text):
+        commands = {"test": f"{run}pytest -q", "testOne": f"{run}pytest -q {{target}}"}
+    else:  # nothing says pytest: the standard library's runner, which every Python has
+        python = f"{run}python" if run else "python3"
+        commands = {"test": f"{python} -m unittest discover", "testOne": f"{python} -m unittest {{target}}"}
     if "ruff" in text:
         commands["lint"] = f"{run}ruff check ."
     if "mypy" in text:
@@ -468,66 +504,319 @@ def _autodetect(root: str) -> dict:
     infra = _infra_files(root)
     if infra:
         base["subtypes"] = sorted(set(base["subtypes"]) | {"infra"})
-        base["infraFiles"] = infra
     return base
 
 
 # ------------------------------------------------------------------ resolve --
 
 
-def _detect_plan_source(root: str) -> str:
-    if os.path.isdir(os.path.join(root, "openspec", "changes")):
-        return "openspec"
-    if _exists(root, "tasks.md", "TASKS.md"):
-        return "tasks-md"
-    return "tasks-md"
-
-
-# `capabilities` mixes two facts that behave differently, and reading it as one
-# flat list is a real bug this kit already hit. Most entries are PATH probes --
-# `git`, `node`, `serena` -- and they are the same wherever you stand on this
-# machine. These three are about the DIRECTORY that was passed:
+# ------------------------------------------------------- project boundary --
 #
-#   serena-project   .serena/ exists here (serena resolves a project by its dir)
-#   graphify-index   graphify-out/ exists here
-#   codegraph-index  .codegraph/codegraph.db exists here
-#
-# loop.js detected capabilities in the base repo and then had its agents work in
-# a WORKTREE, so every graph command answered "graph file not found" -- the
-# capability was true, about the wrong directory. Its fix was two functions that
-# refused to trust the base list. The rule underneath is simpler and needs no
-# function: re-detect where the tools will actually run, and if you cannot, at
-# least know which entries do not travel.
-DIRECTORY_SCOPED_CAPABILITIES = ("serena-project", "graphify-index", "codegraph-index")
+# What the project has around REIN, by presence only: REIN attests, the project enforces. Nothing here
+# runs a project command, and nothing is written; a pipeline's content is never interpreted.
+
+_CI_FILES = (".gitlab-ci.yml", ".circleci/config.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml", "Jenkinsfile")
+_HOOK_FILES = ("lefthook.yml", ".lefthook.yml", "lefthook.yaml", ".lefthook.yaml", ".pre-commit-config.yaml")
 
 
-def directory_scoped(capabilities: list = None) -> list[str]:
-    """The subset of `capabilities` that is only true for the directory it was
-    detected in. Everything else is a property of the machine."""
-    return [c for c in (capabilities or []) if c in DIRECTORY_SCOPED_CAPABILITIES]
+def _ci_files(root: str) -> list[str]:
+    found = []
+    workflows = os.path.join(root, ".github", "workflows")
+    try:
+        names = sorted(os.listdir(workflows))
+    except OSError:
+        names = []
+    for name in names:
+        if name.endswith((".yml", ".yaml")) and os.path.isfile(os.path.join(workflows, name)):
+            found.append(".github/workflows/" + name)
+    found += [f for f in _CI_FILES if os.path.isfile(os.path.join(root, f))]
+    return found
 
 
-def _capabilities(root: str) -> list[str]:
-    import shutil
+def _hooks_path(root: str) -> str:
+    """The repo's own `core.hooksPath` ("" when unset): the repository's config only, so a user's global
+    setting is not mistaken for something the project ships. Read-only."""
+    code, out = _gitcmd.run(root, "config", "--local", "--get", "core.hooksPath", timeout=10)
+    value = out.strip() if code == 0 else ""
+    return "" if value in ("", ".git/hooks") else value
 
-    caps = [c for c in ("graphify", "openspec", "codegraph", "bd", "just", "git", "node", "python3") if shutil.which(c)]
-    # serena installs into ~/.local/bin, which a non-login shell may not have on
-    # PATH -- probing only shutil.which would report it absent when it is there.
-    if shutil.which("serena") or os.access(os.path.expanduser("~/.local/bin/serena"), os.X_OK):
-        caps.append("serena")
-    # Installed is not usable: serena reaches a project through its MCP server,
-    # and .serena/ is what proves this repo was activated for it.
-    if os.path.isdir(os.path.join(root, ".serena")):
-        caps.append("serena-project")
-    if os.path.isdir(os.path.join(root, "graphify-out")):
-        caps.append("graphify-index")
-    # The db, not the bare directory: an aborted/interrupted `codegraph init`
-    # leaves `.codegraph/` behind without a usable db (codegraph ships an
-    # `unlock` subcommand precisely for that stale-lock case) -- a
-    # bare-directory check would report the index usable when it is not.
-    if os.path.isfile(os.path.join(root, ".codegraph", "codegraph.db")):
-        caps.append("codegraph-index")
-    return caps
+
+def _hook_files(root: str) -> list[str]:
+    found = [f for f in _HOOK_FILES if os.path.isfile(os.path.join(root, f))]
+    if os.path.isdir(os.path.join(root, ".husky")):
+        found.append(".husky/")
+    hooks_path = _hooks_path(root)
+    if hooks_path:
+        found.append("core.hooksPath=" + hooks_path)
+    return found
+
+
+def _boundary(root: str, gate: dict) -> dict:
+    ci, hooks = _ci_files(root), _hook_files(root)
+    queue = _ready.certifier({"gate": gate})["command"]
+    return {
+        "ci": {"present": bool(ci), "files": ci},
+        "hooks": {"present": bool(hooks), "files": hooks},
+        "queue": {"present": bool(queue)},
+    }
+
+
+def _integration_branch(root: str, cfg: dict) -> dict:
+    """`{"name", "source"}` (+ `reason` when no branch could be decided) by `integration_ready.resolve_branch`,
+    the rule every caller that needs the integration branch shares."""
+    decided = _ready.resolve_branch(root, cfg, with_ref=False)
+    out = {"name": decided["name"], "source": decided["source"]}
+    if decided["reason"]:
+        out["reason"] = decided["reason"]
+    return out
+
+
+# -------------------------------------------------- recorded verification --
+
+
+def _history_repo(root: str) -> str:
+    """The name a gate keys this repo's recorded passes under ("" outside a git checkout, which keeps none)."""
+    import gate_cache
+    import gate_env
+
+    return gate_env.repo_name_of(root) if gate_cache.is_git(root) else ""
+
+
+def _median(values: list) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    return float(ordered[mid]) if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def _verified(root: str, commands: dict) -> dict:
+    """Per command slot: when its last pass was recorded and the median of the recent passes' seconds,
+    or "never". Read from the duration history a gate keeps; nothing is run."""
+    import datetime
+    import gate_cache
+
+    repo = _history_repo(root)
+    out = {}
+    for slot in sorted(commands):
+        command = commands.get(slot)
+        if not isinstance(command, str) or not command.strip():
+            continue
+        passes = gate_cache.recent_passes(repo, slot, command) if repo else []
+        if not passes:
+            out[slot] = "never"
+            continue
+        at = gate_cache.last_pass_at(repo, slot, command)
+        stamp = (datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                 if at else "unknown")
+        out[slot] = {"lastPassAt": stamp, "medianSeconds": round(_median(passes), 1), "passes": len(passes)}
+    return out
+
+
+# ---------------------------------------------------- uncovered manifests --
+
+_WALK_DEPTH = 4
+_WALK_BUDGET = 5000  # directories looked at, at most: a pathological tree costs a bounded look
+_WALK_SKIP = ("node_modules", "target", "dist", "build", "vendor", "vendored", "__pycache__")
+# stack -> the manifest that makes a directory a project of its own
+_STACK_MANIFEST = {"rust": "Cargo.toml", "node": "package.json", "python": "pyproject.toml", "go": "go.mod"}
+
+
+def _nested_manifests(root: str, manifest: str) -> list[str]:
+    """Directories (relative) below `root`, at most _WALK_DEPTH deep, holding `manifest`. Dot-directories
+    (.git, .venv, .deps, worktrees) and the usual build and vendor directories are not entered."""
+    found, seen = [], 0
+    stack = [(root, 0)]
+    while stack and seen < _WALK_BUDGET:
+        path, depth = stack.pop()
+        seen += 1
+        try:
+            entries = sorted(os.scandir(path), key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if entry.name.startswith(".") or entry.name in _WALK_SKIP:
+                continue
+            if os.path.isfile(os.path.join(entry.path, manifest)):
+                found.append(os.path.relpath(entry.path, root))
+            if depth + 1 < _WALK_DEPTH:
+                stack.append((entry.path, depth + 1))
+    return sorted(found)
+
+
+def _workspace_globs(root: str) -> list[str]:
+    """The workspace globs a node root declares (package.json `workspaces`, pnpm-workspace.yaml)."""
+    globs: list[str] = []
+    declared = _read_json(os.path.join(root, "package.json")).get("workspaces")
+    if isinstance(declared, dict):
+        declared = declared.get("packages")
+    if isinstance(declared, list):
+        globs += [g for g in declared if isinstance(g, str)]
+    for line in _read_text(os.path.join(root, "pnpm-workspace.yaml")).splitlines():
+        item = re.match(r"\s*-\s*['\"]?([^'\"#]+?)['\"]?\s*(#.*)?$", line)
+        if item:
+            globs.append(item.group(1))
+    return [g.strip().strip("/") for g in globs if g.strip() and not g.strip().startswith("!")]
+
+
+def _in_workspace(rel: str, globs: list[str]) -> bool:
+    import fnmatch
+
+    def match(parts: list, want: list) -> bool:
+        if not want:
+            return not parts
+        if want[0] == "**":
+            return any(match(parts[i:], want[1:]) for i in range(len(parts) + 1))
+        return bool(parts) and fnmatch.fnmatchcase(parts[0], want[0]) and match(parts[1:], want[1:])
+
+    return any(match(rel.split(os.sep), glob.split("/")) for glob in globs)
+
+
+def _uncovered(root: str, stack: str, commands: dict, sources: dict) -> tuple:
+    """`(manifest, [nested directories])` the detected test command does not reach: projects of the detected
+    stack below a root that does not declare them as its own (Rust: no `[workspace]`; Node: outside the
+    declared workspaces). Only for a command REIN autodetected: a declared one may cover more than it shows."""
+    manifest = _STACK_MANIFEST.get(stack)
+    if not manifest or not (commands.get("test") or "").strip() or sources.get("test") != "autodetect":
+        return "", []
+    if stack == "rust" and re.search(r"^\s*\[workspace\]", _read_text(os.path.join(root, manifest)), re.M):
+        return manifest, []
+    nested = _nested_manifests(root, manifest)
+    if stack == "node":
+        globs = _workspace_globs(root)
+        nested = [d for d in nested if not _in_workspace(d, globs)]
+    return manifest, nested
+
+
+# Test commands whose runner REIN reads by itself (gate_run._COUNTED); any other may still wrap one.
+_KNOWN_RUNNER = re.compile(r"\b(?:cargo\s+(?:\S+\s+)*test|go\s+test|pytest|unittest|node\s+(?:\S+\s+)*--test|"
+                           r"jest|vitest|mocha|phpunit|rspec)\b")
+
+
+def _unknown(root: str, result: dict, boundary: dict) -> list[dict]:
+    """What REIN could not determine, each with what follows from it: one fixed rule per capability."""
+    commands, gate = result["commands"], result["gate"]
+    out = []
+
+    def add(what, consequence):
+        out.append({"what": what, "consequence": consequence})
+
+    if not (commands.get("test") or "").strip():
+        add("test command", "rein gate cannot verify; rein status exits 126")
+    if not boundary["ci"]["present"] and not boundary["queue"]["present"]:
+        add("CI and integration queue", "certification is local and nothing enforces it")
+    if (commands.get("test") or "").strip() and not gate.get("affected"):
+        # Said by the code that decides it: what is announced is what the task gate does.
+        described = _affected.describe(result, os.path.join(root, result.get("subproject") or ""))
+        consequence = described["text"]
+        passed = result["verified"].get("test")
+        if isinstance(passed, dict) and described["unmapped"] == "full":
+            consequence += " (median %gs over its last %d pass(es))" % (passed["medianSeconds"], passed["passes"])
+        add("gate.affected strategy", consequence)
+    branch = result["integrationBranch"]
+    if not branch["name"]:
+        add("integration branch", branch.get("reason") or "no integration branch could be decided")
+    else:
+        import gate as _gate  # gate imports this module
+        try:
+            _gate.change_base(root)
+        except _gate.CannotTell as exc:  # e.g. one branch and no upstream: the branch is known, the change is not
+            add("base of the change", "rein gate and rein status exit 126: %s" % exc)
+        except _gate.Undeterminable:
+            pass
+    if (commands.get("test") or "").strip() and not gate.get("testEvidence") and not isinstance(
+            result["verified"].get("test"), dict) and not _KNOWN_RUNNER.search(commands["test"]):
+        add("test evidence", "`%s` is not a runner REIN reads: unless its output carries a known runner's "
+            "summary, rein gate and rein status exit 126 until gate.testEvidence is declared" % commands["test"])
+    elif (commands.get("test") or "").strip():
+        import gate_log as _gate_log
+        last = [slot for entry in _gate_log.read(_gate_log.root_log_path(root))[-1:]
+                for slot in entry.get("slots") or [] if isinstance(slot, dict)]
+        unseen = [slot.get("slot") for slot in last if slot.get("outcome") == "not_observed"]
+        if unseen:
+            add("test evidence", "the last gate could not tell that `%s` ran any test (unrecognised runner): "
+                "rein gate and rein status exit 126 until gate.testEvidence is declared" % ", ".join(unseen))
+    manifest, nested = _uncovered(root, result["stack"], commands, result["commandSources"])
+    if nested:
+        add("nested %s" % manifest, "%d nested %s are not run by `%s`: %s%s" % (
+            len(nested), manifest, commands["test"], ", ".join(sorted(nested)[:8]),
+            " (+%d more)" % (len(nested) - 8) if len(nested) > 8 else ""))
+    return out
+
+
+# ------------------------------------------------------------------- states --
+
+
+def _missing_program(command: str) -> str:
+    """The program a detected command starts with, when it is not on PATH ("" when it is, or cannot be told):
+    past a leading `cd <dir> &&` and `NAME=value` words."""
+    try:
+        words = shlex.split(re.sub(r"^\s*cd\s+\S+\s*&&\s*", "", str(command or "")))
+    except ValueError:
+        return ""
+    words = [w for w in words if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
+    if not words or "/" in words[0] or shutil.which(words[0]):
+        return ""
+    return words[0]
+
+
+def _states(result: dict) -> dict:
+    """Each fact REIN reports, in one of five states: `detected` (inferred from files), `declared` (from
+    flow.config.json), `verified` (REIN ran it green on this machine: the history `verified` reports),
+    `unknown` (it could not be determined: `consequence` says what follows) or `unavailable` (determined
+    absent). A view over the fields above, not a second source: nothing here is stored or read back."""
+    commands, sources, passed, gate = result["commands"], result["commandSources"], result["verified"], result["gate"]
+    boundary, branch = result["boundary"], result["integrationBranch"]
+    consequence = {item["what"]: item["consequence"] for item in result["unknown"]}
+
+    slots = {}
+    for slot in sorted(commands):
+        if not _is_set(commands, slot):
+            continue
+        state = ("verified" if isinstance(passed.get(slot), dict)
+                 else "declared" if sources.get(slot) == "flow.config.json" else "detected")
+        slots[slot] = {"state": state, "command": commands[slot]}
+        missing = _missing_program(commands[slot]) if state != "declared" else ""
+        if missing:  # not declared, and the program it starts with is not on this PATH (a past green run
+            # with another PATH does not make it startable now)
+            slots[slot] = {"state": "unavailable", "command": commands[slot],
+                           "consequence": "`%s` is not on PATH: this command cannot start (exit 126)" % missing}
+    lacking = {"testOne": "a plan's test target cannot be run on its own",
+               "lint": "rein gate has no lint step", "typecheck": "rein gate has no typecheck step"}
+    for slot in ("test", "testOne", "lint", "typecheck"):
+        if not _is_set(commands, slot):
+            slots[slot] = {"state": "unknown", "consequence": consequence.get("test command") if slot == "test"
+                           else lacking[slot]}
+
+    out = {"commands": slots}
+    for name, found, nothing in (
+        ("ci", boundary["ci"], "no CI definition in the repository"),
+        ("hooks", boundary["hooks"], "no commit hook to re-run"),
+    ):
+        out[name] = ({"state": "detected", "files": found["files"]} if found["present"]
+                     else {"state": "unavailable", "consequence": nothing})
+    if boundary["queue"]["present"]:
+        out["certifier"] = {"state": "declared", "value": _ready.certifier({"gate": gate})["command"]}
+    elif boundary["ci"]["present"]:
+        out["certifier"] = {"state": "unknown", "consequence": "a pipeline exists but REIN does not read it: "
+                            "declare gate.certifier to name what certifies"}
+    else:
+        out["certifier"] = {"state": "unavailable", "consequence": consequence.get("CI and integration queue", "")}
+    if branch["name"]:
+        out["integrationBranch"] = {"state": "declared" if branch["source"] == "config" else "detected",
+                                    "value": branch["name"], "source": branch["source"]}
+    else:
+        out["integrationBranch"] = {"state": "unknown", "consequence": consequence.get("integration branch", "")}
+    if not _is_set(commands, "test"):
+        out["testSelector"] = {"state": "unavailable", "consequence": "there is no test command to select from"}
+    elif gate.get("affected"):
+        out["testSelector"] = {"state": "declared", "value": gate["affected"]}
+    else:
+        out["testSelector"] = {"state": "unknown", "consequence": consequence.get("gate.affected strategy", "")}
+    return out
 
 
 # ------------------------------------------------------------- verify policy --
@@ -562,7 +851,7 @@ def _browser_tools(root: str) -> list[str]:
     """Which rendered-verification tools this PROJECT can actually reach.
 
     Deliberately project-local only (never the operator's machine or home
-    directory): the same `rein detect` call must give the same answer for
+    directory): the same `rein context` call must give the same answer for
     everyone who clones the project, and it must be reproducible in a throwaway
     temp tree for tests. Naming a tool nobody here can use is worse than
     naming none.
@@ -784,36 +1073,7 @@ def _is_downgrade(detected: str, requested: str) -> bool:
     return requested == "unit" and detected in ("rendered", "plan-only")
 
 
-def _downgrade_verdict(until: str, today: str = "") -> dict:
-    """Is a dated downgrade still in force?
-
-    `today` is injected so this is decidable by a test rather than by the
-    calendar the test happens to run on.
-    """
-    import datetime
-
-    today = today or datetime.date.today().isoformat()
-    raw = str(until or "").strip()
-
-    if not raw:
-        return {"honoured": False, "until": "", "reason": "carries no expiry date"}
-    try:
-        expires = datetime.date.fromisoformat(raw)
-    except ValueError:
-        return {"honoured": False, "until": raw,
-                "reason": f"has an unreadable expiry {raw!r} (expected YYYY-MM-DD)"}
-    try:
-        now = datetime.date.fromisoformat(today)
-    except ValueError:  # pragma: no cover -- only a caller passing nonsense
-        now = datetime.date.today()
-
-    if expires < now:
-        return {"honoured": False, "until": raw, "reason": f"expired on {raw}"}
-    return {"honoured": True, "until": raw, "reason": ""}
-
-
-def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg: dict,
-                   today: str = "") -> tuple[dict, list[str]]:
+def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg: dict) -> tuple[dict, list[str]]:
     cfg_verify = cfg.get("verify") or {}
     raw_mode = str(cfg_verify.get("mode") or "").strip()
 
@@ -850,31 +1110,15 @@ def _verify_policy(root: str, subtypes: list[str], commands: dict[str, str], cfg
     tools: list[str] = []
     warnings: list[str] = []
 
-    # A downgrade is still allowed -- sometimes a frontend genuinely has no way
-    # to render in CI yet -- but it now expires. `verify.mode: "unit"` sat in
-    # proxima-storefront-v2's flow.config.json on an Astro app, two lines below
-    # the `subtypes: ["frontend", "astro"]` it contradicted, and turned off the
-    # one gate that catches "the tests pass but the UI is broken". Nothing
-    # failed, nothing warned, and it stayed.
-    #
-    # An exception without an expiry is not an exception, it is the new
-    # default. So this one carries a date and enforces it: past it, or without
-    # one, the detected mode comes back.
+    # A mode weaker than the detected one is never taken: `verify.mode: "unit"` once sat on an Astro
+    # app two lines below the `subtypes: ["frontend", "astro"]` it contradicted and turned off the one
+    # gate that catches "the tests pass but the UI is broken". Asking for MORE needs nothing.
     if _is_downgrade(detected, mode):
-        verdict = _downgrade_verdict(cfg_verify.get("until"), today)
-        if verdict["honoured"]:
-            warnings.append(
-                f"verify.mode is downgraded from the detected {detected!r} to {mode!r} "
-                f"until {verdict['until']} -- after that date {detected!r} applies again"
-            )
-        else:
-            warnings.append(
-                f"verify.mode {mode!r} is weaker than the detected {detected!r} and "
-                f"{verdict['reason']}, so {detected!r} applies. To opt out for a while, add "
-                f'"until": "YYYY-MM-DD" next to "mode" in flow.config.json -- an exception '
-                f"without an expiry is not an exception, it is the new default"
-            )
-            mode = detected
+        warnings.append(
+            f"verify.mode {mode!r} is weaker than the detected {detected!r}, so {detected!r} applies. "
+            f"If detection is wrong, set `subtypes` in flow.config.json"
+        )
+        mode = detected
 
     if bad_mode:
         warnings.append(
@@ -916,18 +1160,26 @@ def resolve_strict(root: str = ".") -> dict:
     previous = _strict_mode()
     _STRICT.on = True
     try:
-        return resolve(root)
+        return resolve(root, facts=False)
     finally:
         _STRICT.on = previous
 
 
-def resolve(root: str = ".") -> dict:
-    """Full resolution with precedence applied. Never raises."""
+def resolve(root: str = ".", facts: bool = True) -> dict:
+    """Full resolution with precedence applied. Never raises.
+
+    `facts` adds what REIN knows about the project around itself (`boundary`,
+    `integrationBranch`, `verified`, `unknown`, `states`). Those ask git and read the duration history -- a handful
+    of subprocesses -- which is nothing for one `rein context`, and too much for a driver that resolves the
+    same tree many times a minute and reads only commands and config: it passes `facts=False`."""
     root = os.path.abspath(root)
     auto = _autodetect(root)
     runner, targets = _task_runner(root)
     runner_cmds = _from_task_runner(runner, targets) if runner else {}
-    cfg = _read_json(os.path.join(root, CONFIG_NAME))
+    raw_cfg = _read_json(os.path.join(root, CONFIG_NAME))
+    # What is read below is the config without the values of a wrong type (config_keys.usable): the errors
+    # for them are reported at the end, and every command refuses on them before it acts.
+    cfg = _config_keys.usable(raw_cfg)
     cfg_cmds = cfg.get("commands") or {}
 
     # A monorepo is a root with no language manifest of its own but real
@@ -1007,7 +1259,7 @@ def resolve(root: str = ".") -> dict:
     # Precedence: config > task runner > autodetect (a chosen sub-project
     # stands in for "autodetect" here -- it IS the root's resolution once a
     # sub-project has been named).
-    commands = {**auto_cmds, **runner_cmds, **cfg_cmds}
+    commands = {**_without_guessed_test_one(auto_cmds, runner_cmds, cfg_cmds), **runner_cmds, **cfg_cmds}
     sources = {}
     for slot in commands:
         if slot in cfg_cmds:
@@ -1019,11 +1271,8 @@ def resolve(root: str = ".") -> dict:
         else:
             sources[slot] = "autodetect"
 
-    models = {"aux": "haiku", "impl": "sonnet", "review": "opus", **(cfg.get("models") or {})}
-    limits = {"maxTaskSteps": 8, "maxReviewRounds": 3, **(cfg.get("limits") or {})}
-    worktree = {"enabled": True, "prefix": "rein-wt", **(cfg.get("worktree") or {})}
-    plan = {"source": _detect_plan_source(root), "path": "", **(cfg.get("plan") or {})}
-    tracker = {"kind": "none", **(cfg.get("tracker") or {})}
+    plan_cfg = cfg.get("plan") if isinstance(cfg.get("plan"), dict) else {}
+    plan = {"path": str(plan_cfg.get("path") or "")}
     # A chosen sub-project's subtypes drive the ROOT's verify policy / serve
     # block (finding 6): the manifest-less monorepo root has none of its own,
     # so falling through to `auto.get("subtypes")` here would silently keep
@@ -1050,10 +1299,8 @@ def resolve(root: str = ".") -> dict:
         missing_commands.append("serve")
 
     result = {
-        "schema": 1,
         "root": root,
         "configFound": bool(cfg),
-        "configPath": os.path.join(root, CONFIG_NAME) if cfg else "",
         "stack": cfg.get("stack") or stack_override or auto["stack"],
         "subtypes": subtypes,
         "packageManager": auto.get("packageManager", ""),
@@ -1064,23 +1311,73 @@ def resolve(root: str = ".") -> dict:
         "subproject": subproject_choice,
         "missingCommands": missing_commands,
         "plan": plan,
-        "tracker": tracker,
-        "models": models,
-        "limits": limits,
-        "worktree": worktree,
+        # Only `worktree.baseBranch` is read (the integration-branch fallback in project_brief).
+        "worktree": cfg.get("worktree") if isinstance(cfg.get("worktree"), dict) else {},
         "ship": cfg.get("ship") if isinstance(cfg.get("ship"), dict) else {},
         # Gate tuning (env per worktree, affected tests, ...): read by gate_env / gate_run.
         "gate": cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {},
-        "capabilities": _capabilities(root),
         "verifyPolicy": verify_policy,
     }
+    if facts:
+        boundary = _boundary(root, result["gate"])
+        result.update({
+            "boundary": boundary,
+            # The raw file: a malformed gate.integrationBranch is refused by the resolver, never dropped.
+            "integrationBranch": _integration_branch(root, raw_cfg if isinstance(raw_cfg, dict) else {}),
+            "verified": _verified(root, commands),
+        })
+        result["unknown"] = _unknown(root, result, boundary)
+        result["states"] = _states(result)
     if subprojects:
         result["subprojects"] = subprojects
     if serve is not None:
         result["serve"] = serve
     if verify_warnings:
         result["verifyWarnings"] = verify_warnings
+    # A key 3.0 does not read, or does not know: reported here and refused by every command that reads
+    # the file (a key ignored in silence can switch a policy off). Present only when there is one.
+    config_errors = _config_keys.errors(raw_cfg)
+    config_path = os.path.join(root, "flow.config.json")
+    if os.path.lexists(config_path):
+        # A file that is there but cannot be parsed is not "no config": its policy is unknown.
+        try:
+            with open(config_path, encoding="utf-8") as fh:
+                parsed = json.load(fh)
+            if not isinstance(parsed, dict):
+                config_errors = ["flow.config.json is not a JSON object"]
+        except (OSError, ValueError) as exc:
+            config_errors = ["flow.config.json cannot be read as JSON (%s)" % exc]
+    # What the gate (`gate.alwaysRun`, `areas`, `testEvidence`, `certifier`) and the review policy
+    # (`review.required`, `riskyPaths`) readers refuse is a configuration error too, so every command that
+    # reads the file refuses with the same exit (126). `gateErrors` and `reviewErrors` keep saying which reader
+    # found it; `configErrors` holds each problem once.
+    gate_errors = _gate_declared.errors(result)
+    if gate_errors:
+        result["gateErrors"] = gate_errors
+    # `review.required` is read by `rein status`; present only when the config declares a review block.
+    review_errors = []
+    if "review" in cfg:
+        result["review"] = cfg["review"]
+        review_errors = _risk.errors(result)
+        if review_errors:
+            result["reviewErrors"] = review_errors
+    for problem in gate_errors + review_errors:
+        if problem not in config_errors:
+            config_errors = config_errors + [problem]
+    if config_errors:
+        result["configErrors"] = config_errors
     return result
+
+
+def read_plan(root: str = ".", change: str = "", path: str = "", cfg: dict = None) -> dict:
+    """The plan of `root`: `path` (a `--plan` file), else the resolved `plan.path`, else `<root>/tasks.md`.
+    A config with a removed or unknown key is refused: where the plan is comes from it."""
+    import plan as _plan
+
+    cfg = cfg if cfg is not None else resolve(root, facts=False)
+    if _config_keys.problem(cfg):
+        return _plan.no_plan(change, "", _config_keys.problem(cfg))
+    return _plan.read_plan(root, change=change, configured=path or (cfg.get("plan") or {}).get("path", ""))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 {
-  "$comment": "Copy to your project root as flow.config.json. EVERY key is optional: what you omit is autodetected. This file always wins over autodetection. `subproject` (below) is monorepo-only: set when `rein detect` reports stack:'monorepo' -- the kit never guesses which sub-project is the target (a wrong guess is worse than asking), so this is the ONLY way any command resolves at all.",
+  "$comment": "Copy to your project root as flow.config.json. EVERY key is optional: what you omit is autodetected. This file always wins over autodetection. `subproject` (below) is monorepo-only: set when `rein context` reports stack:'monorepo' -- the kit never guesses which sub-project is the target (a wrong guess is worse than asking), so this is the ONLY way any command resolves at all.",
 
   "stack": "python",
   "subtypes": [],
@@ -15,73 +15,69 @@
     "serve": ""
   },
 
-  "plan": {
-    "$comment": "openspec = openspec/changes/<change>/{proposal,design,tasks,specs}. tasks-md = a plain tasks.md with checkboxes.",
-    "source": "tasks-md",
-    "path": "tasks.md",
-    "$repos": "Cross-repo plans: where each task's `Repo:` is checked out (name -> path, relative to this file), used by `rein plan-check` to look up a task's Verification in its own repo. Unset: the sibling directory of that name, else the repo of that name registered in Orca.",
-    "repos": {}
+  "worktree": {
+    "$comment": "baseBranch: the integration branch of last resort, used only when gate.integrationBranch, the remote's default branch and the checked-out branch cannot say.",
+    "baseBranch": "main"
   },
 
-  "tracker": {
-    "$comment": "none = tasks.md checkboxes are the state. beads = also sync/close Beads issues (requires the bd CLI).",
-    "kind": "none"
+  "plan": {
+    "$comment": "The plan is a plain tasks file. path may contain {change}, e.g. openspec/changes/{change}/tasks.md; default tasks.md.",
+    "path": "tasks.md"
   },
 
   "ship": {
-    "$comment": "rein ship tuning (all optional; these are the defaults). claudeWeeklyThreshold: Claude weekly usage % above which workers go to Codex (or to Antigravity when Codex reaches brakePercent). brakePercent: session or weekly usage % that brakes a provider in ship and quick; number >0 and <=100, default 90; 100 only brakes at 100% usage. Invalid values keep the default. maxConcurrentWorkers: live workers at once, in this run. hostMaxWorkers: live agent workers at once on this host across every ship run (leases under $REIN_STATE_DIR or ~/.local/state/rein/workers; env REIN_HOST_MAX_WORKERS overrides; 0 = unlimited). maxRetries: fresh retries of a red task. maxAuditRounds: fix-and-reaudit rounds before escalating. taskTimeoutMinutes: wall time per task before a gate opens. admissionWaitMinutes: how long a gate the gate.execution engine did not admit (queue timeout) is re-run by itself, with backoff and no retry spent, before the owner is asked; 0 = ask at once. stallMinutes: a worker (ship) or quick agent with no sign of work this long after its launch (no commit, no edit, no question) -- typically stuck on a startup dialog that swallowed its brief -- asks the owner: ship opens a `stalled` gate (wait | resend | retry), `rein quick watch` prints STALLED; 0 = never. trustProbeSeconds: when Orca aborts a worker's start on an agent dialog (Codex's hooks review), Rein asks the owner once, opens a terminal with the agent in the worktree, and probes with a fresh start after this many seconds (doubling, up to 16x) until it is no longer aborted. launchProfile: \"default\" or \"lean\" -- lean puts a gitignored .claude/settings.local.json (your user plugins off, the tools a worker never uses denied, never ToolSearch) in the worktree before a Claude implementer starts there, and puts the owner's file back before the audit and at the end; auditors always run on the default; check it with `rein benchmark startup`. reviewDir: where a Human review task's review-<task>.md goes, relative to the plan root (default: the plan's openspec change folder, else .rein/review/<change>). gateTimeoutSeconds: per-command timeout for the gate run on each task (raise it for a slow test suite). largeChangeFiles: changed-file count that routes the audit to Opus. riskyPaths: globs that also route the audit to Opus. lanesPerRepo: worktrees per repo a run may use at once (1-8, default 1); above 1, tasks whose plan declares disjoint Paths run in parallel lanes and are merged into the repo worktree deterministically. auditExclude: provider ids (claude, codex, antigravity; case-insensitive, unknown ids are warned about and ignored) never picked to audit, for a project that allows only some providers; excluding claude also rules out Opus; it adds to the providers Orca refused in this run and, unlike those, a retry never clears it; when it excludes every provider the owner is asked (retry | skip), and a retry reads it again; an auditor Orca swaps for an excluded provider is stopped.",
+    "$comment": "rein ship tuning (all optional; these are the defaults). claudeWeeklyThreshold: Claude weekly usage % above which workers go to Codex (or to Antigravity when Codex reaches brakePercent). brakePercent: session or weekly usage % that brakes a provider in ship and quick; number 1..100, default 90; 100 only brakes at 100% usage. A ship value of the wrong type or out of bounds is a config error (exit 126), never a silent default. maxConcurrentWorkers: live workers at once in this run (one task per repo at a time). maxRetries: fresh retries of a red task. maxAuditRounds: fix-and-reaudit rounds before escalating. taskTimeoutMinutes: wall time per task before a gate opens. largeChangeFiles: changed-file count that routes the audit to Opus. Risky paths are `review.riskyPaths` (globs ADDED to REIN's built-in path classes; they route the audit to Opus and require a review). auditExclude: provider ids (claude, codex, antigravity; case-insensitive, unknown ids are warned about and ignored) never picked to audit, for a project that allows only some providers; excluding claude also rules out Opus; it adds to the providers Orca refused in this run and, unlike those, a retry never clears it; when it excludes every provider the owner is asked (retry | skip), and a retry reads it again; an auditor Orca swaps for an excluded provider is stopped.",
     "claudeWeeklyThreshold": 60,
     "brakePercent": 90,
     "maxConcurrentWorkers": 3,
-    "hostMaxWorkers": 4,
-    "lanesPerRepo": 1,
     "maxRetries": 2,
     "maxAuditRounds": 2,
     "taskTimeoutMinutes": 45,
-    "admissionWaitMinutes": 120,
-    "stallMinutes": 10,
-    "trustProbeSeconds": 30,
-    "launchProfile": "default",
-    "reviewDir": "",
-    "gateTimeoutSeconds": 900,
     "largeChangeFiles": 25,
-    "riskyPaths": ["**/auth/**", "**/payments/**", "**/migrations/**"],
     "auditExclude": [],
-    "$models": "Optional. Authorized choices per responsibility, in order of preference, as \"agent/model\" (agents: claude, codex, antigravity). implement: workers (Claude still yields above claudeWeeklyThreshold when another entry exists). escalate: a task whose same code defect came back after a repair, only with measured capacity, never for infrastructure or an unreadable failure. audit: normal reviews. auditRisky: risky or large changes (and quick audits). A responsibility left out keeps the built-in routing. A malformed value launches nothing. Example: {\"implement\": [\"claude/sonnet\", \"codex/<model>\"], \"escalate\": [\"claude/opus\"], \"auditRisky\": [\"claude/opus\"]}",
+    "$models": "Optional. Authorized choices per responsibility, in order of preference, as \"agent/model\" (agents: claude, codex, antigravity). implement: workers (Claude still yields above claudeWeeklyThreshold when another entry exists). audit: normal reviews. auditRisky: risky or large changes (and quick audits). A responsibility left out keeps the built-in routing. A malformed value launches nothing. Example: {\"implement\": [\"claude/sonnet\", \"codex/<model>\"], \"auditRisky\": [\"claude/opus\"]}",
     "models": {},
-    "$requireReportedModel": "true = refuse a launch whose model Orca does not report, or is not an authorized one (quick then launches nothing). Any other non-boolean value launches nothing.",
+    "$requireReportedModel": "true = refuse a launch whose model Orca does not report, or is not an authorized one (quick then launches nothing). Any non-boolean value is a config error (exit 126).",
     "requireReportedModel": false
   },
 
   "gate": {
     "$comment": "How Rein runs the checks (all optional). env: variables set for every gate and Verification Rein runs in a worktree, and exported at the top of the worker's and auditor's brief; {worktree} is a slug of the worktree's directory name ([a-z0-9_], <= 40 chars, stable), {repo} the repo's name. Declared in a repo or in the plan root (applies to every repo; a repo's own value wins).",
     "env": {"APP_TEST_DB": "app_test_{worktree}"},
-    "$affected": "Which tests a task's gate runs: per language, pytest | vitest | jest | testOne | full, or a command with {tests} (mapped test files) or {files} (changed files). Default: detected from commands.test. Nothing affected runs no test at task level; more than affectedMax files runs the full test slot, which always runs once per repo before the audit.",
+    "$affected": "Which tests a task's gate runs: per language, pytest | vitest | jest | testOne | full, or a command with {tests} (mapped test files) or {files} (changed files); a flag glued to the placeholder (--include={tests}) repeats once per item. Default: detected from commands.test. Nothing affected runs no test at task level; more than affectedMax files runs the full test slot, which always runs once per repo before the audit.",
     "affected": {"python": "pytest"},
     "affectedMax": 40,
+    "$fullVerify": "The repo's own full verify command(s): a Verification that is one of them is candidate-level, deferred to one run per repo.",
+    "fullVerify": ["uv run pytest -q"],
+    "$execution": "Optional (delete unless a host admission runner governs your checks): gate.execution.runner (an argument list), gate.execution.slots ({slot: profile}, slots: lint, typecheck, build, test, testIntegration, testOne, affected, prepare, verification) and gate.execution.queueTimeoutSeconds. See docs/reference.md (gate.execution).",
     "$regenerable": "Gitignored files a worktree's setup regenerates (globs, repo-relative; a trailing / covers a folder): `rein done` and `rein quick close` do not count them as lost and need no --yes for them.",
     "regenerable": ["public/config.json"],
-    "$prepare": "A command run in the worktree before the first check of a gate that is not answered from the cache (rein gate, ship's task and repo gates, rein quick done): what the checks need that the worktree's setup does not produce, e.g. generated API clients before typecheck. {worktree}, {repo}, {path} as in cleanup. Its failure is a setup problem (exit 126), not a red gate. Unset: nothing runs.",
+    "$prepare": "A command run in the worktree before the first check of a gate that is not answered from the cache (rein gate, ship's task and repo gates, rein quick done): what the checks need that the worktree's setup does not produce, e.g. generated API clients before typecheck. {worktree} is the slug gate.env uses, {repo} the repo's name, {path} the worktree's path (shell-quoded). Its failure is a setup problem (exit 126), not a red gate. Unset: nothing runs.",
     "prepare": "",
-    "$cleanup": "A command run once per worktree after `rein done` / `rein quick close` removed it, from the repo's main checkout, with the worktree's gate.env: drop what the gates created outside the tree. {worktree} is the same slug gate.env uses, {repo} the repo's name, {path} the removed worktree's path (shell-quoted). A failure is reported, never undoes the close. Unset: nothing runs.",
-    "cleanup": "dropdb --if-exists app_test_{worktree}",
     "$protected": "Globs of files a task may not change unless its own text names them (Rein checks it when a task ends and fails the task with the reason). flow.config.json is always protected, and so is the config of every task runner (mise.toml, Makefile, justfile, Taskfile.yml) a gate command comes from or calls, as resolved at the change's base and now: deleting or swapping that runner is caught, a runner no gate command uses may change. Each commit of the task must also pass the repo's own commit-msg hook, re-run by Rein with the bypass variables (LEFTHOOK_EXCLUDE, SKIP, HUSKY ...) removed.",
     "protected": [],
     "$outsideIgnore": "Globs, relative to each other checkout Rein watches while a worker runs (a trailing / covers a folder), whose changes do not count as the worker writing outside its worktree: what the repo's own git hooks rewrite in the main checkout, e.g. beads' .beads/. Declared in the watched repo or in the plan root (applies to every watched repo); read when the worker is launched; never hides a new commit. Unset: every change counts.",
     "outsideIgnore": [],
-    "$outsideWatch": "Other repos (Orca repo names, or absolute directories) whose checkouts a task in this repo also watches for writes outside its worktree, besides the checkouts of its own repo (a quick) or of the plan's repos (ship). Every other checkout Orca knows is not watched. Declared in the task repo or the plan root.",
-    "outsideWatch": []
+    "$integrationBranch": "The branch changes integrate on: where `rein quick` bases its worktrees and what `integrated` is measured against. Unset: the remote's default branch, else the checked-out one. A project that integrates on develop while the host's default is another branch (origin/develop present) must declare it: Rein refuses to guess and names this key. Delete the line when the remote's default branch is where you integrate.",
+    "integrationBranch": "main",
+    "$declared": "Optional verification a project declares; every key is inert when absent, and a malformed value is a configuration error (exit 126). alwaysRun: a command or list of commands (invariant tests) that `rein gate` runs and `rein status` requires every time, e.g. \"uv run pytest tests/invariants -q\". areas: {path glob: command or list}, run and required when a changed file matches the glob (all of them when the changed files are not known), e.g. {\"src/payments/**\": \"uv run pytest tests/payments -q\"}. fullVerify: the repo's full verify command(s), candidate-level, so plan-check suggests `Verification [full]:` for them. certifier: the project's own certification, {\"command\": [<prefix words>], \"covers\": [<check>...]}; the command is a prefix (<prefix> eligible | enqueue | status ...), `covers` names the checks it certifies instead of this machine (a slot such as test or testIntegration, a group such as alwaysRun, areas or full, or one id such as full#2). A covered check is not run here and `rein status` asks `<prefix> status <change>`; anything but integrated is `not observed` (exit 1). Checks not listed stay local. A CI that is merely present counts for nothing: declare it. See docs/reference.md (Declared verification, Integration handoff).",
+    "alwaysRun": [],
+    "$testEvidence": "Only for a test runner REIN does not recognise (it reads unittest, pytest, jest, vitest, mocha, phpunit, rspec, cargo, go and node --test by itself): a regular expression the runner's output matches when tests ran; a first group is the number of tests and must be greater than zero. Without it, exit 0 from such a runner is `not observed` (exit 126), never a pass. Delete the key when your runner is one of the above.",
+    "testEvidence": "suite finished: (\\d+) specs executed",
+    "areas": {},
+    "$certifier": "Delete this key unless a pipeline outside this machine certifies part of the change. `covers` must name at least one check (lint, typecheck, build, test, testIntegration; the groups alwaysRun, areas, full, verify; or one id such as full#2): a certifier that covers nothing, or names a check that cannot exist, is a configuration error.",
+    "certifier": {"command": ["scripts/integration-queue"], "covers": ["testIntegration"]}
   },
 
-  "retrieval": {
-    "$comment": "auto = use codegraph if an index exists, otherwise plain search. Presence is probed; a missing tool degrades the flow, never breaks it.",
-    "codegraph": "auto"
+  "review": {
+    "$comment": "required: risk (default: a review is required when the plan declares Risk or a changed file falls in a risk class) | always | never. riskyPaths: globs ADDED to the built-in risk classes (an empty list removes nothing). Both are read from the base of the change, never from the change itself.",
+    "required": "risk",
+    "riskyPaths": []
   },
 
   "verify": {
-    "$comment": "mode: 'auto' (default) detects from the stack -- frontend subtypes get 'rendered', infra without a test command gets 'plan-only', everything else gets 'unit'. Set explicitly to override: 'rendered' requires a real observed browser render (Playwright / Claude-in-Chrome) instead of a passing test suite alone -- 'the tests pass but the UI is broken' is the failure this catches. 'plan-only' forbids destructive ops against real infrastructure. 'unit' is today's plain test-suite behavior. Asking for MORE than detection inferred needs nothing; asking for LESS ('unit' where 'rendered' or 'plan-only' was detected) needs \"until\": \"YYYY-MM-DD\" and stops applying after that date -- an exception without an expiry is not an exception, it is the new default. url overrides the auto-detected dev-server URL used for rendered checks (e.g. when the app is served under a subpath).",
+    "$comment": "mode: 'auto' (default) detects from the stack -- frontend subtypes get 'rendered', infra without a test command gets 'plan-only', everything else gets 'unit'. Set explicitly to override: 'rendered' requires a real observed browser render (Playwright / Claude-in-Chrome) instead of a passing test suite alone -- 'the tests pass but the UI is broken' is the failure this catches. 'plan-only' forbids destructive ops against real infrastructure. 'unit' is today's plain test-suite behavior. Asking for MORE than detection inferred needs nothing; asking for LESS ('unit' where 'rendered' or 'plan-only' was detected) is ignored: the detected mode applies. url overrides the auto-detected dev-server URL used for rendered checks (e.g. when the app is served under a subpath).",
     "mode": "auto",
-    "until": "",
     "url": ""
   }
 }
