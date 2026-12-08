@@ -994,7 +994,7 @@ required here still blocks. A `[full]` line that is not a command is OWED and no
 
 **Tree identity.** HEAD, `git status`, the tracked diff, the content of every untracked file, the state of
 every submodule (recursively), the state of an untracked repository inside the tree, the content of a tracked
-file git was told not to look at, and the content behind a symlink that resolves outside the root: a tracked
+file git was told not to look at, where every link in the working tree resolves, and the content behind a symlink that resolves outside the root: a tracked
 link, an untracked one, or a tracked path that is a link in the working tree only; every entry
 of that outside directory is named (a link with its text and with where it resolves), and links inside it are followed, each
 directory read once. An outside directory of more than 2000 files is not read: the tree then has no identity and `rein

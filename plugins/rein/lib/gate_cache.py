@@ -162,6 +162,9 @@ def snapshot(root: str):
             if os.path.islink(path):  # the link itself, as git stores it: its target may be a device
                 h.update(b"link:" + os.fsencode(os.readlink(path)))
                 target = os.path.realpath(path)
+                # Where it ends up, whatever links it passes on the way: one outside the tree can be
+                # retargeted between two directories inside it without this link's text changing.
+                h.update(b"\0to:" + _where(target, os.path.realpath(root)) + b"\0")
                 if os.path.commonpath([os.path.realpath(root), target]) != os.path.realpath(root):
                     digest = _external_digest(target)  # what it reaches outside the tree, as for a tracked link
                     if not digest:
@@ -201,6 +204,7 @@ def snapshot(root: str):
             # A tracked symlink, or a tracked path that is a link in the working tree only: the link text is
             # in the diff (or in the hidden file's digest), what it reaches is not.
             target = os.path.realpath(path)
+            h.update(b"to:" + raw + b"\0" + _where(target, real_root) + b"\0")
             if os.path.commonpath([real_root, target]) != real_root:
                 digest = _external_digest(target)
                 if not digest:

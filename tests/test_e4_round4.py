@@ -419,6 +419,28 @@ class Round8(test_p0.P0):
         os.symlink(os.path.join(outer, "a2", "dep.py"), fptr)
         self.assertEqual(len({first, second, gate_cache.tree_state(root)}), 3)
 
+    def test_round11_a_link_back_into_the_tree_through_an_outside_link(self):
+        """in-tree link -> outside link -> a directory inside the tree: retargeting the outside link changes
+        what the in-tree link loads, and neither the link's text nor any file in the tree changes."""
+        import gate_cache
+        for tracked in (False, True):
+            with self.subTest(tracked=tracked):
+                root = self.local()
+                for name, value in (("v1", "1"), ("v2", "2")):
+                    self.put("%s/dep.py" % name, "VALUE = " + value, root)
+                hop = os.path.join(self.work, "hop")
+                os.symlink(os.path.join(root, "v1"), hop)
+                os.symlink(hop, os.path.join(root, "current"))
+                self.git("add", "-A", cwd=root) if tracked else self.git("add", "v1", "v2", cwd=root)
+                self.git("commit", "-q", "-m", "versions", cwd=root)
+                first = gate_cache.tree_state(root)
+                self.assertEqual(gate_cache.tree_state(root), first)
+                os.remove(hop)
+                os.symlink(os.path.join(root, "v2"), hop)
+                self.assertNotEqual(gate_cache.tree_state(root), first)
+                os.remove(hop)
+                shutil.rmtree(root)
+
     def test_N3_a_gate_on_a_tree_with_no_identity_certifies_nothing(self):
         root = self.local()
         dep = os.path.join(root, "vendor")
