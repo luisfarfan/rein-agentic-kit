@@ -1,40 +1,38 @@
 # REIN 3.0 — Certificación final
 
 Fecha: 2026-12-07. Rama `feat/rein-3` (REIN) y `rein-3-contract` (PROXIMA Engineering).
-REIN 2.5.2 (`6a90aa8`, `main`) no se tocó. No hay merge, release ni migración de proyectos.
+Hasta la certificación no hubo merge, release ni migración. Tras la decisión del dueño (sección 1) la rama
+se publica en `main` por PR como `3.0.0`; 2.5.2 queda en el tag `rein--v2.5.2`. Ningún proyecto se migró.
 
 ## 1. Veredicto
 
-**NOT READY**, por un único hallazgo abierto.
+**RELEASE READY**, con una limitación aceptada por el dueño.
 
 Sobre el candidato `16918ba` la suite completa pasa (2421 tests), la auditoría independiente final lo aprueba,
 el canario con PROXIMA Engineering pasa 56 de 56 y la ronda E4 final confirma cerrados todos los hallazgos
-anteriores. Esa misma ronda dejó uno abierto que, por la regla acordada, cuenta como bloqueante:
+anteriores. Esa ronda dejó un hallazgo que, por la regla acordada, contaba como bloqueante:
 
 - **F13a** — en un sistema de archivos que no distingue mayúsculas (macOS), renombrar un archivo **rastreado**
   cambiando sólo mayúsculas (`Helper.py` → `helper.py`, con `mv`, no con `git mv`) deja `git status` limpio y
   `rein status` en 0, aunque `import Helper` ya falla y un gate nuevo sale 1. Existe desde antes de esta fase
   (igual en `c9b09ea`); el caso sin rastrear sí se detecta.
 
-No lo corregí ni lo rebajé a limitación. Es de la misma familia que "lo que git no registra", pero no está en
-esa lista de `docs/reference.md`, y la instrucción fue no convertir un bloqueante en limitación documentada;
-esa decisión es del dueño. Dos datos para tomarla: lo que se commitea desde ese árbol sigue siendo
-`Helper.py`, es decir, exactamente lo que se probó (el certificador de Engineering trabaja sobre commits, no
-sobre el working tree); y en Linux, donde corre CI, el caso no existe. Las dos salidas:
+No lo corregí ni lo rebajé por mi cuenta. El 2026-12-07 el dueño, con el caso explicado, decidió dejarlo
+anotado como límite y publicar: queda escrito en `docs/reference.md` ("What git itself does not record").
+Lo que pesó: lo que se commitea desde ese árbol sigue siendo `Helper.py`, exactamente lo que se probó (el
+certificador de Engineering trabaja sobre commits, no sobre el working tree); en Linux, donde corre CI, el
+caso no existe; y el siguiente `rein gate` falla.
 
-1. aceptarlo como limitación documentada (una línea en `docs/reference.md`): el veredicto pasa a RELEASE READY
-   sin tocar código;
-2. corregirlo (comparar los nombres en disco con los del índice cuando `core.ignorecase` es verdadero) y
-   repetir suite, auditoría y ronda E4 sobre el candidato nuevo.
-
-Todo lo demás de este documento está comprobado sobre el SHA que cada sección nombra.
+El veredicto de la ronda E4 13 sigue siendo FAIL por la letra de la regla; lo que cambia es la decisión del
+dueño sobre ese único hallazgo. Todo lo demás de este documento está comprobado sobre el SHA que cada
+sección nombra.
 
 ## 2. Candidato certificado
 
 | | SHA | Qué es |
 |---|---|---|
 | REIN, candidato congelado | `16918ba9ee209e24bfc2d3fdb66f59979701d799` | último commit con cambios de runtime o tests |
-| REIN, punta de la rama | la de este documento | sólo añade evidencia y este archivo; `git diff 16918ba..HEAD -- plugins tests` debe salir vacío |
+| REIN, punta de la rama | la de este documento | añade evidencia, este archivo, la línea de F13a en `docs/reference.md` y el commit de versión `3.0.0`; `git diff 16918ba..HEAD -- plugins tests` sólo muestra la cadena de versión |
 | PROXIMA Engineering | `6a900cb10fb11265726d1248e5bd054382cf1e2f` | rama `rein-3-contract`, publicada en `origin`: 11 commits sobre `a21b872b` más un merge de `main` `185aca91` (D76) |
 | Punto de partida | `0763517` | arquitectura aprobada; 33 commits después hasta el congelado |
 
@@ -153,7 +151,7 @@ documentados. Informes: `experiments/E4-3.0-RESULTS-{4..13}.md`.
 | 10 | `d9ac58a` | **PASS** | barrido completo, 5.052 comandos |
 | 11 | `91e2438` | FAIL | F11a: enlace que vuelve al repo pasando por un enlace externo (corregido en `c9b09ea`) |
 | 12 | `c9b09ea` | FAIL | F12a: bit ejecutable de un archivo sin rastrear (corregido en `333a206`) |
-| 13 | `16918ba` | FAIL por la regla | F13a: renombrado sólo de mayúsculas de un archivo rastreado (abierto, sección 1) |
+| 13 | `16918ba` | FAIL por la regla | F13a: renombrado sólo de mayúsculas de un archivo rastreado (aceptado por el dueño como límite, sección 1) |
 
 **Ronda 13 sobre `16918ba`** (dirigida, no el barrido completo):
 
@@ -249,7 +247,7 @@ frameworks ni subsistemas nuevos.
 ## 10. Limitaciones reales
 
 Todas están escritas en `docs/reference.md` o en los informes que se citan; ninguna es un bloqueante
-renombrado. El único bloqueante abierto, F13a, está en la sección 1 y no en esta lista.
+renombrado por mi cuenta. F13a entró en la lista por decisión expresa del dueño (sección 1).
 
 - REIN lee la cuenta del runner. Son indistinguibles de una corrida real: paquetes go con `t.Skip`, `TestMain`
   sin `m.Run()`, `-list` o sólo benchmarks; `node --test` donde un patrón, `--test-only` o un
@@ -287,8 +285,7 @@ renombrado. El único bloqueante abierto, F13a, está en la sección 1 y no en e
 
 ## 11. Adopción progresiva y rollback
 
-1. Decisión del dueño sobre F13a (sección 1) y revisión final de este documento y de las dos ramas. Nada
-   se mezcla antes.
+1. Hecho: el dueño decidió sobre F13a y pidió publicar REIN 3.0 en `main` (2026-12-07).
 2. Merge de `rein-3-contract` en Engineering primero: es compatible con 2.5.2 (comprobado en el canario).
 3. Un proyecto piloto sin Angular, con REIN 3.0 instalado en paralelo; seguir `docs/migration-3.0.md`.
    Declarar `gate.testEvidence` si su runner no es de los leídos.

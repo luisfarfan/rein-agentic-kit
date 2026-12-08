@@ -1119,7 +1119,11 @@ Not attested either, and stated so nobody reads more into an exit 0:
 - **What git itself does not record.** Permission bits other than the executable one, ownership, timestamps,
   extended attributes and empty directories: a `chmod 444`, a `touch` or a `mkdir` of an empty directory leaves
   the tree identity as it was, for a tracked file and for an untracked one alike. With `core.fileMode=false` git
-  ignores the executable bit of a tracked file, and so does the identity.
+  ignores the executable bit of a tracked file, and so does the identity. On a file system that does not
+  tell upper case from lower case (macOS by default, `core.ignorecase=true`), renaming a TRACKED file by case
+  only with `mv` (`Helper.py` to `helper.py`) leaves `git status` clean and the identity as it was, although a
+  case-checked import of the old name now fails; a commit made from that tree still carries the old name, which
+  is what was gated. `git mv` records the rename, and an untracked file renamed this way is seen.
 - **REIN's own untracked `.rein/`.** State REIN writes under `<root>/.rein/` (reviews, ship state) is left out
   of the tree identity and REIN does not ignore it for you: until `.rein/` is in the project's `.gitignore` (or
   `.git/info/exclude`) `git status` shows `?? .rein/`. A file under `.rein/` that the project TRACKS is code
