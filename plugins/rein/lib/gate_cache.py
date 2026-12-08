@@ -184,6 +184,9 @@ def snapshot(root: str):
             elif not os.path.isfile(path):
                 h.update(b"<special>")
             else:
+                # The executable bit, as git would record it once the file is added: a chmod leaves the
+                # bytes and `?? name` as they were, and changes what a check can run.
+                h.update(b"x\0" if os.stat(path).st_mode & 0o111 else b"-\0")
                 with open(path, "rb") as fh:
                     for chunk in iter(lambda: fh.read(1 << 16), b""):
                         h.update(chunk)

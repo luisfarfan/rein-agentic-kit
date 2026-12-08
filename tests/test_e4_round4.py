@@ -441,6 +441,20 @@ class Round8(test_p0.P0):
                 os.remove(hop)
                 shutil.rmtree(root)
 
+    def test_round12_the_executable_bit_of_an_untracked_file(self):
+        """git shows `?? tool.sh` before and after a chmod: the bytes are the same, what a check can run is not."""
+        import gate_cache
+        root = self.local()
+        self.put("tool.sh", "echo hi", root)
+        tool = os.path.join(root, "tool.sh")
+        os.chmod(tool, 0o644)
+        first = gate_cache.tree_state(root)
+        self.assertEqual(gate_cache.tree_state(root), first)
+        os.chmod(tool, 0o755)
+        self.assertNotEqual(gate_cache.tree_state(root), first)
+        os.chmod(tool, 0o644)
+        self.assertEqual(gate_cache.tree_state(root), first)
+
     def test_N3_a_gate_on_a_tree_with_no_identity_certifies_nothing(self):
         root = self.local()
         dep = os.path.join(root, "vendor")

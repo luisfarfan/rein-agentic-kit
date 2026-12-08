@@ -992,7 +992,7 @@ check it did not run; a check that was red and later green on the identical tree
 a rerun after a red" (`rerunAfterRed` in `--json`); a red result on this tree for a check that is not
 required here still blocks. A `[full]` line that is not a command is OWED and nothing can stand for it.
 
-**Tree identity.** HEAD, `git status`, the tracked diff, the content of every untracked file, the state of
+**Tree identity.** HEAD, `git status`, the tracked diff, the content and the executable bit of every untracked file, the state of
 every submodule (recursively), the state of an untracked repository inside the tree, the content of a tracked
 file git was told not to look at, where every link in the working tree resolves, and the content behind a symlink that resolves outside the root: a tracked
 link, an untracked one, or a tracked path that is a link in the working tree only; every entry
@@ -1116,6 +1116,9 @@ outside the plan `Paths` is covered only by the certification of the composed ca
 
 Not attested either, and stated so nobody reads more into an exit 0:
 
+- **What git itself does not record.** Permission bits other than the executable one, ownership, timestamps,
+  extended attributes and empty directories: a `chmod 444`, a `touch` or a `mkdir` of an empty directory leaves
+  the tree identity as it was, for a tracked file and for an untracked one alike.
 - **REIN's own untracked `.rein/`.** State REIN writes under `<root>/.rein/` (reviews, ship state) is left out
   of the tree identity and REIN does not ignore it for you: until `.rein/` is in the project's `.gitignore` (or
   `.git/info/exclude`) `git status` shows `?? .rein/`. A file under `.rein/` that the project TRACKS is code
