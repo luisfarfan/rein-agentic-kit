@@ -168,6 +168,9 @@ the execution engine); repos migrate one by one.
   required stays valid when what entered the base is the reviewed content itself.
 - Execution engine: 3.0 sets only `REIN_EXEC_REPORT`, `REIN_EXEC_FRESH`, `REIN_EXEC_QUEUE_TIMEOUT`
   and `REIN_EXEC_RUN_TIMEOUT` (no `PROXIMA_EXEC_*` mirror). The engine must read `REIN_EXEC_*`.
+  Later 3.x adds two labels, additive (the four above, exit codes and the report are unchanged):
+  `REIN_EXEC_CHANGE` and `REIN_EXEC_TASK`, always set on an admitted command, `""` when unknown
+  (docs/reference.md, `gate.execution`). An engine that ignores them keeps working.
 - Review episodes are schema 3 (sha256 and git mode per file, deleted files). The queue on
   Engineering's branch `rein-3-contract` accepts schema 1 and 3, by the episode's `schema` value, so
   repos on either version keep flowing; any other schema is refused.

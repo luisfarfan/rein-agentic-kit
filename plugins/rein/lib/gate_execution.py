@@ -18,6 +18,15 @@ REPORT_ENV = "REIN_EXEC_REPORT"
 FRESH_ENV = "REIN_EXEC_FRESH"
 QUEUE_ENV = "REIN_EXEC_QUEUE_TIMEOUT"
 RUN_ENV = "REIN_EXEC_RUN_TIMEOUT"
+# What the run is for: the plan change and the plan task. Always set on an admitted command ("" when the gate
+# does not know it), so a runner reads them unconditionally. Labels only: they decide nothing here.
+CHANGE_ENV = "REIN_EXEC_CHANGE"
+TASK_ENV = "REIN_EXEC_TASK"
+
+
+def labels(change: str = "", task: str = "") -> dict:
+    """The run's labels for an admitted command: `REIN_EXEC_CHANGE` and `REIN_EXEC_TASK`, "" when unknown."""
+    return {CHANGE_ENV: change or "", TASK_ENV: task or ""}
 
 
 def child_env(env: dict | None) -> dict:
@@ -66,15 +75,18 @@ class Admission:
     profile: str
     queue_seconds: float
 
-    def invocation(self, command: str, run_seconds: float, report: Path) -> tuple[str | list[str], dict]:
+    def invocation(self, command: str, run_seconds: float, report: Path,
+                   run_labels: dict | None = None) -> tuple[str | list[str], dict]:
+        # Both forms get the labels, empty when unknown: an inherited value must never label this run.
+        tags = {**labels(), **{k: v for k, v in (run_labels or {}).items() if k in (CHANGE_ENV, TASK_ENV)}}
         if self.runner is None:
             # The configured command owns the entry point. It must forward the
             # budgets to a single guarded invocation that writes this report.
             return command, {REPORT_ENV: str(report), QUEUE_ENV: str(self.queue_seconds),
-                             RUN_ENV: str(run_seconds)}
+                             RUN_ENV: str(run_seconds), **tags}
         return [*self.runner, "--profile", self.profile, "--queue-timeout", str(self.queue_seconds),
                 "--run-timeout", str(run_seconds), "--report", str(report),
-                "--", "sh", "-c", command], {}
+                "--", "sh", "-c", command], tags
 
 
 def admission(settings_: object, slot: str) -> Admission | None:

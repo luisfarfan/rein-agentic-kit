@@ -7,12 +7,14 @@ Subcommands:
                       runner > autodetect), plan, CI, hooks, certifier, integration branch, test
                       selector. Each fact is detected, declared, verified (the gate's history),
                       unknown (what follows is said) or unavailable. Runs nothing.
-  rein gate [root] [--tier task --base <ref>] [--require-review] [--json]
+  rein gate [root] [--tier task --base <ref>] [--change <name>] [--task <id>] [--require-review] [--json]
                       did the checks PASS: runs what the certification requires (lint, typecheck,
                       build, test, testIntegration, gate.alwaysRun, matched gate.areas, the plan's
                       `Verification [full]:`), cheap first, stopping at the first failure. Exit 0
                       passed / 1 the code is wrong / 126 the environment could not run them / 2 usage.
                       --tier task: lint, typecheck and the tests the change since <ref> reaches.
+                      --task <id> (a plan task, e.g. T003) labels the run for gate.execution
+                      (REIN_EXEC_TASK, with REIN_EXEC_CHANGE); it selects no check.
   rein env [root] [--repo <name>] [--env-root <plan repo>]
                       `export` lines for the worktree's gate.env: the environment the gate uses there
   rein plan [root] [--change <name> | --plan <file>] [--check] [--gate] [--tasks T001,T002]
@@ -109,6 +111,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -203,7 +206,7 @@ def _install_command_stop_handlers():
         signal.signal(sig, stop)
 
 
-GATE_VALUES = ("timeout", "only", "tier", "base", "change", "repo", "env-root", "render", "browser-tools", "url")
+GATE_VALUES = ("timeout", "only", "tier", "base", "change", "task", "repo", "env-root", "render", "browser-tools", "url")
 GATE_FLAGS = ("--json", "--require-review", "--defer-full-test", "--keep-policy", "--no-render")
 
 
@@ -261,6 +264,10 @@ def cmd_gate(argv: list[str]) -> int:
     tier = _opt(argv, "tier")
     if tier not in _gate_run.TIERS:
         print(f"gate: --tier must be task (the default runs every check), got {tier!r}")
+        return 2
+    task = _opt(argv, "task").strip().upper()
+    if task and not re.fullmatch(r"T\d{1,4}", task):
+        print(f"gate: --task must be a plan task id such as T003, got {_opt(argv, 'task')!r}")
         return 2
 
     if configuration:  # a removed or unknown key: nothing runs, and it says nothing about the code
@@ -321,7 +328,7 @@ def cmd_gate(argv: list[str]) -> int:
     prepare = _gate_env.prepare_command(resolved, resolved["root"], history_repo or _opt(argv, "repo"))
     report = _gate_run.run_steps(resolved["root"], planned["steps"], budget, env=env,
                                  history_repo=history_repo, skipped=planned["skipped"], prepare=prepare,
-                                 resolved=resolved)
+                                 resolved=resolved, labels=_gate_run.run_labels(doc, change, task))
     report["env"] = sorted(env)  # names only: the values are the repo's business
     report["tier"] = tier or "full"
     report["declared"] = planned["declared"]
