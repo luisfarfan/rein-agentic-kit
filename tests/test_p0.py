@@ -323,6 +323,30 @@ class TreeIdentity(P0):
         self.put(".rein/impl.py", "x = 2")
         self.assertFailsClosed(self.status(), "no gate evidence is recorded for this tree")
 
+    def test_C7_an_edit_in_the_second_the_index_was_written_is_seen_from_the_next_second(self):
+        """`rein status` reads a private copy of the index. A copy stamped with the time it was made told git
+        that every entry was older than the index, so an edit of the same size in the second the index was
+        written kept the file's stat info and was not seen (found by the 3.0.0 publish run on Linux)."""
+        self.cfg({"commands": {"test": "python3 t.py"}})
+        self.put("impl.py", "x = 1")
+        self.put("t.py", 'print("1 passed in 0.01s")')
+        self.commit("init")
+        self.put("note.txt", "work")
+        self.assertEqual(self.rein("gate")[0], 0)
+        self.assertEqual(self.status()[0], 0)
+        for _ in range(5):
+            time.sleep(1.02 - time.time() % 1)  # the three steps below fit in the second that starts here
+            second = int(time.time())
+            self.put("impl.py", "x = 1")   # same content: the tree does not move, the file's time does
+            self.git("add", "impl.py")     # the index records that time and is written in the same second
+            self.put("impl.py", "x = 2")   # same size, same second: only the content tells
+            if int(time.time()) == second:
+                break
+        else:
+            self.skipTest("this machine could not write two files and an index within one second")
+        time.sleep(1.02 - time.time() % 1)
+        self.assertFailsClosed(self.status(), "no gate evidence is recorded for this tree")
+
     def test_2c_ignored_files_are_a_documented_limit_and_nothing_replays_a_stale_pass(self):
         self.cfg({"commands": {"test": "python3 t.py"}})
         self.put(".gitignore", "local.cfg")
