@@ -32,7 +32,7 @@ sección nombra.
 | | SHA | Qué es |
 |---|---|---|
 | REIN, candidato congelado | `16918ba9ee209e24bfc2d3fdb66f59979701d799` | último commit con cambios de runtime o tests |
-| REIN, punta de la rama | la de este documento | añade evidencia, este archivo, la línea de F13a en `docs/reference.md` y el commit de versión `3.0.0`; `git diff 16918ba..HEAD -- plugins tests` sólo muestra la cadena de versión |
+| REIN, punta de la rama | la de este documento | añade evidencia, este archivo, la línea de F13a en `docs/reference.md`, el commit de versión `3.0.0` y dos arreglos de tests hallados por CI (sección 4); `git diff 16918ba..HEAD -- plugins` sólo muestra la cadena de versión |
 | PROXIMA Engineering | `6a900cb10fb11265726d1248e5bd054382cf1e2f` | rama `rein-3-contract`, publicada en `origin`: 11 commits sobre `a21b872b` más un merge de `main` `185aca91` (D76) |
 | Punto de partida | `0763517` | arquitectura aprobada; 33 commits después hasta el congelado |
 
@@ -93,6 +93,22 @@ OK (skipped=9)
 
 Una sola ejecución sobre el candidato final. Ejecuciones previas completas sobre candidatos anteriores:
 `d378d39` 2413 OK, `e4c7407` 2416 OK, `91e2438` 2418 OK, `c9b09ea` 2419 OK.
+
+**CI del PR a `main`** (Linux, Python 3.9 y 3.12; primera vez que 3.0 corre ahí). Encontró dos problemas de
+los tests, no del runtime, ambos anteriores a esta fase y ocultos porque la rama nunca había corrido en CI:
+
+- Tres fixtures de `tests/test_p0.py` ejecutan un check que importa un módulo del repo de prueba. Sin
+  `PYTHONDONTWRITEBYTECODE` en el entorno, ese check escribe `__pycache__` en el árbol que se está certificando
+  y el gate responde `treeChanged` (lo correcto). La máquina de desarrollo y los scripts de las rondas E4
+  tenían esa variable; CI no. El entorno de los fixtures ahora la fija (`01d002f`); ninguna aserción cambió.
+  Consecuencia práctica: un proyecto Python que no ignore `__pycache__` verá su gate salir 1 nombrando esos
+  archivos hasta que los ignore.
+- `tests/test_check_evidence.py` (REIN frente a salida real de pytest 9.2.0) no cargaba como lo invocaba CI, y
+  su sustituto del gate descartaba el `tier` y la `base` que el driver le pasa, así que el gate no podía
+  determinar el cambio (126, la regla de B01). Corregido (`e2926fd`); los 7 casos pasan con pytest real.
+
+Sobre el commit de versión, la suite completa volvió a pasar aquí con Python 3.9 (2421 OK) y, tras el primer
+arreglo, sin `PYTHONDONTWRITEBYTECODE` (2421 OK). En CI, el job de 3.12 pasó los 2421 tests en Linux.
 
 **REIN sobre sí mismo** (`rein gate --timeout 3000` y `rein status`, base `main`; ejecutado sobre `91e2438`,
 no repetido sobre `16918ba`):
@@ -254,8 +270,11 @@ renombrado por mi cuenta. F13a entró en la lista por decisión expresa del due�
   `process.exit(0)` temprano no deja tests; unittest con todo `expectedFailure` o un `async def` no esperado;
   doc-tests de cargo o `harness = false` que salen 0; cadenas `a && b` donde una suite no corrió nada;
   un script que imprime a propósito el resumen de un runner. Remedio: `gate.testEvidence`.
-- pytest, jest, vitest, mocha, rspec y phpunit no están instalados en esta máquina: sus reconocedores sólo
-  se probaron con salida emulada.
+- jest, vitest, mocha, rspec y phpunit no están instalados en esta máquina: sus reconocedores sólo se
+  probaron con salida emulada. pytest se probó con salida real (9.2.0) sólo en los 7 casos de
+  `tests/test_check_evidence.py`; las rondas E4 no lo ejecutaron.
+- Las rondas E4 corrieron con `PYTHONDONTWRITEBYTECODE=1`: no ejercitaron proyectos Python que escriben
+  `__pycache__` sin ignorarlo (sección 4).
 - Los archivos ignorados por git, el entorno, las toolchains y los servicios externos no son parte de la
   identidad del árbol. Tampoco lo que git no registra: permisos distintos del bit ejecutable, dueño, fechas,
   atributos extendidos y directorios vacíos; con `core.fileMode=false`, el bit ejecutable de un archivo rastreado. Un repo anidado aporta su estado, pero sus archivos no se clasifican por riesgo.
