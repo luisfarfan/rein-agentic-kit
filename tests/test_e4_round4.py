@@ -454,6 +454,33 @@ class Round8(test_p0.P0):
         self.assertNotEqual(gate_cache.tree_state(root), first)
         os.chmod(tool, 0o644)
         self.assertEqual(gate_cache.tree_state(root), first)
+        os.chmod(tool, 0o000)  # nobody can read it: the bit still counts
+        unreadable = gate_cache.tree_state(root)
+        os.chmod(tool, 0o100)
+        self.assertNotEqual(gate_cache.tree_state(root), unreadable)
+        os.chmod(tool, 0o644)
+
+    def test_audit12_one_untracked_file_cannot_spell_the_next_entry(self):
+        """Two trees with the same names and the same `git status`: what one file holds must not be readable
+        as the end of that file plus the whole of the next one."""
+        import gate_cache
+
+        def tree(a, b, mode):
+            root = self.local()
+            for name, data in (("a", a), ("b", b)):
+                with open(os.path.join(root, name), "wb") as fh:
+                    fh.write(data)
+            os.chmod(os.path.join(root, "a"), 0o644)
+            os.chmod(os.path.join(root, "b"), mode)
+            state = gate_cache.tree_state(root)
+            shutil.rmtree(root)
+            return state
+
+        for first, second in (((b"A", b"untracked:b\0-\0Z", 0o755), (b"Auntracked:b\0x\0", b"Z", 0o644)),
+                              ((b"A", b"untracked:b\0Z", 0o644), (b"Auntracked:b\0", b"Z", 0o644)),
+                              ((b"A", b"<unreadable>", 0o644), (b"A<unreadable>", b"", 0o644))):
+            with self.subTest(first=first):
+                self.assertNotEqual(tree(*first), tree(*second))
 
     def test_N3_a_gate_on_a_tree_with_no_identity_certifies_nothing(self):
         root = self.local()
