@@ -37,8 +37,10 @@ class P0(unittest.TestCase):
     def setUp(self):
         self.work = os.path.realpath(tempfile.mkdtemp(prefix="p0-"))
         self.addCleanup(shutil.rmtree, self.work, True)
+        # No bytecode: a fixture's check that imports a module would otherwise write `__pycache__` into the tree
+        # it is gated on (a run that changes its own tree is `treeChanged`), or not, as the caller's shell has it.
         self.env = dict(os.environ, HOME=self.work, REIN_GATE_LOG_DIR=os.path.join(self.work, "logs"),
-                        REIN_CACHE_DIR=os.path.join(self.work, "cache"), **GIT_ENV)
+                        REIN_CACHE_DIR=os.path.join(self.work, "cache"), PYTHONDONTWRITEBYTECODE="1", **GIT_ENV)
         self.root = self.repo("repo")
 
     def repo(self, name):
