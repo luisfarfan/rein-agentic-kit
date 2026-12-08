@@ -13,7 +13,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rein-agentic-kit"
-version = "3.0.0.dev0"
+version = "3.0.0"
 description = "Rein — keep your Claude Code agents lean and in control. Stack-aware agentic dev flow."
 readme = "README.md"
 requires-python = ">=3.9"
