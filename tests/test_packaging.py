@@ -113,13 +113,13 @@ for skill in sorted((root / 'skills').glob('*/SKILL.md')):
     run = subprocess.run([sys.executable, str(plugin / 'bin/rein'), '--version'], capture_output=True, text=True)
     assert run.returncode == 0 and run.stdout.startswith('rein ')
     checked.append(skill.parent.name)
-assert len(checked) == 5
+assert len(checked) == 6
 print(json.dumps(checked))
 '''
         proc = subprocess.run([os.path.join(self.bin, 'python'), '-I', '-c', script],
                               cwd=self.tmp, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(len(json.loads(proc.stdout)), 5)
+        self.assertEqual(len(json.loads(proc.stdout)), 6)
 
     def test_it_declares_no_runtime_dependencies(self):
         """A tool that runs inside other people's projects must not fight

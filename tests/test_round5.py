@@ -420,8 +420,8 @@ class WatchAndOldQuestions(InboxCase):
         self.assertEqual(quick_inbox.resolve(self.ws, ["q1"], client, say=self.out.append), 0)
         self.assertEqual(orca.sent(), [])
         code, out = self.watch()
-        self.assertIn("dos", out)
-        self.assertNotIn("uno", out)
+        self.assertIn("question: dos", out)
+        self.assertNotIn("question: uno", out)
         self.assertEqual(quick_inbox.resolve(self.ws, ["q1"], client, say=self.out.append), 1, "already closed")
 
     def test_the_agent_can_replace_a_question_explicitly(self):
