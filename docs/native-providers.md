@@ -1,6 +1,6 @@
 # Use REIN from Claude Code or Codex
 
-The seven canonical skills are in `plugins/rein/skills`. Both manifests use that
+The six canonical skills are in `plugins/rein/skills`. Both manifests use that
 same directory; `.agents/skills` contains relative directory symlinks for Codex
 in this checkout. No installation into your home directory is needed.
 
@@ -66,7 +66,7 @@ behavior and explicit skills; automatic REIN entry is **not** claimed for them.
 
 Launch Codex in the REIN checkout and describe the task. Explicit commands remain
 available when wanted: `$rein:rein-discover`,
-`$rein:rein-plan`, `$rein:rein-quick`, `$rein:rein-ship` or `$rein:rein-audit`. Codex 0.166.0 reports the plugin-qualified names even through
+`$rein:rein-plan`, `$rein:rein-quick`, `$rein:rein-ship`, `$rein:rein-audit` or `$rein:rein-maintain`. Codex 0.166.0 reports the plugin-qualified names even through
 repository symlinks. Standalone installation without plugin metadata can expose
 unqualified names; use the skill picker to resolve ambiguity.
 

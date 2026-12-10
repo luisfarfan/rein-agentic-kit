@@ -166,7 +166,7 @@ You can also load the plugin directly from a local checkout:
 claude --plugin-dir /absolute/path/to/rein/plugins/rein
 ```
 
-For Codex, this repository exposes the same seven skills through
+For Codex, this repository exposes the same six skills through
 [`.agents/skills`](.agents/skills) and the plugin manifest. To use them in another
 project, follow the [local installation and provider guide](docs/native-providers.md).
 Both providers share the same core in `plugins/rein`, including the same scope,
@@ -193,13 +193,22 @@ You can invoke a capability directly:
 | Delegate a small change | `/rein:rein-quick` | `$rein:rein-quick` |
 | Coordinate a plan and answer its questions | `/rein:rein-ship` | `$rein:rein-ship` |
 | Audit | `/rein:rein-audit` | `$rein:rein-audit` |
+| Install, update or diagnose REIN itself | `/rein:rein-maintain` | `$rein:rein-maintain` |
 
 Standalone installation may expose names without the prefix. Use the skill picker
 to resolve ambiguity.
 
-### 3. Use the CLI and, for delegation, Orca
+### 3. Install the CLI and, for delegation, Orca
 
-The CLI requires **Python 3.9 or newer** and has no runtime dependencies.
+The CLI requires **Python 3.9 or newer** and has no runtime dependencies. A plugin
+cannot put `rein` on a terminal's PATH, so install the CLI with one package manager:
+
+```sh
+brew install luisfarfan/tools/rein      # Homebrew (macOS Apple Silicon)
+uv tool install rein-agentic-kit        # uv
+pipx install rein-agentic-kit           # pipx
+```
+
 To install from this checkout in an isolated environment:
 
 ```sh
@@ -214,9 +223,7 @@ You can also run the source directly:
 python3 plugins/rein/bin/rein context .
 ```
 
-For ordinary terminals, install the CLI with `uv tool install rein-agentic-kit`
-or `pipx install rein-agentic-kit`. Your project's test and build tools are
-installed separately.
+Your project's test and build tools are installed separately.
 
 Quick and Ship require **Orca**, its CLI, and repositories registered there.
 Ship needs no supervising agent. `rein watch <change> --root <root>` waits without
@@ -224,6 +231,23 @@ model turns, and questions stay pending until you answer them. Whether a session
 wakes up by itself depends on the host: see [supervision](plugins/rein/SHIP-WATCH.md).
 Ship runs inside an Orca terminal; `rein ship <change> --detach` opens that
 terminal. Local checks such as `context`, `plan`, and `gate` work without Orca.
+
+## Keeping REIN current
+
+The lifecycle commands print the package manager's own command and never rewrite
+REIN's files themselves:
+
+```sh
+rein doctor            # version, install method, `rein` on PATH, plugin vs CLI drift (no network)
+rein self check        # is a newer release on PyPI? (cached 1 h)
+rein self update       # prints e.g. `uv tool upgrade rein-agentic-kit`; --yes runs it
+rein self rollback     # the command that returns to the version the last update replaced
+```
+
+**The CLI and the plugin update separately.** `rein self update` updates the CLI; the
+skills come from the plugin (`claude plugin update rein@rein-agentic-kit`, above).
+`rein doctor` warns when their versions differ. `rein self update` refuses (exit 3)
+while a `rein ship`, `watch`, `quick` or `gate` is running.
 
 ## Configuration and checks
 
