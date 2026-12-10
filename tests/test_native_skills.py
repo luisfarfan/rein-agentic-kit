@@ -14,7 +14,7 @@ PLUGIN = ROOT / 'plugins/rein'
 class NativeSkillsTest(unittest.TestCase):
     def test_links_resolve_to_canonical_skills_and_cli(self):
         canonical = sorted((PLUGIN / 'skills').glob('*/SKILL.md'))
-        self.assertEqual(len(canonical), 5)
+        self.assertEqual(len(canonical), 6)
         for skill in canonical:
             link = ROOT / '.agents/skills' / skill.parent.name
             self.assertTrue(link.is_symlink())

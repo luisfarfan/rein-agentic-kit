@@ -32,7 +32,8 @@ import ship  # noqa: E402
 # rein-plan: +30 for `Paths:`, which lets ship run independent tasks of one repo in lanes.
 # rein-plan: +15 for deferring a Verification's candidate-level commands to one run per repo.
 # ship: rein-answer folded in (the owner's side of a running ship's gates).
-BUDGETS = {"rein-plan": 805, "rein-ship": 580, "rein-quick": 350, "rein-discover": 500}
+# maintain: 3.1 -- install/update/diagnose REIN itself; a thin guide to `rein self` and `rein doctor`.
+BUDGETS = {"rein-plan": 805, "rein-ship": 580, "rein-quick": 350, "rein-discover": 500, "rein-maintain": 400}
 
 
 def _skill_files() -> list:
@@ -47,7 +48,8 @@ def _read(path: str) -> str:
 class TestSkillBudget(unittest.TestCase):
     def test_skill_set(self):
         names = {os.path.basename(os.path.dirname(p)) for p in _skill_files()}
-        self.assertEqual(names, {"rein-plan", "rein-discover", "rein-audit", "rein-ship", "rein-quick"})
+        self.assertEqual(names, {"rein-plan", "rein-discover", "rein-audit", "rein-ship", "rein-quick",
+                                 "rein-maintain"})
 
     def test_word_budgets(self):
         for name, limit in BUDGETS.items():
@@ -56,7 +58,7 @@ class TestSkillBudget(unittest.TestCase):
 
     def test_no_event_or_path_boilerplate(self):
         files = _skill_files()
-        self.assertEqual(len(files), 5, "the sweep must cover every skill")
+        self.assertEqual(len(files), 6, "the sweep must cover every skill")
         for path in files:
             text = _read(path)
             for banned in ("rein event", "plugins/cache", '"$R"', "$R="):
@@ -161,6 +163,18 @@ class TestSkillBudget(unittest.TestCase):
         self.assertIn("está done", text)
         for trigger in ("tarea rápida", "arréglalo rápido", "cambio rápido", "quick task", "/rein-quick"):
             self.assertIn(trigger, text)
+
+    def test_maintain_is_a_thin_guide_to_the_lifecycle_commands(self):
+        text = _read(os.path.join(SKILLS, "rein-maintain", "SKILL.md"))
+        for command in ("rein doctor", "rein self check", "rein self update", "rein self update --yes",
+                        "rein self rollback", "brew install luisfarfan/tools/rein", "uv tool install rein-agentic-kit",
+                        "claude plugin marketplace update rein-agentic-kit",
+                        "claude plugin update rein@rein-agentic-kit", "/rein:rein-maintain"):
+            self.assertIn(command, text)
+        self.assertIn("Updating one never updates the other", text)  # CLI vs plugin/skills
+        self.assertIn("owner's yes", text)  # nothing is applied silently
+        for operational in ("pip install --upgrade", "curl ", "rm -rf", "installed_plugins.json"):
+            self.assertNotIn(operational, text)
 
 
 if __name__ == "__main__":
