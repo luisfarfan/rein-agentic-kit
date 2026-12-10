@@ -90,9 +90,10 @@ rein done <change> [--root <plan repo>] [--dry-run] [--yes]
                  # origin/<base>. Gitignored files that would be lost are listed and need --yes,
                  # except gate.regenerable ones.
                  # The archived state gains `integrated` {repo: sha}: the commit of origin/<base>'s
-                 # first-parent history that brought each worktree in (the merge commit, or HEAD when
-                 # fast-forwarded). A repo whose landing commit cannot be named exactly (a squash, a
-                 # rebase, nothing of its own) is left out, never guessed.
+                 # first-parent history that brought each worktree in (the merge commit, also through
+                 # another branch, or HEAD when fast-forwarded). A repo whose landing commit cannot be
+                 # named exactly (a squash, a rebase, nothing beyond its change_bases start, no start
+                 # recorded, a worktree already gone) is left out, never guessed.
                  # Ship phase=done is execution completion; explicit unapproved/rejected/skipped
                  # audits block closure.
                  # Exit: 0 closed · 1 blockers · 2 usage · 126 Orca error, or run by a worker of that change

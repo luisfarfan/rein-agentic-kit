@@ -242,17 +242,60 @@ class DoneTests(Env):
         with open(os.path.join(_state.ship(root), "archive", CHANGE + ".json")) as fh:
             return json.load(fh)
 
+    def started(self, root, bases):
+        """Where the run first launched a worker in each repo (`change_bases`)."""
+        sp = ship_state.state_path(root, CHANGE)
+        with open(sp) as fh:
+            data = json.load(fh)
+        data["change_bases"] = bases
+        with open(sp, "w") as fh:
+            json.dump(data, fh)
+
+    def head(self, path):
+        return git(path, "rev-parse", "HEAD").strip()
+
+    def merge_into_develop(self, ref, msg):
+        git(self.seed, "fetch", "-q", "origin")
+        git(self.seed, "merge", "-q", "--no-ff", "-m", msg, ref)
+        git(self.seed, "push", "-q", "origin", "develop")
+        return self.head(self.seed)
+
     def test_a_merged_change_records_the_merge_commit_it_landed_in(self):
         root = self.plan_repo()
         wt = self.worktree()
+        start = self.head(wt)
         commit_file(wt, "new.txt", "n\n", "feat")
         git(wt, "push", "-q", "origin", "feature")
         commit_file(self.seed, "other.txt", "o\n", "other")
-        git(self.seed, "fetch", "-q", "origin", "feature")
-        git(self.seed, "merge", "-q", "--no-ff", "-m", "merge feature", "origin/feature")
+        merge = self.merge_into_develop("origin/feature", "merge feature")
+        commit_file(self.seed, "later.txt", "l\n", "later")
         git(self.seed, "push", "-q", "origin", "develop")
-        merge = git(self.seed, "rev-parse", "HEAD").strip()
         self.state(root, {"api": wt})
+        self.started(root, {"api": start})
+        code, _ = self.run_done(root)
+        self.assertEqual(code, 0, self.text())
+        archived = self.archived(root)
+        self.assertEqual(archived["integrated"], {"api": merge})
+        self.assertEqual(archived["change_bases"], {"api": start}, "the rest of the state is kept")
+        self.assertEqual(archived["worktree_paths"], {"api": wt})
+
+    def test_a_change_merged_through_another_branch_records_the_main_line_merge(self):
+        root = self.plan_repo()
+        wt = self.worktree()
+        start = self.head(wt)
+        commit_file(wt, "new.txt", "n\n", "feat")
+        git(wt, "push", "-q", "origin", "feature")
+        git(self.seed, "fetch", "-q", "origin")
+        git(self.seed, "checkout", "-q", "-b", "side", "origin/develop")
+        commit_file(self.seed, "side.txt", "s\n", "side work")
+        git(self.seed, "merge", "-q", "--no-ff", "-m", "feature into side", "origin/feature")
+        git(self.seed, "checkout", "-q", "develop")
+        commit_file(self.seed, "other.txt", "o\n", "other")
+        merge = self.merge_into_develop("side", "side into develop")
+        commit_file(self.seed, "later.txt", "l\n", "later")
+        git(self.seed, "push", "-q", "origin", "develop")
+        self.state(root, {"api": wt})
+        self.started(root, {"api": start})
         code, _ = self.run_done(root)
         self.assertEqual(code, 0, self.text())
         self.assertEqual(self.archived(root)["integrated"], {"api": merge})
@@ -260,32 +303,46 @@ class DoneTests(Env):
     def test_a_fast_forwarded_change_records_its_own_head(self):
         root = self.plan_repo()
         wt = self.worktree()
+        start = self.head(wt)
         commit_file(wt, "new.txt", "n\n", "feat")
-        head = git(wt, "rev-parse", "HEAD").strip()
+        head = self.head(wt)
         git(wt, "push", "-q", "origin", "feature:develop")
+        commit_file(self.seed, "later.txt", "l\n", "later")
+        git(self.seed, "pull", "-q", "--rebase", "origin", "develop")
+        git(self.seed, "push", "-q", "origin", "develop")
         self.state(root, {"api": wt})
+        self.started(root, {"api": start})
         code, _ = self.run_done(root)
         self.assertEqual(code, 0, self.text())
         self.assertEqual(self.archived(root)["integrated"], {"api": head})
 
-    def test_no_landing_commit_is_guessed(self):
-        # a squash lands other commits, and a worktree with nothing of its own landed nothing
+    def test_a_task_that_committed_nothing_last_keeps_the_repos_record(self):
+        # T1 committed, T2 launched on T1's commit and committed nothing: HEAD is T2's launch point
         root = self.plan_repo()
         wt = self.worktree()
-        commit_file(wt, "new.txt", "n\n", "feat")
+        start = self.head(wt)
+        commit_file(wt, "new.txt", "n\n", "T1")
+        git(wt, "push", "-q", "origin", "feature")
+        merge = self.merge_into_develop("origin/feature", "merge feature")
+        self.state(root, {"api": wt})
+        self.started(root, {"api": start})
+        code, _ = self.run_done(root)
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(self.archived(root)["integrated"], {"api": merge})
+
+    def test_no_landing_commit_is_guessed(self):
+        # a squash lands other commits; a worktree still where it started, or with no recorded start,
+        # landed nothing that can be named
+        root = self.plan_repo()
+        squashed, idle, unknown = self.worktree("a"), self.worktree("b"), self.worktree("c")
+        starts = {"api": self.head(squashed), "web": self.head(idle)}
+        commit_file(squashed, "new.txt", "n\n", "feat")
         commit_file(self.seed, "new.txt", "n\n", "squashed feat")
         git(self.seed, "push", "-q", "origin", "develop")
-        idle = self.worktree("idle")
-        launched = git(idle, "rev-parse", "HEAD").strip()
-        self.state(root, {"api": wt, "web": idle})
-        sp = ship_state.state_path(root, CHANGE)
-        with open(sp) as fh:
-            data = json.load(fh)
-        data["tasks"] = {"T002": {"repo": "web", "launch_head": launched}}
-        with open(sp, "w") as fh:
-            json.dump(data, fh)
-        orca = FakeOrca(repos=[{"displayName": "api", "worktreeBaseRef": "origin/develop"},
-                               {"displayName": "web", "worktreeBaseRef": "origin/develop"}])
+        self.state(root, {"api": squashed, "web": idle, "docs": unknown})
+        self.started(root, starts)
+        orca = FakeOrca(repos=[{"displayName": name, "worktreeBaseRef": "origin/develop"}
+                               for name in ("api", "web", "docs")])
         code, _ = self.run_done(root, orca)
         self.assertEqual(code, 0, self.text())
         self.assertNotIn("integrated", self.archived(root))

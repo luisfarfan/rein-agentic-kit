@@ -12,9 +12,12 @@ which commit a closed change landed in. Neither decides anything in REIN.
   in the gate report's result and in the gate log's slot, so the runner's history and REIN's log name
   the same run, and a reader can count it once.
 - `integrated` in the state `rein done` archives: `{repo: sha}`, the commit of `origin/<base>`'s
-  first-parent history that brought each worktree in (the merge commit, or the worktree's HEAD when it
-  was fast-forwarded). A repo whose landing commit cannot be named exactly (squashed, rebased, or with
-  nothing of its own beyond where its task was launched) is left out rather than guessed.
+  first-parent history that brought each worktree in: the merge commit (also when the change arrived
+  through another branch merged later), or the worktree's HEAD when it was fast-forwarded. A repo whose
+  landing commit cannot be named exactly is left out rather than guessed: squashed or rebased, nothing
+  of its own beyond where the run first launched a worker there (`change_bases`), no such start
+  recorded, or a worktree already gone when `rein done` ran. The archive is written from the state as
+  it is on disk, to a temporary file renamed into place, and the original is removed only after.
 
 ## 3.1.0
 
