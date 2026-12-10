@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Every `uses:` is pinned to a full commit SHA (the comment names the release it was resolved from).
+permissions:
+  contents: read
+
 jobs:
   test:
     # setup-python provides Python 3.9 on 24.04. The 26.04 image lacks it.
@@ -14,7 +18,7 @@ jobs:
         # 3.9 is the floor pyproject.toml declares; 3.12 is what people actually run.
         python-version: ["3.9", "3.12"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Full history, not the default shallow clone: the plan check's
           # regression test replays every version of tasks.md in this repo
@@ -23,7 +27,7 @@ jobs:
           # and the property goes unproven -- which is precisely what its
           # own guard caught here.
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: unit tests (stdlib only — no pip install, that is the point)

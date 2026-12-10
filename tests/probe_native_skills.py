@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='rein-codex-home-') as home:
   r=rpc(2,'skills/list',{'cwds':[os.getcwd()],'forceReload':True})
   for item in r['data']:
    skills=[{'name':s['name'],'path':s['path']} for s in item['skills'] if s['path'].startswith(os.path.join(os.getcwd(), 'plugins', 'rein') + os.sep)]
-   assert {s['name'].split(':')[-1] for s in skills} == {'rein-quick','rein-ship','rein-plan','rein-discover','rein-audit'}, skills
+   assert {s['name'].split(':')[-1] for s in skills} == {'rein-quick','rein-ship','rein-plan','rein-discover','rein-audit','rein-maintain'}, skills
    assert not item.get('errors'), item['errors']
    print(json.dumps({'skills':skills,'errors':item.get('errors',[])}))
  finally:

@@ -28,7 +28,7 @@ RENAMED = {
     "review": "rein-audit",
     "audit": "rein-audit",
 }
-UNTOUCHED_SKILLS = {"rein-plan", "rein-discover", "rein-ship", "rein-quick"}
+UNTOUCHED_SKILLS = {"rein-plan", "rein-discover", "rein-ship", "rein-quick", "rein-maintain"}
 RETIRED = set(RENAMED) | {
     "loop", "run", "run-auto", "apply", "step", "steps",
     "ship", "answer", "quick",

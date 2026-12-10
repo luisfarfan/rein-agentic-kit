@@ -169,7 +169,7 @@ También puedes cargar el plugin directamente desde un checkout local:
 claude --plugin-dir /ruta/absoluta/rein/plugins/rein
 ```
 
-Para Codex, este repositorio expone las mismas siete skills mediante
+Para Codex, este repositorio expone las mismas seis skills mediante
 [`.agents/skills`](.agents/skills) y el manifiesto del plugin. Para usarlas en otro
 proyecto, sigue la [guía de instalación local y proveedores](docs/native-providers.md).
 Ambos proveedores comparten el mismo núcleo en `plugins/rein`, con las mismas
@@ -196,13 +196,22 @@ Puedes invocar una capacidad directamente:
 | Delegar un cambio pequeño | `/rein:rein-quick` | `$rein:rein-quick` |
 | Coordinar un plan y responder sus preguntas | `/rein:rein-ship` | `$rein:rein-ship` |
 | Auditar | `/rein:rein-audit` | `$rein:rein-audit` |
+| Instalar, actualizar o diagnosticar REIN | `/rein:rein-maintain` | `$rein:rein-maintain` |
 
 La instalación independiente puede exponer nombres sin prefijo; consulta el
 selector de skills si hay ambigüedad.
 
-### 3. Usar la CLI y, si vas a delegar, Orca
+### 3. Instalar la CLI y, si vas a delegar, Orca
 
-La CLI requiere **Python 3.9 o superior** y no tiene dependencias de ejecución.
+La CLI requiere **Python 3.9 o superior** y no tiene dependencias de ejecución. Un
+plugin no puede poner `rein` en el PATH de una terminal; instala la CLI con un gestor:
+
+```sh
+brew install luisfarfan/tools/rein      # Homebrew (macOS Apple Silicon)
+uv tool install rein-agentic-kit        # uv
+pipx install rein-agentic-kit           # pipx
+```
+
 Para instalarla desde este checkout en un entorno aislado:
 
 ```sh
@@ -217,9 +226,7 @@ También puedes ejecutar el código directamente:
 python3 plugins/rein/bin/rein context .
 ```
 
-La CLI instalada está disponible para terminales normales con
-`uv tool install rein-agentic-kit` o `pipx install rein-agentic-kit`. Las herramientas
-de pruebas y construcción del proyecto se instalan por separado.
+Las herramientas de pruebas y construcción del proyecto se instalan por separado.
 
 Quick y Ship necesitan **Orca**, su CLI y los repositorios registrados allí.
 Ship no necesita un agente supervisor: `rein watch <cambio> --root <root>` espera sin
@@ -228,6 +235,22 @@ reactiva sola depende del host: consulta la [supervisión](plugins/rein/SHIP-WAT
 Ship se ejecuta dentro de un terminal de Orca; `rein ship <change> --detach` abre
 ese terminal. Las comprobaciones locales, como `context`, `plan` y `gate`, pueden
 usarse sin Orca.
+
+## Mantener REIN al día
+
+Los comandos de ciclo de vida imprimen el comando del gestor; REIN nunca reescribe sus archivos:
+
+```sh
+rein doctor            # versión, método de instalación, `rein` en PATH, deriva plugin vs CLI (sin red)
+rein self check        # ¿hay una versión nueva en PyPI? (caché de 1 h)
+rein self update       # imprime p. ej. `uv tool upgrade rein-agentic-kit`; --yes lo ejecuta
+rein self rollback     # el comando que vuelve a la versión que reemplazó la última actualización
+```
+
+**La CLI y el plugin se actualizan por separado.** `rein self update` actualiza la CLI;
+las skills vienen del plugin (`claude plugin update rein@rein-agentic-kit`, arriba).
+`rein doctor` avisa si sus versiones difieren. `rein self update` se niega (exit 3)
+mientras corre un `rein ship`, `watch`, `quick` o `gate`.
 
 ## Configuración y comprobaciones
 
