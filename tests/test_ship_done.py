@@ -238,6 +238,58 @@ class DoneTests(Env):
         self.assertEqual(code, 0, self.text())
         self.assertEqual(orca.rm_paths(), [wt])
 
+    def archived(self, root):
+        with open(os.path.join(_state.ship(root), "archive", CHANGE + ".json")) as fh:
+            return json.load(fh)
+
+    def test_a_merged_change_records_the_merge_commit_it_landed_in(self):
+        root = self.plan_repo()
+        wt = self.worktree()
+        commit_file(wt, "new.txt", "n\n", "feat")
+        git(wt, "push", "-q", "origin", "feature")
+        commit_file(self.seed, "other.txt", "o\n", "other")
+        git(self.seed, "fetch", "-q", "origin", "feature")
+        git(self.seed, "merge", "-q", "--no-ff", "-m", "merge feature", "origin/feature")
+        git(self.seed, "push", "-q", "origin", "develop")
+        merge = git(self.seed, "rev-parse", "HEAD").strip()
+        self.state(root, {"api": wt})
+        code, _ = self.run_done(root)
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(self.archived(root)["integrated"], {"api": merge})
+
+    def test_a_fast_forwarded_change_records_its_own_head(self):
+        root = self.plan_repo()
+        wt = self.worktree()
+        commit_file(wt, "new.txt", "n\n", "feat")
+        head = git(wt, "rev-parse", "HEAD").strip()
+        git(wt, "push", "-q", "origin", "feature:develop")
+        self.state(root, {"api": wt})
+        code, _ = self.run_done(root)
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(self.archived(root)["integrated"], {"api": head})
+
+    def test_no_landing_commit_is_guessed(self):
+        # a squash lands other commits, and a worktree with nothing of its own landed nothing
+        root = self.plan_repo()
+        wt = self.worktree()
+        commit_file(wt, "new.txt", "n\n", "feat")
+        commit_file(self.seed, "new.txt", "n\n", "squashed feat")
+        git(self.seed, "push", "-q", "origin", "develop")
+        idle = self.worktree("idle")
+        launched = git(idle, "rev-parse", "HEAD").strip()
+        self.state(root, {"api": wt, "web": idle})
+        sp = ship_state.state_path(root, CHANGE)
+        with open(sp) as fh:
+            data = json.load(fh)
+        data["tasks"] = {"T002": {"repo": "web", "launch_head": launched}}
+        with open(sp, "w") as fh:
+            json.dump(data, fh)
+        orca = FakeOrca(repos=[{"displayName": "api", "worktreeBaseRef": "origin/develop"},
+                               {"displayName": "web", "worktreeBaseRef": "origin/develop"}])
+        code, _ = self.run_done(root, orca)
+        self.assertEqual(code, 0, self.text())
+        self.assertNotIn("integrated", self.archived(root))
+
     def test_all_clear_cleans_up(self):
         root = self.plan_repo()
         wt = self.worktree()

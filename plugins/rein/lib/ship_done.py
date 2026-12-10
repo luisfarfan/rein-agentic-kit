@@ -224,6 +224,37 @@ def check_worktree(path: str, base: str, git: Callable[..., tuple], fetch: Calla
     return _integrated(path, git, warnings, regenerable)
 
 
+def landed_commit(path: str, upstream: str, git: Callable[..., tuple], launched: tuple = ()) -> str:
+    """The commit of `upstream`'s first-parent history that brought the worktree's HEAD in, or "".
+
+    A merge commit when the change was merged, HEAD itself when it was fast-forwarded. "" whenever that
+    cannot be named exactly: HEAD is not an ancestor of `upstream` (a squash or a rebase lands other
+    commits), HEAD is still where a task was launched (nothing of the change's own), or git cannot say.
+    A label for what reads the archive (which commit to follow to CI and release); it decides nothing."""
+    code, head = git(path, "rev-parse", "--verify", "--quiet", "HEAD")
+    head = head.strip()
+    if code != 0 or not head or head in launched:
+        return ""
+    if git(path, "merge-base", "--is-ancestor", head, upstream)[0] != 0:
+        return ""
+    code, out = git(path, "rev-list", "--first-parent", "--ancestry-path", "--reverse", "%s..%s" % (head, upstream))
+    if code != 0:
+        return ""
+    after = out.split()
+    if not after:
+        return head  # HEAD is upstream's tip
+    code, parent = git(path, "rev-parse", "--verify", "--quiet", after[0] + "^1")
+    if code != 0:
+        return ""
+    return head if parent.strip() == head else after[0]
+
+
+def _launch_heads(state: dict, repo: str) -> tuple:
+    tasks = state.get("tasks") if isinstance(state.get("tasks"), dict) else {}
+    return tuple(str(t.get("launch_head")) for t in tasks.values()
+                 if isinstance(t, dict) and t.get("repo") == repo and t.get("launch_head"))
+
+
 def _integrated(path: str, git: Callable[..., tuple], warnings: Optional[list], regenerable: tuple = ()) -> str:
     if warnings is not None:
         warnings.extend((path, name) for name in _ignored_files(path, git, regenerable))
@@ -366,7 +397,7 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         return 1
 
     repos, rows = _repos_by_name(client), orca_rows(client)
-    blockers, present, gone, warnings = [], [], [], []
+    blockers, present, gone, warnings, landed = [], [], [], [], {}
     regenerable = tuple(regenerable_patterns(root))  # the plan root's declaration covers every repo
     for repo, path in _worktree_paths(state).items():
         if not os.path.isdir(path):
@@ -386,6 +417,9 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
             blockers.append((repo, path, why))
         else:
             present.append((repo, path))
+            sha = landed_commit(path, "origin/" + base, git, _launch_heads(state, repo))
+            if sha:
+                landed[repo] = sha
     if blockers and audit == "cancelled":
         # A cancelled run is closed without its unfinished work being touched: those worktrees stay.
         for repo, path, why in blockers:
@@ -443,7 +477,14 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
     try:
         dest = os.path.join(ss.ship_dir(root), "archive", os.path.basename(state_file))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.move(state_file, dest)
+        if landed:  # where each repo's work landed, for what follows it to CI and release
+            with open(dest + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump(dict(state, integrated=dict(sorted(landed.items()))), fh, indent=2, sort_keys=True)
+                fh.write("\n")
+            os.replace(dest + ".tmp", dest)
+            os.unlink(state_file)
+        else:
+            shutil.move(state_file, dest)
         gates = _gate_log.ship_log_path(state_file)
         if os.path.exists(gates):  # the run's gate reports travel with its state
             shutil.move(gates, _gate_log.ship_log_path(dest))

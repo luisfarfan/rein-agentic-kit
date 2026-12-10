@@ -51,7 +51,10 @@ else:
     time.sleep(queue_s)
     code = subprocess.call(command)
     state, run_s = ("passed" if code == 0 else "failed"), 0.01
-Path(report).write_text(json.dumps({"state": state, "exit_code": code, "queue_s": queue_s, "run_s": run_s}))
+out = {"state": state, "exit_code": code, "queue_s": queue_s, "run_s": run_s}
+if os.environ.get("RUN_ID"):
+    out["id"] = os.environ["RUN_ID"]
+Path(report).write_text(json.dumps(out))
 print("1 passed in 0.01s")  # a test check that prints nothing proves no test ran; one no runner summary names is not observed
 sys.exit(code)
 """
@@ -103,6 +106,25 @@ class GateExecutionTest(unittest.TestCase):
         path.write_text(json.dumps(receipt))
         with self.assertRaisesRegex(ValueError, "invalid evidence diagnostics"):
             gate_execution.read_report(path, 0)
+
+    def test_the_runners_run_id_reaches_the_gate_report_and_its_log(self):
+        code, payload = self.gate({"test": "touch payload"}, env={"RUN_ID": "run-42"})
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["report"]["results"]["test"]["runId"], "run-42")
+        logs = list((self.root / "logs").glob("*.jsonl"))
+        self.assertEqual(len(logs), 1, logs)
+        slots = json.loads(logs[0].read_text().splitlines()[-1])["slots"]
+        self.assertEqual([slot.get("runId") for slot in slots if slot["slot"] == "test"], ["run-42"])
+
+    def test_the_runners_run_id_is_kept_as_a_label_when_it_is_a_plain_token(self):
+        path = self.root / "receipt.json"
+        receipt = {"state": "passed", "exit_code": 0, "queue_s": 0.0, "run_s": 1.5, "id": "0193f0a2-7c1e-7d4b"}
+        path.write_text(json.dumps(receipt))
+        self.assertEqual(gate_execution.read_report(path, 0)["runId"], "0193f0a2-7c1e-7d4b")
+        for bad in ("", "a b", "x" * 121, "../etc", 7, None):
+            receipt["id"] = bad
+            path.write_text(json.dumps(receipt))
+            self.assertNotIn("runId", gate_execution.read_report(path, 0), bad)
 
     def test_queue_timeout_is_setup_and_payload_never_runs(self):
         code, payload = self.gate({"test": "touch payload"}, env={"STATE": "queue_timeout"})

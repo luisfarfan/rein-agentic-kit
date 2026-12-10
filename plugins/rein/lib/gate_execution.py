@@ -34,6 +34,7 @@ def child_env(env: dict | None) -> dict:
     return {**os.environ, **(env or {})}
 
 
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,119}")
 STATE_CODES = {"passed": 0, "queue_timeout": QUEUE_EXIT, "run_timeout": 124, "admission_error": 125}
 STATES = {"failed", "cancelled", *STATE_CODES}
 SLOTS = {"lint", "typecheck", "build", "test", "testIntegration", "testOne",
@@ -177,6 +178,11 @@ def read_report(path: Path, status: int) -> dict:
     if state == "queue_timeout" and run != 0:
         raise ValueError("execution runner reported work after a queue timeout")
     result = {"executionState": state, "queueMs": round(queue * 1000), "runMs": round(run * 1000)}
+    # The runner's own id for this run, when it gives one: a label that lets the runner's history and this
+    # gate's log name the same run. It decides nothing here; an id that is not a plain token is left out.
+    run_id = report.get("id")
+    if isinstance(run_id, str) and RUN_ID.fullmatch(run_id):
+        result["runId"] = run_id
     key, reused = report.get("evidence_key"), report.get("reused", False)
     if type(reused) is not bool or (reused and (key is None or run != 0)):
         raise ValueError("execution runner reported invalid evidence metadata")

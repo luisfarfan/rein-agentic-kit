@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.2.0
+
+Two labels for what follows a change past REIN: which run of the execution runner a check was, and
+which commit a closed change landed in. Neither decides anything in REIN.
+
+### Added
+
+- `runId` on a check admitted through `gate.execution`: the runner's own `id` for the run, when its
+  report gives one (a plain token of at most 120 characters; any other shape is left out). It is kept
+  in the gate report's result and in the gate log's slot, so the runner's history and REIN's log name
+  the same run, and a reader can count it once.
+- `integrated` in the state `rein done` archives: `{repo: sha}`, the commit of `origin/<base>`'s
+  first-parent history that brought each worktree in (the merge commit, or the worktree's HEAD when it
+  was fast-forwarded). A repo whose landing commit cannot be named exactly (squashed, rebased, or with
+  nothing of its own beyond where its task was launched) is left out rather than guessed.
+
 ## 3.1.0
 
 The binary's own lifecycle, and a release whose provenance can be verified.
