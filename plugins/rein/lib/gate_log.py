@@ -27,7 +27,7 @@ from version import VERSION
 _LOCK = threading.Lock()
 SLOT_FIELDS = ("outcome", "exitCode", "elapsedMs", "budgetSeconds", "command",
                "executionState", "queueMs", "runMs", "evidenceKey", "reusedEvidence", "zeroTests",
-               "zeroRunner", "testsObserved")
+               "zeroRunner", "testsObserved", "runId")
 
 
 def ship_log_path(state_file: str) -> str:

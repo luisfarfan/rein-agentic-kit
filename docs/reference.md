@@ -89,6 +89,11 @@ rein done <change> [--root <plan repo>] [--dry-run] [--yes]
                  # worktree is dirty, a main checkout, or has commits (HEAD or its branch) not in
                  # origin/<base>. Gitignored files that would be lost are listed and need --yes,
                  # except gate.regenerable ones.
+                 # The archived state gains `integrated` {repo: sha}: the commit of origin/<base>'s
+                 # first-parent history that brought each worktree in (the merge commit, also through
+                 # another branch, or HEAD when fast-forwarded). A repo whose landing commit cannot be
+                 # named exactly (a squash, a rebase, nothing beyond its change_bases start, no start
+                 # recorded, a worktree already gone) is left out, never guessed.
                  # Ship phase=done is execution completion; explicit unapproved/rejected/skipped
                  # audits block closure.
                  # Exit: 0 closed · 1 blockers · 2 usage · 126 Orca error, or run by a worker of that change
@@ -497,7 +502,10 @@ to `""` when the gate does not know them, so a runner reads them unconditionally
 selects no check: `--tier task` still chooses what runs. Where no plan is readable
 (a worker worktree of another repo), the id the caller gave is passed on.
 
-The runner writes a JSON report with `state`, `exit_code`, `queue_s` and `run_s`.
+The runner writes a JSON report with `state`, `exit_code`, `queue_s` and `run_s`, and may add `id`, its
+own id for the run (a plain token of at most 120 characters): REIN keeps it as `runId` on that check, in
+the gate's report and in the gate log, so the runner's history and REIN's log name the same run. It
+decides nothing; an `id` of another shape is left out.
 A queue timeout returns `queue_timeout` with exit 75 and zero execution time. A
 run timeout returns `run_timeout` and exit 124. Admission failures return
 `admission_error` and exit 125. Normal completion reports `passed` or `failed`.

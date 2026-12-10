@@ -17,6 +17,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from typing import Callable, Optional
 
@@ -224,6 +225,42 @@ def check_worktree(path: str, base: str, git: Callable[..., tuple], fetch: Calla
     return _integrated(path, git, warnings, regenerable)
 
 
+def landed_commit(path: str, upstream: str, git: Callable[..., tuple], start: str = "") -> str:
+    """The commit of `upstream`'s first-parent history that brought the worktree's HEAD in, or "".
+
+    The merge commit when the change was merged (also through another branch merged later), HEAD itself
+    when it was fast-forwarded. "" whenever that cannot be named exactly: no `start` is known (where the
+    run first launched a worker in this repo) or HEAD is still there (nothing of the change's own), HEAD
+    is not an ancestor of `upstream` (a squash or a rebase lands other commits), or git cannot say.
+    A label for what reads the archive (which commit to follow to CI and release); it decides nothing."""
+    code, head = git(path, "rev-parse", "--verify", "--quiet", "HEAD")
+    head = head.strip()
+    if code != 0 or not head or not start or head == start:
+        return ""
+    if git(path, "merge-base", "--is-ancestor", head, upstream)[0] != 0:
+        return ""
+    code, tip = git(path, "rev-parse", "--verify", "--quiet", upstream)
+    if code != 0 or not tip.strip():
+        return ""
+    if tip.strip() == head:
+        return head
+    span = "%s..%s" % (head, upstream)
+    code1, mainline = git(path, "rev-list", "--first-parent", "--reverse", span)
+    code2, descendants = git(path, "rev-list", "--ancestry-path", span)
+    if code1 != 0 or code2 != 0:
+        return ""
+    # The oldest commit of the main line that contains HEAD. Not `--first-parent --ancestry-path`
+    # together: the first-parent walk never sees a side branch, so a merge of a merge would be missed.
+    after = set(descendants.split())
+    first = next((sha for sha in mainline.split() if sha in after), "")
+    if not first:
+        return ""
+    code, parent = git(path, "rev-parse", "--verify", "--quiet", first + "^1")
+    if code != 0:
+        return ""
+    return head if parent.strip() == head else first
+
+
 def _integrated(path: str, git: Callable[..., tuple], warnings: Optional[list], regenerable: tuple = ()) -> str:
     if warnings is not None:
         warnings.extend((path, name) for name in _ignored_files(path, git, regenerable))
@@ -366,7 +403,7 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
         return 1
 
     repos, rows = _repos_by_name(client), orca_rows(client)
-    blockers, present, gone, warnings = [], [], [], []
+    blockers, present, gone, warnings, landed = [], [], [], [], {}
     regenerable = tuple(regenerable_patterns(root))  # the plan root's declaration covers every repo
     for repo, path in _worktree_paths(state).items():
         if not os.path.isdir(path):
@@ -386,6 +423,10 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
             blockers.append((repo, path, why))
         else:
             present.append((repo, path))
+            starts = state.get("change_bases") if isinstance(state.get("change_bases"), dict) else {}
+            sha = landed_commit(path, "origin/" + base, git, str(starts.get(repo) or ""))
+            if sha:
+                landed[repo] = sha
     if blockers and audit == "cancelled":
         # A cancelled run is closed without its unfinished work being touched: those worktrees stay.
         for repo, path, why in blockers:
@@ -443,18 +484,44 @@ def run_done(root: str, change: str, client: OrcaClient, *, dry_run: bool = Fals
     try:
         dest = os.path.join(ss.ship_dir(root), "archive", os.path.basename(state_file))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.move(state_file, dest)
+        if landed:  # where each repo's work landed, for what follows it to CI and release
+            _archive_with(state_file, dest, {"integrated": dict(sorted(landed.items()))})
+        else:
+            shutil.move(state_file, dest)
         gates = _gate_log.ship_log_path(state_file)
         if os.path.exists(gates):  # the run's gate reports travel with its state
             shutil.move(gates, _gate_log.ship_log_path(dest))
         shutil.rmtree(ss.answers_dir(root, change), ignore_errors=True)
         if os.path.exists(os.path.splitext(state_file)[0] + ".lock"):  # no driver holds it: checked above
             os.unlink(os.path.splitext(state_file)[0] + ".lock")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         say("could not archive the state file: %s" % exc)
         return 126
     say("done: %s closed" % change)
     return 126 if errors else 0
+
+
+def _archive_with(state_file: str, dest: str, extra: dict) -> None:
+    """Archive the state as it is on disk now, with `extra` added: written whole to a temporary file
+    beside `dest`, renamed over it, and only then the original removed. Any failure leaves the
+    original where it was and no temporary file behind."""
+    with open(state_file, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise OSError("the state file is not an object")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".archive.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(dict(data, **extra), fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.unlink(state_file)
 
 
 # --- `rein ship <change> --cancel` ---------------------------------------------
