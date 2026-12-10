@@ -209,6 +209,40 @@ rein status [root...] [--change <name>] [--base <ref>] [--json]
                  # nothing (see "Evidence status"). Exit 0 it stands, 1 something is missing, stale or not
                  # observed, 126 it cannot be determined. Several roots are judged together, the weakest
                  # wins; a plan that names a repo no root was given for exits 1 naming it.
+rein self check [--json] [--refresh]
+                 # is a newer release on PyPI, and how is this REIN installed. One request to
+                 # https://pypi.org/pypi/rein-agentic-kit/json (3 s timeout), cached 1 h in
+                 # <state home>/self/self-check.json; --refresh asks again. --json: schema
+                 # rein.self-check.v1 {schema, tool, installed, latest, update_available, method,
+                 # update_command, checked_at, cached, path}. Method, from the real path of the running code:
+                 # homebrew (a Cellar), uv (~/.local/share/uv/tools or $UV_TOOL_DIR), pipx
+                 # (~/.local/pipx/venvs or $PIPX_HOME), editable (a source checkout, run directly or
+                 # `pip install -e`), plugin (the Claude plugin's copy) or unknown.
+                 # Exit 0 checked (an update available is still 0) · 2 offline, PyPI unreadable or usage
+rein self update [--version X] [--dry-run] [--yes]
+                 # delegates to the installer: `uv tool upgrade rein-agentic-kit`, `pipx upgrade
+                 # rein-agentic-kit`, `brew upgrade luisfarfan/tools/rein` (--version X: `uv tool install
+                 # --force rein-agentic-kit==X` / `pipx install --force ...`; Homebrew cannot, exit 2).
+                 # Prints the command; --yes runs it (never with --dry-run) and, when it exits 0, records
+                 # {previous, current, at, method} in <state home>/self/history.json. REIN never writes its
+                 # own installed files. editable / plugin / unknown: prints how to update them (git pull,
+                 # `claude plugin update`, pip) and runs nothing.
+                 # Refused while REIN is in use: a held `ship/<change>.lock` or another running
+                 # `rein ship|watch|gate|quick|done` process (--dry-run still prints).
+                 # Exit: the manager's · 0 up to date or only printed · 2 nothing to delegate to / usage ·
+                 # 3 refused: a REIN run is active
+rein self rollback [--dry-run] [--yes]
+                 # the installer's command for the version the last `self update --yes` replaced
+                 # (`uv tool install --force rein-agentic-kit==<previous>`); --yes runs it. Homebrew keeps
+                 # no older version: prints `brew uninstall rein && uv tool install rein-agentic-kit==<previous>`.
+                 # Exit 0 · 1 no previous version recorded · 3 refused: a REIN run is active · the manager's
+rein doctor [--json] [--online]
+                 # the installation, not the project (`rein context` is the project): version, Python,
+                 # install method and path, the `rein` first on PATH (another installation is a warning),
+                 # a uv install from a local directory, and each `rein@*` entry of Claude's
+                 # ~/.claude/plugins/installed_plugins.json (read-only) whose version differs from the CLI's.
+                 # No network unless --online (adds `self check`). --json: schema rein.doctor.v1.
+                 # Exit 0 · 1 a check failed (warnings do not fail) · 2 usage
 ```
 
 > **The rule that separates them:** if it's a *parse*, a script does it. If it's a *judgement*,

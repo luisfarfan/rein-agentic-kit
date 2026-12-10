@@ -100,6 +100,22 @@ Subcommands:
                       task only loses its record. A quick closed before a green
                       `rein quick done` is recorded as cancelled. Run it from
                       outside the worktree. Exit 0 closed / 1 blockers / 126 Orca
+  rein self check [--json] [--refresh]
+                      is a newer release on PyPI, and how is this REIN installed (uv, pipx,
+                      homebrew, editable, plugin, unknown). One request, 3 s timeout, cached 1 h
+                      in the state home. Exit 0 checked (even with an update) / 2 offline or usage
+  rein self update [--version X] [--dry-run] [--yes]
+                      print the installer's own command (uv tool upgrade, pipx upgrade, brew
+                      upgrade); --yes runs it and records the version it replaced. REIN never
+                      writes its own files. Exit: the manager's / 0 up to date or printed /
+                      2 no manager to delegate to / 3 refused: a REIN run is active
+  rein self rollback [--dry-run] [--yes]
+                      the installer's command that returns to the version the last update
+                      replaced (Homebrew has none: says what to do). Exit 0 / 1 none recorded / 3 active
+  rein doctor [--json] [--online]
+                      this installation: version, install method, `rein` on PATH, Claude plugin
+                      version vs this CLI, Python. No network unless --online (adds self check).
+                      Exit 0 / 1 a check failed (a warning does not fail)
 
 Every flag, exit code and file each command touches: docs/reference.md#cli.
 
@@ -172,6 +188,7 @@ _ship = _Lazy("ship")
 _answer = _Lazy("ship_answer")
 _done = _Lazy("ship_done")
 _watch = _Lazy("ship_watch")
+_lifecycle = _Lazy("lifecycle")
 
 USAGE = __doc__
 
@@ -1182,6 +1199,68 @@ def cmd_quick(argv: list[str]) -> int:
 
 
 
+SELF_USAGE = "usage: rein self check [--json] [--refresh] | update [--version X] [--dry-run] [--yes] | rollback [--dry-run] [--yes]"
+
+
+def cmd_self(argv: list[str]) -> int:
+    """The binary's own lifecycle. Never writes the installation: a package manager does."""
+    action = argv[0] if argv else ""
+    rest = argv[1:]
+    allowed = {"check": (("--json", "--refresh"), ()), "update": (("--dry-run", "--yes"), ("version",)),
+               "rollback": (("--dry-run", "--yes"), ())}
+    if action not in allowed:
+        print(SELF_USAGE)
+        return 2
+    flags, values = allowed[action]
+    unknown = _unknown_option(rest, values, flags)
+    stray = [a for i, a in enumerate(rest) if not a.startswith("-")
+             and not (i > 0 and rest[i - 1] == "--version")]
+    if unknown or stray:
+        print("self %s: unexpected %s\n%s" % (action, unknown or stray[0], SELF_USAGE))
+        return 2
+    if action == "check":
+        try:
+            report = _lifecycle.check(PLUGIN_ROOT, refresh="--refresh" in rest)
+        except _lifecycle.CheckError as exc:
+            print("rein self check: %s" % exc, file=sys.stderr)
+            return _lifecycle.EXIT_ERROR
+        if "--json" in rest:
+            print(json.dumps(report, indent=2))
+            return 0
+        print("rein %s (%s: %s)" % (report["installed"], report["method"], report["path"]))
+        source = "cached %s" % report["checked_at"] if report["cached"] else "checked %s" % report["checked_at"]
+        if report["update_available"]:
+            how = report["update_command"] or "see `rein self update`"
+            print("update available: %s -> %s (%s)\n  run: %s  (or `rein self update --yes`)" % (
+                report["installed"], report["latest"], source, how))
+        else:
+            print("up to date: latest on PyPI is %s (%s)" % (report["latest"], source))
+        return 0
+    if action == "update":
+        version = _opt(rest, "version")
+        if "--version" in rest and not version:
+            print(SELF_USAGE)
+            return 2
+        return _lifecycle.update(PLUGIN_ROOT, version=version, yes="--yes" in rest, dry_run="--dry-run" in rest)
+    return _lifecycle.rollback(PLUGIN_ROOT, yes="--yes" in rest, dry_run="--dry-run" in rest)
+
+
+def cmd_doctor(argv: list[str]) -> int:
+    """The installation, not the project (`rein context` is the project). No network unless --online."""
+    unknown = _unknown_option(argv, (), ("--json", "--online"))
+    if unknown or any(not a.startswith("-") for a in argv):
+        print("usage: rein doctor [--json] [--online]")
+        return 2
+    report = _lifecycle.doctor(PLUGIN_ROOT, os.path.join(HERE, "rein"), online="--online" in argv)
+    if "--json" in argv:
+        print(json.dumps(report, indent=2))
+    else:
+        print("rein %s -- installation" % VERSION)
+        for c in report["checks"]:
+            print("  [%s] %-15s %s" % (c["status"].upper(), c["name"], c["detail"]))
+    return 0 if report["ok"] else 1
+
+
 COMMANDS = {
     "accept-outside": cmd_accept_outside,
     "context": cmd_context,
@@ -1195,6 +1274,8 @@ COMMANDS = {
     "watch": cmd_watch,
     "done": cmd_done,
     "quick": cmd_quick,
+    "self": cmd_self,
+    "doctor": cmd_doctor,
 }
 
 

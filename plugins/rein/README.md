@@ -11,7 +11,7 @@ configuration and delegated execution.
 plugins/rein/
 ├── .claude-plugin/plugin.json    name: "rein" -> the /rein:* namespace
 ├── skills/                       /rein:rein-ship · /rein:rein-discover · /rein:rein-plan
-│                                 /rein:rein-audit · /rein:rein-quick
+│                                 /rein:rein-audit · /rein:rein-quick · /rein:rein-maintain
 ├── lib/detect.py                 stack + command resolution (flow.config > task runner > autodetect)
 ├── lib/verify.py                 runs one command: ok / failed / not invocable / timeout; failure excerpts
 ├── lib/gate_run.py               which checks a certification requires, in what order, and when to stop
@@ -26,6 +26,7 @@ plugins/rein/
 ├── lib/ship_state.py             .rein/ship/<change>.json: plan tasks -> Orca task / dispatch ids
 ├── lib/orca_client.py            the only module that shells out to `orca`
 ├── lib/quota.py                  reads `orca account list`: implementer choice, brakes, usage delta
+├── lib/lifecycle.py              `rein self` / `rein doctor`: install method, PyPI check, manager delegation
 ├── bin/rein                      the CLI (see docs/reference.md for every subcommand)
 ├── settings.json                 empty by default (see note)
 ├── ENTRY.md                      small project-adoption template; not auto-injected by the plugin

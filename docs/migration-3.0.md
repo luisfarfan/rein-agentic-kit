@@ -9,7 +9,7 @@ Nothing is aliased: an old name is an unknown command.
 
 | 2.5.2 | 3.0 |
 | --- | --- |
-| `rein doctor`, `rein detect`, `rein context` | `rein context [root] [--json]` |
+| `rein doctor`, `rein detect`, `rein context` | `rein context [root] [--json]` (3.1 reuses the name `rein doctor` for the installation only: version, install method, plugin drift) |
 | `rein tasks` | `rein plan` (`--change <name>` or `--plan <file>`) |
 | `rein plan-check <file>` | `rein plan --plan <file> --check` |
 | `rein plan-check --gate <file>` | `rein plan --plan <file> --gate` |

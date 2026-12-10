@@ -30,7 +30,8 @@ class TestV2Surface(unittest.TestCase):
     def test_cli_commands_are_the_v2_surface(self):
         self.assertEqual(sorted(rein_cli.COMMANDS), sorted([
             "context", "plan", "gate", "review", "status", "env",
-            "quick", "ship", "answer", "watch", "done", "accept-outside"]))
+            "quick", "ship", "answer", "watch", "done", "accept-outside",
+            "self", "doctor"]))  # 3.1: the binary's own lifecycle (lib/lifecycle.py)
 
     def test_removed_modules_are_gone(self):
         for name in ("dashboard", "events", "product_state", "backlog", "workspace", "setup",
