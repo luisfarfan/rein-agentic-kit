@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The test suite writes its gates to a temporary gate log of its own (`REIN_GATE_LOG_DIR`, set by
+  `tests/_state.py` beside `REIN_STATE_DIR`), never to `~/.claude/rein/verify/log`. Before this, one run
+  left 23 fixture logs there (checkouts called `proj`, `p` and `Feature-WT`), read as real gates by
+  `rein status` and FORJEN's `lab ingest --source rein`. 14,264 had built up on one machine. Run alone,
+  `test_gate_cli`, `test_gate_run` and `test_gate_env` leaked too: they now import `_state`. Nothing
+  installed changes.
+
 ## 3.2.0
 
 Two labels for what follows a change past REIN: which run of the execution runner a check was, and

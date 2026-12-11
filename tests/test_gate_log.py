@@ -135,3 +135,14 @@ class QuickLogAfterGuard(DoneCase):
         [entry] = gate_log.read(gate_log.root_log_path(self.ws))
         self.assertEqual(entry["exit"], 1)
         self.assertIn("flow.config.json", entry["guard"])
+
+
+class TestsKeepTheirOwnLog(unittest.TestCase):
+    """The suite's gates are fixtures: written to the real log they were read as gates of a checkout called
+    `proj` or `p` (14,264 such files were found there on 2026-12-11, refused by FORJEN's ingest one by one)."""
+
+    def test_the_gate_log_of_the_suite_is_not_the_real_one(self):
+        real = os.path.realpath(os.path.expanduser("~/.claude/rein/verify/log"))
+        folder = os.path.realpath(os.environ["REIN_GATE_LOG_DIR"])
+        self.assertNotEqual(folder, real)
+        self.assertTrue(os.path.realpath(gate_log.root_log_path("/tmp/proj")).startswith(folder + os.sep))

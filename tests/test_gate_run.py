@@ -7,6 +7,7 @@ per gate), and the whole suite even after lint had already failed.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home and gate log)
 import json
 import os
 import shutil
