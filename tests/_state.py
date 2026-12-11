@@ -1,6 +1,7 @@
 """Imported first by every test module that can reach a driver: the drivers' state home
-(`REIN_STATE_DIR`: ship state, answers, quick records) is a temp dir for the test process and every CLI it
-spawns, never the real `~/.claude/rein/state`. `record(ws)` / `report(ws)` are where a quick task's record
+(`REIN_STATE_DIR`: ship state, answers, quick records) and the gate log (`REIN_GATE_LOG_DIR`, what
+`rein status` and FORJEN's `lab ingest --source rein` read) are temp dirs for the test process and every
+CLI it spawns, never the real `~/.claude/rein/state` and `~/.claude/rein/verify/log`. `record(ws)` / `report(ws)` are where a quick task's record
 and report file live for the workspace `ws`."""
 
 import atexit
@@ -14,6 +15,11 @@ if "REIN_STATE_DIR" not in os.environ:
     _home = tempfile.mkdtemp(prefix="rein-state-")
     os.environ["REIN_STATE_DIR"] = _home
     atexit.register(shutil.rmtree, _home, True)
+
+if "REIN_GATE_LOG_DIR" not in os.environ:
+    _log = tempfile.mkdtemp(prefix="rein-gate-log-")
+    os.environ["REIN_GATE_LOG_DIR"] = _log
+    atexit.register(shutil.rmtree, _log, True)
 
 
 def folder(checkout: str) -> str:

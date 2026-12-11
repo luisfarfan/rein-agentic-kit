@@ -11,6 +11,7 @@ the decision function alone never can.
 
 from __future__ import annotations
 
+import _state  # noqa: F401  (isolates the drivers' state home and gate log)
 import json
 import os
 import shutil
