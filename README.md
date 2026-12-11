@@ -38,6 +38,16 @@ questions that could change the solution. Plan organizes requirements and
 dependencies. Audit adds an independent reviewer for sensitive changes. Quick
 and Ship provide explicit delegation through Orca.
 
+**Minimum Effective Structure.** *Maximize agent autonomy. Minimize imposed
+process. Preserve verifiable guarantees.* REIN gives the agent goals, acceptance
+criteria and invariants rather than scripted reasoning; a step stays only when it
+buys a guarantee or measured value, and the host's own planning, delegation and
+context management come first (Native First). What must not depend on judgement
+stays deterministic: gates, evidence bound to the tree, independent review of
+sensitive changes, worktree isolation and quota brakes. A check that already
+passed on the exact tree is reused, not run again. See
+[the 3.3 decision](docs/decisions.md#33--minimum-effective-structure).
+
 ## What changes in practice
 
 | Problem to solve | What REIN adds | What you can inspect |

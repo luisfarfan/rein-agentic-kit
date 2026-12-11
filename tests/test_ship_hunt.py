@@ -186,13 +186,12 @@ class AuditBriefNeedsNoClaudeSkill(unittest.TestCase):
             self.assertIn("read it and follow its steps", spec)
             self.assertIn(ship.INLINE_REVIEW, spec)
 
-    def test_the_skill_reviews_inline_when_the_code_reviewer_is_missing_even_for_claude(self):
+    def test_the_auditor_judges_the_five_axes_itself_with_no_required_reviewer(self):
         with open(os.path.join(ship.PLUGIN, "skills", "rein-audit", "SKILL.md"), encoding="utf-8") as fh:
             text = fh.read()
         step3 = " ".join(text.split("3. **Judgement")[1].split("4. **Intent")[0].split())
-        self.assertIn("not available", step3)
-        self.assertIn("Claude without", step3)
-        self.assertNotIn("Do not reimplement this inline", step3)
+        self.assertIn("Review the five axes yourself", step3)
+        self.assertNotIn("code-reviewer", step3)
 
 
 class AuditRespectsQuota(unittest.TestCase):

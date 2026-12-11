@@ -2,7 +2,7 @@
 
 Three kinds of proof, matching the three kinds of claim in the acceptance
 criteria:
-  * D1 (unconditional step) and D5 (never a silent skip, never a hard stop)
+  * D1 (unconditional deterministic check) and D5 (never a silent skip, never a hard stop)
     are prose the SHIPPED skill must contain -- read as text, the same way
     other tests here read shipped files as text.
   * D3 (one definition) is a substring match against the shipped skill --
@@ -64,58 +64,44 @@ class TestBlockingClassesDefinedOnce(unittest.TestCase):
         for cls in CANONICAL_CLASSES:
             self.assertIn(cls, src, f"plan skill's critique step is missing: {cls!r}")
 
-class TestCritiqueIsUnconditional(unittest.TestCase):
-    """D1: the critique runs on every invocation, not behind a flag or a
-    user request, and it runs before the plan is written."""
+class TestCheckIsUnconditional(unittest.TestCase):
+    """D1: the deterministic plan check runs on every invocation, not behind a flag or a user request,
+    and before the plan is written. (3.3: the model's separate critique pass, the dry run and the second
+    confirmation were folded away; the check that caught the 81k-token defect stays.)"""
 
     def setUp(self):
         self.text = _read(SKILL_MD)
         self.flat = _flatten(self.text)
 
-    def test_critique_step_present(self):
-        self.assertIn("Critique the draft before it is shown or written", self.flat)
+    def test_check_step_present_and_unconditional(self):
+        self.assertIn("Check the draft before it is written", self.flat)
+        self.assertIn("every invocation", self.flat)
+        self.assertIn("rein plan --gate --plan <file> --root <plan root>", self.flat)
 
-    def test_critique_step_states_it_is_unconditional(self):
-        self.assertIn("UNCONDITIONAL", self.flat)
-        self.assertIn("never behind a flag", self.flat)
-        self.assertIn("never only when the user asks for it", self.flat)
-
-    def test_critique_step_precedes_dry_run_and_write(self):
-        critique_at = self.text.index("Critique the draft before it is shown or written")
-        dry_run_at = self.text.index("**Dry run.**")
-        write_at = self.text.index("write it to the step 3 location")
-        self.assertLess(critique_at, dry_run_at, "critique must run before the dry run")
-        self.assertLess(dry_run_at, write_at, "the dry run/confirm gate must still precede the write")
+    def test_check_precedes_the_write(self):
+        check_at = self.text.index("Check the draft before it is written")
+        write_at = self.text.index("write it once the owner")
+        self.assertLess(check_at, write_at)
 
     def test_no_conditional_escape_hatch_wraps_the_step(self):
-        # A step gated behind "if the user asks" / "when requested" / "optionally"
-        # would satisfy a naive "the words exist somewhere" check while still
-        # being conditional in practice -- this is the D1 failure mode itself.
-        step_start = self.text.index("5. **Critique the draft")
-        step_end = self.text.index("6. **Dry run.**")
+        step_start = self.text.index("5. **Check the draft")
+        step_end = self.text.index("\n6. ")
         step_text = self.text[step_start:step_end]
         for escape in ("if the user asks", "when requested", "optionally", "may skip"):
             self.assertNotIn(escape, step_text.lower())
 
+    def test_no_redundant_ceremony(self):
+        for gone in ("UNCONDITIONAL", "**Dry run.**", "Critique the draft"):
+            self.assertNotIn(gone, self.text)
+
 
 class TestFailureNeverSilentNeverHardStop(unittest.TestCase):
-    """D5: no agent, a timeout, a malformed response -- each results in the
-    plan being WRITTEN with the failure stated, never a silent skip and
-    never a hard stop."""
-
-    def setUp(self):
-        self.text = _read(SKILL_MD)
-        self.flat = _flatten(self.text)
-
-    def test_names_all_three_failure_shapes(self):
-        self.assertIn("no critique agent is available", self.flat)
-        self.assertIn("times out", self.flat)
-        self.assertIn("malformed", self.flat)
+    """D5: a check that cannot run never silently skips and never hard-stops: the plan is written with
+    the failure named."""
 
     def test_states_write_anyway_with_failure_named(self):
-        self.assertIn("write the plan anyway", self.flat)
-        self.assertIn("do NOT skip it silently", self.flat)
-        self.assertIn("do NOT hard-stop", self.flat)
+        flat = _flatten(_read(SKILL_MD))
+        self.assertIn("If the check cannot run, write the plan anyway and name the failure", flat)
 
 
 class TestMechanicalFindingsAreNotStructural(unittest.TestCase):
@@ -153,11 +139,9 @@ class TestPlanCheckIsShippedAndReachable(unittest.TestCase):
         src = _read(SKILL_MD)
         self.assertIn("rein plan --gate", src, "SKILL.md step 5 must name the concrete `rein plan --gate` command")
 
-    def test_plan_check_command_precedes_the_agent_critique(self):
+    def test_skill_names_the_two_classes_the_command_cannot_decide(self):
         flat = _flatten(_read(SKILL_MD))
-        mechanical_at = flat.index("rein plan --gate")
-        agent_at = flat.index("Critique every task yourself against the two classes no command can decide")
-        self.assertLess(mechanical_at, agent_at, "the mechanical command must run before the agent critique")
+        self.assertIn("The command cannot decide two classes", flat)
 
     def test_cli_reports_the_real_defect_fixture(self):
         """End-to-end through the subprocess CLI: the defect must reach the

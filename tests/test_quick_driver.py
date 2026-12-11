@@ -1144,6 +1144,37 @@ class DoneAuditTests(DoneCase):
         [start] = orca.called("orchestration", "worker-start")
         self.assertEqual(start[start.index("--agent") + 1], "codex")
 
+    def test_the_auditor_is_told_dones_own_gate_stands_for_this_tree(self):
+        # 3.3: `done` just ran the certification's checks on this exact tree; the auditor does not repeat them.
+        self.risky()
+        orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
+        self.assertEqual(self.done(orca=orca, env=TERMINAL)[0], 0, self.text())
+        [task] = orca.called("orchestration", "task-create")
+        spec = task[task.index("--spec") + 1]
+        self.assertIn("REIN's gate passed on this exact tree just before this audit", spec)
+        self.assertNotIn("Mechanical checks: run `", spec)
+
+    def _audit_spec(self, config):
+        self.risky(config=config)
+        orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
+        self.done(orca=orca, env=TERMINAL)
+        tasks = orca.called("orchestration", "task-create")
+        self.assertEqual(len(tasks), 1, self.text())
+        return tasks[0][tasks[0].index("--spec") + 1]
+
+    def test_no_test_command_never_says_the_gate_stands(self):
+        # `done` can be green on lint and typecheck alone; `rein gate` on that tree is SETUP (no test command).
+        spec = self._audit_spec({"commands": {"lint": LINT, "typecheck": TYPES}, "ship": {"largeChangeFiles": 3}})
+        self.assertNotIn("REIN's gate passed on this exact tree", spec)
+        self.assertIn("Mechanical checks: run `", spec)
+
+    def test_a_check_left_to_a_certifier_never_says_the_gate_stands(self):
+        # `done` drops what gate.certifier covers; the auditor's gate (a task tier under a handoff) does not.
+        config = dict(CONFIG, gate={"certifier": {"command": ["sh", "scripts/queue.sh"], "covers": ["test"]}})
+        spec = self._audit_spec(config)
+        self.assertNotIn("REIN's gate passed on this exact tree", spec)
+        self.assertIn("Mechanical checks: run `", spec)
+
     def test_risky_runs_an_audit_and_approves(self):
         self.risky()
         orca = _AuditOrca(on_start=self.reviewer("APPROVED"))

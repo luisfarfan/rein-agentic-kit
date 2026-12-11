@@ -1915,12 +1915,14 @@ class TestSpecs(unittest.TestCase):
         for spec in (ship.build_audit_spec(self.PLAN, {"/wt/a": ["x.py"]}, "R", "/wt/a", "demo"),
                      ship.build_audit_spec(self.PLAN, {"/wt/a": ["x.py"]}, "R", "/wt/a", "demo",
                                            previous_blocking=["BLOCKING: x"])):
-            self.assertIn("do the five-axis review yourself", spec)
+            self.assertIn("Do the five-axis review yourself", spec)
             self.assertIn("Never ask the gate for a reviewer", spec)
+            self.assertNotIn("code-reviewer", spec)
         with open(os.path.join(os.path.dirname(__file__), "..", "plugins", "rein", "skills",
                                "rein-audit", "SKILL.md")) as fh:
-            skill = fh.read()
-        self.assertIn("review the\n   five axes yourself", skill)
+            skill = " ".join(fh.read().split())
+        self.assertIn("Review the five axes yourself", skill)
+        self.assertNotIn("code-reviewer", skill)
 
     def test_audit_spec_names_every_worktree_and_the_exact_record_command(self):
         spec = ship.build_audit_spec(self.PLAN, {"/wt/a": ["x.py"], "/wt/b": ["y.py"]}, "REVIEWER",
@@ -1942,7 +1944,7 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual(first, empty)
         spec = ship.build_audit_spec(self.PLAN, {"/wt/a": ["x.py"]}, "R", "/wt/a", "demo",
                                      previous_blocking=["BLOCKING: x.py leaks", "BLOCKING: y.py crashes"])
-        self.assertIn("This is a re-audit after a fix round. Verify ONLY that each finding below is fixed. "
+        self.assertIn("This is a re-audit after a fix round. Verify only that each finding below is fixed. "
                       "Report as BLOCKING only (a) a finding below that is not fixed, or (b) a defect the fix "
                       "commits introduced that breaks the change. Everything else is IMPORTANT or SUGGESTION "
                       "\u2014 do not re-audit the whole change.", spec)
@@ -1983,7 +1985,8 @@ class TestSpecs(unittest.TestCase):
 
     def test_task_spec_tells_the_worker_to_commit_but_never_push(self):
         spec = ship.build_task_spec(self.task(), self.PLAN)
-        self.assertIn("Commit your work on this worktree's branch when your checks pass. Never push.", spec)
+        self.assertIn("Commit your work on this worktree's branch when your checks pass.", spec)
+        self.assertIn("Never push, merge, open a pull request or deploy.", spec)
 
 
 class TestCli(unittest.TestCase):

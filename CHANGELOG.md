@@ -1,6 +1,40 @@
 # Changelog
 
-## Unreleased
+## 3.3.0
+
+Minimum Effective Structure: *maximize agent autonomy, minimize imposed process, preserve verifiable
+guarantees.* Less instruction, no repeated proof; every deterministic guarantee unchanged. No CLI command,
+flag, exit code, config key or record format changes. Evidence: `docs/research/2026-12-11-mes/`.
+Adoption: `docs/migration-3.3.md`.
+
+### Changed
+
+- **Certify once.** A Ship or Quick auditor whose checkout is still exactly the tree REIN's own pre-audit
+  gate just passed on (same `gate_cache.snapshot`) is told the evidence stands and is not asked to run the
+  same gate again; any change to the tree, a resumed driver, a red gate or a project that demands a
+  rendered verification the driver waived keeps the old instruction. Quick reuses its own run only
+  where it is exactly the auditor's gate: no integration handoff, nothing covered by `gate.certifier`, a
+  `commands.test`. A native auditor reads `rein status`
+  first and runs `rein gate` only for what does not stand. `rein-audit` no longer says "every check is
+  run each time: nothing is reused", which contradicted ENTRY's single certification.
+- **The auditor judges the five axes itself.** The mandatory hand-off to an external
+  `agent-skills:code-reviewer` agent is gone (skill, brief and reviewer profile). Independence from the
+  implementer is unchanged and still enforced by `rein review record`; a specialised investigation may
+  be delegated when it pays.
+- **Discover** scales with what could change the decision instead of a fixed eight calls / three
+  minutes, may hand separable read-only searches to native subagents, and keeps a backstop (the user's
+  limit, else report before ~15 minutes or ~20 calls).
+- **Plan** keeps the deterministic `rein plan --gate` check on every invocation and the four BLOCKING
+  classes; the separate model critique pass, the dry run and the second confirmation are gone. A request
+  that already asks for the plan to be written authorizes it. Native work that needs no durable plan
+  uses the host's own planning.
+- **Routing in ENTRY** names no fixed models: delegate to the cheapest authorized model the difficulty and
+  risk allow, honoring the user's choices, `ship.models` and quota brakes. The driver's routing (risk,
+  size, measured quota, provider diversity, `ship.models`) is unchanged.
+- **Resource signal.** Ship workers and auditors are told the real time limit the driver applies
+  (`ship.taskTimeoutMinutes`).
+- Prompt clean-up: boosters (UNCONDITIONAL, bold imperatives) and a duplicated "Never push" removed;
+  ENTRY, README and the plugin README state Minimum Effective Structure.
 
 ### Fixed
 

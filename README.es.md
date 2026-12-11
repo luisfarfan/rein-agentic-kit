@@ -38,6 +38,16 @@ resuelve preguntas que pueden cambiar la solución. Plan organiza requisitos y
 dependencias. Audit incorpora un revisor independiente para cambios sensibles.
 Quick y Ship permiten delegar explícitamente mediante Orca.
 
+**Estructura Mínima Efectiva.** *Máxima autonomía del agente. Mínimo proceso
+impuesto. Garantías verificables.* REIN da al agente objetivos, criterios de
+aceptación e invariantes en lugar de guiones de razonamiento; un paso sólo se
+mantiene si aporta una garantía o un valor medido, y la planificación, delegación
+y gestión de contexto del propio proveedor van primero (Native First). Lo que no
+debe depender del juicio sigue siendo determinista: gates, evidencia ligada al
+árbol, revisión independiente de cambios sensibles, aislamiento por worktree y
+frenos de cuota. Una comprobación que ya pasó sobre el mismo árbol se reutiliza,
+no se repite. Ver [la decisión 3.3](docs/decisions.md#33--minimum-effective-structure).
+
 ## Qué cambia en la práctica
 
 | Problema a resolver | Qué aporta REIN | Qué puedes inspeccionar |

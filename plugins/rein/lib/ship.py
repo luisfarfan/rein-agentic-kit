@@ -32,6 +32,7 @@ import failure_triage as _triage
 import gate as _gate
 import gate_declared as _gate_declared
 import gate_env as _gate_env
+import gate_cache as _gate_cache
 import gate_execution as _execution
 import gate_log as _gate_log
 import gate_run as _gate_run
@@ -70,7 +71,8 @@ _FAILURE_CAP = sd.GATE_FAILURE_CAP
 # The auditor's role, the head of its brief (a quick audit uses it too).
 REVIEWER_PROFILE = (
     "You review completed changes; you do **not** implement.\n\n"
-    "- **Do**: run the mechanical gate first with `" + REIN + " gate`, then the five-axis judgement, then emit a "
+    "- **Do**: make sure the mechanical gate stands for the tree you review (your brief says whether REIN's own "
+    "gate already passed on it; otherwise run `" + REIN + " gate`), then the five-axis judgement, then emit a "
     "verdict with findings and record it with `" + REIN + " review record --base <ref>`. Every finding passed to "
     "`--findings` must be prefixed `BLOCKING:`, `IMPORTANT:`, or `SUGGESTION:` -- `CHANGES_REQUESTED` "
     "requires at least one `BLOCKING` finding, `APPROVED` tolerates none; an untagged or "
@@ -78,10 +80,11 @@ REVIEWER_PROFILE = (
     "- **Don't**: implement tasks, tick checkboxes, or fix your own findings.\n"
     "- **Key rules**: never review your own implementation -- you must be a different session than the "
     "implementer, and the record command refuses `implementer` as the actor. An `APPROVED` verdict "
-    "requires the mechanical part green and is valid **only for the exact state reviewed** and, recorded "
+    "requires the mechanical evidence to stand (a red check your change causes is a BLOCKING finding) and is valid "
+    "**only for the exact state reviewed** and, recorded "
     "with `--base`, the files changed since it: if the code changes afterwards the review is stale and "
     "must be re-run (`" + REIN + " review check` enforces this). "
-    "Re-review loops are bounded at 2 rounds."
+    "Re-review loops are bounded (by default 2 rounds; the driver keeps the count)."
 )
 
 # How a worker asks the owner. The driver is a program, not an agent: Orca answers a worker whose
@@ -205,10 +208,19 @@ def _verification_line_text(entry: dict) -> str:
     return raw
 
 
+def time_limit_line(minutes) -> str:
+    """The real time limit the driver applies (`ship.taskTimeoutMinutes`), said to the agent it limits."""
+    if not isinstance(minutes, (int, float)) or isinstance(minutes, bool) or minutes <= 0:
+        return ""
+    return ("Time: after %g minutes on this the driver asks the owner whether to retry or skip it. If the work "
+            "cannot fit, say so early rather than rushing it." % minutes)
+
+
 def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowed_config: list = (),
-                    project_brief: list = ()) -> str:
+                    project_brief: list = (), time_limit_minutes: float = 0) -> str:
     """`project_brief` (project_brief.render) is the standing section every dispatch carries; empty
-    when the project declares nothing, and then the text is what it always was."""
+    when the project declares nothing, and then the text is what it always was. `time_limit_minutes`
+    (the driver's task timeout) is said to the worker when positive."""
     entry = next((t for t in plan.get("tasks") or [] if t.get("id") == task.id), {})
     lines = [WORKER_PREAMBLE, ""] + (list(project_brief) + [""] if project_brief else [])
     lines.append("Task %s: %s" % (task.id, entry.get("title") or task.id))
@@ -253,8 +265,10 @@ def build_task_spec(task: ss.TaskState, plan: dict, env_lines: list = (), allowe
     elif task.last_failure and task.last_failure != findings:
         # Also after the owner's "retry", which resets the attempts: a fresh worker must not start blind.
         lines += ["", "The previous attempt failed this check; fix it:", task.last_failure]
+    if time_limit_line(time_limit_minutes):
+        lines += ["", time_limit_line(time_limit_minutes)]
     lines += ["", "Edit only the %s repository." % task.repo,
-              "Commit your work on this worktree's branch when your checks pass. Never push.",
+              "Commit your work on this worktree's branch when your checks pass.",
               "Leave nothing uncommitted: new files included, or delete what is not part of the task.",
               "Never push, merge, open a pull request or deploy."]
     lines += GUARDRAILS
@@ -314,7 +328,7 @@ GUARDRAILS = [
 
 
 REAUDIT_SCOPE = (
-    "This is a re-audit after a fix round. Verify ONLY that each finding below is fixed. "
+    "This is a re-audit after a fix round. Verify only that each finding below is fixed. "
     "Report as BLOCKING only (a) a finding below that is not fixed, or (b) a defect the fix "
     "commits introduced that breaks the change. Everything else is IMPORTANT or SUGGESTION "
     "\u2014 do not re-audit the whole change."
@@ -323,9 +337,25 @@ REAUDIT_SCOPE = (
 
 AUDIT_SKILL = os.path.join(PLUGIN, "skills", "rein-audit", "SKILL.md")
 
-INLINE_REVIEW = ("If you cannot launch the code-reviewer agent (Codex, Antigravity and other non-Claude "
-                 "auditors cannot), do the five-axis review yourself: correctness, readability, "
-                 "architecture, security, performance. Never ask the gate for a reviewer.")
+# The auditor is the independent reviewer: it judges the five axes itself. A specialised look (a security
+# or concurrency deep-dive) may be delegated when it pays; no other reviewer is required or asked for.
+INLINE_REVIEW = ("Do the five-axis review yourself: correctness, readability, architecture, security, "
+                 "performance. Delegate a specialised investigation only when it pays. Never ask the gate "
+                 "for a reviewer.")
+
+# Said when REIN's own gate passed on the exact tree the auditor reviews: running it again proves nothing new.
+GATE_STANDS = ("Mechanical checks: REIN's gate passed on this exact tree just before this audit (tree %s): do not "
+               "run it again. Run a single test only to confirm or reproduce a finding. If the tree is not that "
+               "one any more, run `%s` -- not the test, lint or typecheck commands themselves, and never with "
+               "a shorter --timeout.")
+
+
+def gate_stands(path: str, judged: str) -> bool:
+    """REIN's gate passed on `judged` and `path`'s tree is still exactly that one (gate_cache.snapshot)."""
+    if not judged:
+        return False
+    snap = _gate_cache.snapshot(path)
+    return bool(snap and snap.get("state") == judged)
 
 
 def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
@@ -333,7 +363,7 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
                      fix_commits: dict = None, env_lines: dict = None, gate_commands: dict = None,
                      owner_decisions: list = (), deferred_unrun: dict = None,
                      certification_deferred: dict = None, audit_base: str = "", project_briefs: dict = None,
-                     reviewer: str = "") -> str:
+                     reviewer: str = "", gated_trees: dict = None, time_limit_minutes: float = 0) -> str:
     """The auditor's brief. The verdict is recorded in the audit worktree, never the plan repo.
 
     `project_briefs` maps a checkout path to its standing project brief (project_brief.render).
@@ -343,6 +373,10 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
 
     `audit_base` (a commit or ref the audit worktree's change started from) goes into the record
     command as `--base`, so the record covers every file that changed since it.
+
+    `gated_trees` maps a checkout path to the tree identity REIN's own gate just passed on, with the same
+    checks the auditor's gate command runs. Where the checkout is still that tree, the brief says the
+    evidence stands instead of asking for the same run again.
 
     With `previous_blocking` it is a re-audit: only those findings are verified."""
     lines = [reviewer_profile.strip(), ""]
@@ -370,6 +404,8 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
             lines.append("Owned by the certification of %s and not run here (not passed yet): %s."
                          % (repo, " ; ".join(commands)))
     lines.append(INLINE_REVIEW)
+    if time_limit_line(time_limit_minutes):
+        lines.append(time_limit_line(time_limit_minutes))
     # Not every auditor has Claude's skill loader (Codex, Antigravity): the skill is a plain file.
     lines.append("The rein-audit skill is the file %s: read it and follow its steps "
                  "(no skill loader is needed)." % AUDIT_SKILL)
@@ -379,7 +415,10 @@ def build_audit_spec(plan: dict, changed: dict, reviewer_profile: str,
         if (env_lines or {}).get(path):
             lines.append("  " + env_instruction(env_lines[path]))
         lines += ["  " + line for line in (project_briefs or {}).get(path) or []]
-        if (gate_commands or {}).get(path):
+        judged = (gated_trees or {}).get(path, "")
+        if (gate_commands or {}).get(path) and gate_stands(path, judged):
+            lines.append("  " + GATE_STANDS % (judged[:12], gate_commands[path]))
+        elif (gate_commands or {}).get(path):
             lines.append("  Mechanical checks: run `%s` -- not the test, lint or typecheck commands "
                          "themselves, and never with a shorter --timeout." % gate_commands[path])
         # Files outside the audit worktree are listed absolute, so --files can name them.
@@ -429,6 +468,16 @@ def audit_gate_command(path: str, repo: str = "", env_root: str = "", *, task_ba
     if task_base:
         argv += ["--tier", "task", "--base", task_base, "--defer-full-test"]
     return shlex.join(argv)
+
+
+def renders_nothing(path: str) -> bool:
+    """The checkout's project demands no rendered verification, so the driver's `--no-render` full gate
+    runs exactly what the auditor's `rein gate` would."""
+    try:
+        policy = _detect.resolve(path, facts=False).get("verifyPolicy") or {}
+    except Exception:  # an unreadable config proves nothing: the auditor runs its gate
+        return False
+    return isinstance(policy, dict) and policy.get("mode") in (None, "", "unit")
 
 
 def head_sha(path: str) -> str:
@@ -1657,7 +1706,8 @@ class _Driver:
             task.verification = fix_verification(task, self.plan, self.state, path, resolved,
                                                  (getattr(self, "ctx", None) or {}).get("default_repo", ""))
         spec = build_task_spec(task, self.plan, self.env_lines(task.repo), self.task_allowed_config(task),
-                               self.project_brief(task.repo))
+                               self.project_brief(task.repo),
+                               time_limit_minutes=getattr(self.cfg, "task_timeout_minutes", 0))
         entry = next((t for t in self.plan.get("tasks") or [] if t["id"] == task.id), {})
         deps = self.orca_deps(task)
         task.orca_task_id = oc.task_id_of(self.client.task_create(
@@ -2043,6 +2093,13 @@ class _Driver:
         log, change = self.gate_log_path(), getattr(self, "change", "")
         recheck, env = tuple(getattr(a, "recheck", ()) or ()), self.worktree_env(a.repo, path)
         options = {"tier": "full"}
+        # Kept in memory only: a resumed driver has none, and its auditor runs the gate itself.
+        trees = self.__dict__.setdefault("gated_trees", {})
+        # Only the latest gate of a checkout may record: a superseded job landing late must not.
+        latest, mine = self.__dict__.setdefault("gate_generation", {}), object()
+        if path:
+            trees.pop(path, None)
+            latest[path] = mine
         handoff, owned = "", False
         # Read from the state, not only from the action: a gate restarted after a kill (resume) or by
         # an action without them must still run, or hand on, what the repo's tasks deferred.
@@ -2099,6 +2156,11 @@ class _Driver:
             if owned and deferred and code == 0:
                 say("%s deferred to the integration's certification (gate.certifier), not run here and "
                     "not passed: %s" % (repo, "; ".join(deferred)))
+            # The auditor's gate command runs these same checks (scoped by the certifier), or the full gate,
+            # which this one is unless the project demands a rendered verification this run waived.
+            if (code == 0 and summary.get("treeState") and latest.get(path) is mine
+                    and (owned or renders_nothing(path))):
+                trees[path] = summary["treeState"]
             if log:
                 entry = dict(summary, kind="repo", change=change, repo=repo, worktree=path, exit=code)
                 entry.setdefault("tier", options["tier"])
@@ -2409,7 +2471,8 @@ class _Driver:
                                 certification_deferred=getattr(self.state, "certification_deferred", None),
                                 audit_base=audit_base,
                                 project_briefs={p: self.project_brief(repo_of.get(p, "")) for p in self.changed_by_wt},
-                                reviewer=token)
+                                reviewer=token, gated_trees=getattr(self, "gated_trees", None),
+                                time_limit_minutes=getattr(self.cfg, "task_timeout_minutes", 0))
         try:
             task_id = oc.task_id_of(self.client.task_create(
                 spec, "%s audit round %d" % (self.change, self.state.audit_rounds + 1), []))

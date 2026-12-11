@@ -620,8 +620,11 @@ def _main_checkout(workspace: str) -> str:
 def _audit(workspace: str, record: dict, changed: list, limits: dict, client: OrcaClient,
            clock: Callable[[], float], say: Callable[[str], None], accept_outside: bool = False,
            brake_percent: float = 90.0, task_base: str = "", models: dict | None = None,
-           strict: bool = False) -> int:
-    """One audit round over `changed`; the exit code of `done` (0 approved)."""
+           strict: bool = False, gated_tree: str = "") -> int:
+    """One audit round over `changed`; the exit code of `done` (0 approved).
+
+    `gated_tree`: the tree identity `done`'s own certification checks just passed on, when they cover
+    what the auditor's gate command runs; the brief then says that evidence stands."""
     name = os.path.basename(workspace)
     change = "quick-" + name
     rounds = int(record.get("audit_rounds") or 0)
@@ -644,7 +647,7 @@ def _audit(workspace: str, record: dict, changed: list, limits: dict, client: Or
         env_lines={workspace: _gate_env.export_lines(_gate_env.for_worktree(workspace, repo=repo))},
         gate_commands={workspace: ship.audit_gate_command(workspace, repo, task_base=task_base, change=change)},
         owner_decisions=quick.owner_decisions(record), audit_base=str(record.get("base_sha") or ""),
-        reviewer=token)
+        reviewer=token, gated_trees={workspace: gated_tree} if gated_tree else None)
     # The auditor is a reviewer: it must not write outside its worktree or edit protected config.
     # Looked at now, compared when it ends (an APPROVED recorded after a breach is never green).
     guard_before = _audit_snapshot(workspace, record, _detect.resolve(workspace, facts=False))
@@ -1047,6 +1050,12 @@ def _done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=ver
         limits = quota.checked_limits({})  # unusable observations cannot authorize an audit
     try:
         options = {"task_base": handoff_base} if handoff_base else {}
+        # Only where `done`'s run is exactly the auditor's gate: no handoff (the auditor then runs the full
+        # gate, not a task tier that ignores the certifier's `covers`), nothing left to a certifier, a test
+        # command (without one `rein gate` is SETUP while `done` is green) and no render demand.
+        if (report.get("treeState") and not handoff_base and not planned.get("covered")
+                and str(commands.get("test") or "").strip() and ship.renders_nothing(workspace)):
+            options["gated_tree"] = report["treeState"]
         status = _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
                         brake_percent=cfg.brake_percent, models=policy.models,
                         strict=policy.require_reported_model, **options)
