@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "plugins", "rein", "lib"))
@@ -115,6 +116,56 @@ class RepoGateRecordsTheJudgedTree(_Repo):
         class A:
             repo, recheck, deferred = "r", (), ()
         return A()
+
+    def test_a_project_that_demands_a_render_records_nothing(self):
+        with open(os.path.join(self.path, "flow.config.json"), "w") as fh:
+            json.dump({"stack": "python", "commands": {"test": "true"}, "verify": {"mode": "rendered"}}, fh)
+        _git(self.path, "add", ".")
+        _git(self.path, "commit", "-qm", "rendered")
+        drv, _ = self._driver(0)
+        drv.repo_gate_job(self._action())()
+        self.assertEqual(drv.gated_trees, {})
+
+    def test_a_certifier_owned_scoped_gate_records_even_when_rendered(self):
+        # The scoped gate and the auditor's audit_gate_command run the same task tier: render plays no part.
+        with open(os.path.join(self.path, "flow.config.json"), "w") as fh:
+            json.dump({"stack": "python", "commands": {"test": "true"}, "verify": {"mode": "rendered"}}, fh)
+        _git(self.path, "add", ".")
+        _git(self.path, "commit", "-qm", "rendered")
+        drv, tree = self._driver(0)
+        drv.state.integration_bases = {}
+        drv.base_resolution = lambda repo: ("main", "")
+        seen = {}
+
+        def runner(*a, **k):
+            seen.update(k)
+            return 0, json.dumps({"report": {"results": {}, "treeState": tree}})
+        drv.gate_runner = runner
+        with mock.patch.object(ship._ready, "resolve", return_value=(("sh", "q.sh"), "")), \
+                mock.patch.object(ship._ready, "base_commit", return_value="abc123"):
+            drv.repo_gate_job(self._action())()
+        self.assertEqual(seen.get("tier"), "task")
+        self.assertEqual(drv.gated_trees, {self.path: tree})
+
+    def test_a_recheck_clears_and_records_nothing(self):
+        drv, tree = self._driver(0)
+        drv.repo_gate_job(self._action())()
+        self.assertEqual(drv.gated_trees, {self.path: tree})
+        action = self._action()
+        action.recheck = ("tests.test_x",)
+        with mock.patch.object(ship, "recheck_alone", return_value=(0, "ok")):
+            drv.repo_gate_job(action)()
+        self.assertEqual(drv.gated_trees, {})
+
+    def test_a_superseded_job_landing_late_records_nothing(self):
+        drv, tree = self._driver(0)
+        stale = drv.repo_gate_job(self._action())
+        drv.gate_runner = lambda *a, **k: (1, json.dumps({"report": {"results": {}, "treeState": tree}}))
+        fresh = drv.repo_gate_job(self._action())
+        fresh()
+        drv.gate_runner = lambda *a, **k: (0, json.dumps({"report": {"results": {}, "treeState": tree}}))
+        stale()
+        self.assertEqual(drv.gated_trees, {})
 
     def test_green_gate_records_the_tree_and_red_forgets_it(self):
         drv, tree = self._driver(0)

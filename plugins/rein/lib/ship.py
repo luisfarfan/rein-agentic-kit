@@ -2095,8 +2095,11 @@ class _Driver:
         options = {"tier": "full"}
         # Kept in memory only: a resumed driver has none, and its auditor runs the gate itself.
         trees = self.__dict__.setdefault("gated_trees", {})
+        # Only the latest gate of a checkout may record: a superseded job landing late must not.
+        latest, mine = self.__dict__.setdefault("gate_generation", {}), object()
         if path:
             trees.pop(path, None)
+            latest[path] = mine
         handoff, owned = "", False
         # Read from the state, not only from the action: a gate restarted after a kill (resume) or by
         # an action without them must still run, or hand on, what the repo's tasks deferred.
@@ -2155,7 +2158,8 @@ class _Driver:
                     "not passed: %s" % (repo, "; ".join(deferred)))
             # The auditor's gate command runs these same checks (scoped by the certifier), or the full gate,
             # which this one is unless the project demands a rendered verification this run waived.
-            if code == 0 and summary.get("treeState") and (owned or renders_nothing(path)):
+            if (code == 0 and summary.get("treeState") and latest.get(path) is mine
+                    and (owned or renders_nothing(path))):
                 trees[path] = summary["treeState"]
             if log:
                 entry = dict(summary, kind="repo", change=change, repo=repo, worktree=path, exit=code)

@@ -1050,9 +1050,11 @@ def _done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=ver
         limits = quota.checked_limits({})  # unusable observations cannot authorize an audit
     try:
         options = {"task_base": handoff_base} if handoff_base else {}
-        # The checks above are the certification's (a superset of the auditor's scoped gate); without a
-        # handoff the auditor's gate is the full one, the same unless the project demands a render.
-        if report.get("treeState") and (handoff_base or ship.renders_nothing(workspace)):
+        # Only where `done`'s run is exactly the auditor's gate: no handoff (the auditor then runs the full
+        # gate, not a task tier that ignores the certifier's `covers`), nothing left to a certifier, a test
+        # command (without one `rein gate` is SETUP while `done` is green) and no render demand.
+        if (report.get("treeState") and not handoff_base and not planned.get("covered")
+                and str(commands.get("test") or "").strip() and ship.renders_nothing(workspace)):
             options["gated_tree"] = report["treeState"]
         status = _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
                         brake_percent=cfg.brake_percent, models=policy.models,

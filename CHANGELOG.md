@@ -12,7 +12,9 @@ Adoption: `docs/migration-3.3.md`.
 - **Certify once.** A Ship or Quick auditor whose checkout is still exactly the tree REIN's own pre-audit
   gate just passed on (same `gate_cache.snapshot`) is told the evidence stands and is not asked to run the
   same gate again; any change to the tree, a resumed driver, a red gate or a project that demands a
-  rendered verification the driver waived keeps the old instruction. A native auditor reads `rein status`
+  rendered verification the driver waived keeps the old instruction. Quick reuses its own run only
+  where it is exactly the auditor's gate: no integration handoff, nothing covered by `gate.certifier`, a
+  `commands.test`. A native auditor reads `rein status`
   first and runs `rein gate` only for what does not stand. `rein-audit` no longer says "every check is
   run each time: nothing is reused", which contradicted ENTRY's single certification.
 - **The auditor judges the five axes itself.** The mandatory hand-off to an external

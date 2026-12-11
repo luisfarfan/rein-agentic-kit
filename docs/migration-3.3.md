@@ -10,6 +10,7 @@ ship state, a review episode or a gate log written by 3.2 is read by 3.3 unchang
 | --- | --- | --- |
 | Ship/Quick auditor, tree unchanged since REIN's pre-audit gate | Runs the same gate again | Told the evidence stands; runs single tests only to confirm a finding |
 | Same, tree changed / driver resumed / gate red / render waived | Runs the gate | Runs the gate (unchanged) |
+| Quick with a handoff, a `gate.certifier` or no `commands.test` | Runs the gate | Runs the gate (unchanged): `done`'s run is not the auditor's gate there |
 | Native auditor | Runs every check, "nothing is reused" | Reads `rein status`; runs `rein gate` only for what does not stand |
 | Five-axis judgement | Delegated to `agent-skills:code-reviewer`, else inline | The auditor does it; may delegate a specialised investigation |
 | Discover | ≤ 8 calls / 3 minutes, no delegation | Proportional; read-only subagents allowed; backstop ~15 min / ~20 calls or the user's limit |
