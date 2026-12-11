@@ -68,7 +68,7 @@ Usage: `/rein:rein-audit [change-name]`
 `rein review check --change <name> [--base <current base>]` re-hashes the declared files: an `APPROVED`
 is valid only for the exact code reviewed. It fails for a file changed since the base and never
 reviewed, or when a moved base touched a reviewed file or the plan's `Paths`. An episode with no base
-never approves. Run it before merging or archiving. **Exit 126** means the files that need review cannot
+never approves ("the episode records no base ... re-record it"). Run it before merging or archiving. **Exit 126** means the files that need review cannot
 be determined (unknown ref, shallow history, several merge bases): neither stale nor approved; fix the
 ref and re-run, and report no approval meanwhile. Do not modify product code during a review: it would
 make your own verdict stale.
