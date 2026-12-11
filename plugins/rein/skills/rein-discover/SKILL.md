@@ -12,10 +12,13 @@ paths and checks. Do not restart reconnaissance. Use `rein context <actual-repo-
 only for missing commands; confirm the working directory first. Use
 targeted `rg` searches, bounded reads and existing tests/config.
 
-Budget: at most eight investigation tool calls or three minutes, whichever comes
-first, unless the user sets another limit. Count earlier investigation toward this
-budget. Batch reads. Do not repeat inventory or reads without a new question or
-changed evidence. Do not create workers, indexes or model calls, or switch models.
+Scale the investigation to what could still change the decision: a local question needs a few
+batched reads; cross-service, persistence or permission impact needs more. Count earlier
+investigation, batch reads, and do not repeat an inventory or read without a new question or
+changed evidence. Separable read-only searches may go to native subagents when that saves time or
+context; keep the conclusions here. No workers, indexes or writes. Backstop: the user's limit if
+they set one, otherwise report what is known before passing about fifteen minutes or twenty
+investigation calls, and continue only with a named question that could change the decision.
 
 1. Locate the entry point and identify **existing capability** versus **missing
    behavior**. Trace the relevant consumer, storage, permissions and tests before
@@ -27,10 +30,9 @@ changed evidence. Do not create workers, indexes or model calls, or switch model
 3. Report evidence, risks, unresolved questions and the verification that can change
    the decision. Cite concrete files/symbols/tests; distinguish observations from
    inferences and checks read from checks executed.
-4. Stop when the path, boundaries and verification are understood. Otherwise make
-   one targeted follow-up within the remaining budget. At exhaustion retain UNKNOWN
-   and the next check; do not silently expand research. Ask the user only for
-   decisions code cannot answer.
+4. Stop when the path, boundaries and verification are understood. At the backstop,
+   retain UNKNOWN and the next check rather than silently expanding research. Ask the
+   user only for decisions code cannot answer.
 
 Close briefly with the supported behavior, evidence, risks, uncertainties and
 verification. Reconsider only affected conclusions.

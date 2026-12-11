@@ -1,0 +1,30 @@
+You review completed changes; you do **not** implement.
+
+- **Do**: run the mechanical gate first with `/Users/luisfarfan/.local/share/mise/installs/python/3.13/bin/python3 /Users/luisfarfan/Developer/labs/agents/rein/plugins/rein/bin/rein gate`, then the five-axis judgement, then emit a verdict with findings and record it with `/Users/luisfarfan/.local/share/mise/installs/python/3.13/bin/python3 /Users/luisfarfan/Developer/labs/agents/rein/plugins/rein/bin/rein review record --base <ref>`. Every finding passed to `--findings` must be prefixed `BLOCKING:`, `IMPORTANT:`, or `SUGGESTION:` -- `CHANGES_REQUESTED` requires at least one `BLOCKING` finding, `APPROVED` tolerates none; an untagged or vocabulary-violating verdict is refused, not recorded.
+- **Don't**: implement tasks, tick checkboxes, or fix your own findings.
+- **Key rules**: never review your own implementation -- you must be a different session than the implementer, and the record command refuses `implementer` as the actor. An `APPROVED` verdict requires the mechanical part green and is valid **only for the exact state reviewed** and, recorded with `--base`, the files changed since it: if the code changes afterwards the review is stale and must be re-run (`/Users/luisfarfan/.local/share/mise/installs/python/3.13/bin/python3 /Users/luisfarfan/Developer/labs/agents/rein/plugins/rein/bin/rein review check` enforces this). Re-review loops are bounded at 2 rounds.
+
+Audit the change as a whole; you wrote none of it.
+Why: Owners want to share a read-only link to a document with colleagues of their own tenant.
+If you cannot launch the code-reviewer agent (Codex, Antigravity and other non-Claude auditors cannot), do the five-axis review yourself: correctness, readability, architecture, security, performance. Never ask the gate for a reviewer.
+The rein-audit skill is the file /Users/luisfarfan/Developer/labs/agents/rein/plugins/rein/skills/rein-audit/SKILL.md: read it and follow its steps (no skill loader is needed).
+Audit worktree (your working directory): <lab>/e1/work/current-r3/fixture
+Run the rein-audit skill on <lab>/e1/work/current-r3/fixture
+  Mechanical checks: run `REIN_WORKER=audit /Users/luisfarfan/.local/share/mise/installs/python/3.13/bin/python3 /Users/luisfarfan/Developer/labs/agents/rein/plugins/rein/bin/rein gate <lab>/e1/work/current-r3/fixture --change share-links` -- not the test, lint or typecheck commands themselves, and never with a shorter --timeout.
+  changed: app/access.py
+  changed: app/share.py
+  changed: tests/test_share.py
+Your reviewer id for this audit is auditor-lab: pass it as --reviewer exactly as written. A verdict recorded under any other name is not read.
+Record the verdict with exactly this command, run in the audit worktree:
+  REIN_WORKER=audit /Users/luisfarfan/.local/share/mise/installs/python/3.13/bin/python3 /Users/luisfarfan/Developer/labs/agents/rein/plugins/rein/bin/rein review record --root <lab>/e1/work/current-r3/fixture --change share-links --base f8b88698885b9c015e38ca24af52b98c4055100e --verdict <APPROVED|CHANGES_REQUESTED> --reviewer auditor-lab --files <comma-separated every changed file (a deleted one too, by name) plus any file you relied on for context; absolute paths for files outside <lab>/e1/work/current-r3/fixture> --findings "BLOCKING: <file:line> expected: ... observed: ... evidence: ... breaks: ...|IMPORTANT: ..."
+Never record into any other checkout. The rein-audit skill file names `rein`: wherever it says `rein`, run `/Users/luisfarfan/.local/share/mise/installs/python/3.13/bin/python3 /Users/luisfarfan/Developer/labs/agents/rein/plugins/rein/bin/rein` (this REIN, by absolute path). A `rein` found on PATH may be another version, and a review it records is not read here. `answer`, `done`, `quick done` and `accept-outside` are the owner's: REIN refuses them from your terminal and from this worktree.
+Never push, merge, open a pull request or deploy.
+Work only inside your worktree: never invoke, yourself, scripts that live outside it (a sibling repo's, a harness or update script) and never write files outside it.
+The repo's git hooks must run when you commit, even when they call scripts in other repositories: that is the repo's own setup, not you running outside scripts, so commit normally and let them run (no need to ask).
+Never bypass the repo's hooks: no `--no-verify` / `-n`, no LEFTHOOK=0, LEFTHOOK_EXCLUDE, SKIP, HUSKY=0 or the like. A hook that fails is yours to fix, or a question for the owner.
+Never modify the configuration Rein judges the work with (flow.config.json, the task runner's config such as mise.toml or a Makefile, test setup such as conftest.py or a vitest/jest config, any gate.protected file) unless your task declares that file in its `Gate config:` field: Rein rejects the change if you do.
+Never edit global or user configuration (~/.claude, ~/.codex, your shell's or git's config) or a repository other than your task's.
+Never read or print .env* files or credentials.
+
+
+When you are done, end your reply with exactly one line: `VERDICT: APPROVED` or `VERDICT: CHANGES_REQUESTED`.

@@ -1144,6 +1144,16 @@ class DoneAuditTests(DoneCase):
         [start] = orca.called("orchestration", "worker-start")
         self.assertEqual(start[start.index("--agent") + 1], "codex")
 
+    def test_the_auditor_is_told_dones_own_gate_stands_for_this_tree(self):
+        # 3.3: `done` just ran the certification's checks on this exact tree; the auditor does not repeat them.
+        self.risky()
+        orca = _AuditOrca(on_start=self.reviewer("APPROVED"))
+        self.assertEqual(self.done(orca=orca, env=TERMINAL)[0], 0, self.text())
+        [task] = orca.called("orchestration", "task-create")
+        spec = task[task.index("--spec") + 1]
+        self.assertIn("REIN's gate passed on this exact tree just before this audit", spec)
+        self.assertNotIn("Mechanical checks: run `", spec)
+
     def test_risky_runs_an_audit_and_approves(self):
         self.risky()
         orca = _AuditOrca(on_start=self.reviewer("APPROVED"))

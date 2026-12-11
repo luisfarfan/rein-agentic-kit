@@ -30,9 +30,8 @@ scope, gates, guard checks, review independence, or authorization.
   configured default, a Claude Code subagent runs on the main session's model. Use
   agent definitions the project already has; REIN ships none. Concurrent editors each
   need their own worktree.
-- Audit requires a session independent of the implementer. The fallback to
-  reviewing the five axes yourself applies to that independent reviewer session.
-  No missing Claude reviewer plugin permits self-approval. Record verdicts with
+- Audit requires a session independent of the implementer; that reviewer judges
+  the five axes itself. Record verdicts with
   `rein review record --base <ref>`: an `APPROVED` without `--base` never counts.
 - `rein status` (read-only; exit 0 the evidence stands, 1 missing or stale, 126 undeterminable)
   says what evidence stands for the current tree and where each piece comes from.

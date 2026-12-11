@@ -223,3 +223,28 @@ backlog, Linear intake, `rein-setup`/`rein-ping` and the `rein-apply`/`step`/`st
 **Kept, against the spec:** the flat `tasks.md` plan source. Rein plans itself with it and
 `parse_tasks_md` is shared with openspec, so removing it saved ~10 lines and cost the dogfood.
 
+
+---
+
+## 3.3 — Minimum Effective Structure
+
+**Decided 2026-12-11.** Evidence: [`research/2026-12-11-mes/RESULTS.md`](research/2026-12-11-mes/RESULTS.md).
+Adoption: [`migration-3.3.md`](migration-3.3.md).
+
+*Maximize agent autonomy. Minimize imposed process. Preserve verifiable guarantees.* A complement to
+Native First, not a skill, phase or layer: instructions state goals, acceptance criteria and invariants;
+a step stays only when it buys a guarantee or measured value; what must not depend on judgement stays in
+deterministic code (gates, tree identity, review binding, isolation, brakes) and is never relaxed to save
+tokens.
+
+Applied: certify once (an auditor is not asked to repeat a gate REIN just passed on the identical tree;
+native auditors read `rein status` first), the auditor judges the five axes itself, Discover is
+proportional with a backstop, Plan keeps only the deterministic check and one authorization, ENTRY routes
+by authorized capability instead of fixed model names, workers see their real time limit. Measured: the
+auditor's repeated suite run went 3 → 0 with the defect still found 3/3; plan runs that stopped to re-ask
+despite authorization went 2/3 → 0/3.
+
+**Not done, on purpose:** Ship stays one worker per task (no evidence that per-Unit dispatch helps, and it
+touches recovery and lanes); the driver's model routing is unchanged (already adaptive and owner-
+configurable); no result cache in REIN (reuse of a check across trees is FORJEN's evidence key, not
+REIN's).

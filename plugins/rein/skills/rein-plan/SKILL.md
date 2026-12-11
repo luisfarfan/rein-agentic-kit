@@ -1,6 +1,6 @@
 ---
 name: rein-plan
-description: "Codex: $rein:rein-plan. Plan a change into verifiable tasks (criteria, Repo, dependencies, a runnable verification each), confirmed before anything is written. Never implements. Use for uncertain or multi-requirement work, when asked to plan or break it down, or on /rein:rein-plan."
+description: "Codex: $rein:rein-plan. Plan a change into verifiable tasks (criteria, Repo, dependencies, a runnable verification each), written once the owner authorizes it. Never implements. Use for uncertain or multi-requirement work, when asked to plan or break it down, or on /rein:rein-plan."
 license: MIT
 ---
 
@@ -8,7 +8,7 @@ Read [provider setup](PROVIDERS.md) once when using REIN in this session.
 
 # /rein:rein-plan
 
-The **planner** role. **Never implements, never ticks a checkbox.**
+The planner role: it never implements and never ticks a checkbox.
 
 Usage: `/rein:rein-plan <change-name> [description]`
 
@@ -59,25 +59,24 @@ Usage: `/rein:rein-plan <change-name> [description]`
 
    Gate config or test setup changes (flow.config.json, runner files, conftest.py) need
    `Gate config: <path>`. Decisions only where a worker could reverse a choice unnoticed.
-5. **Critique the draft before it is shown or written.** UNCONDITIONAL: every invocation, never
-   behind a flag, never only when the user asks for it.
-   a. Save the draft to a scratch file (`mktemp`) and run `rein plan --gate --plan <file> --root <plan root>`.
-      Exit 1 means a BLOCKING finding; show `IMPORTANT` ones and any `warnings` to the owner.
-   b. Critique every task yourself against the two classes no command can decide:
-      a criterion no command can check; a criterion that contradicts a stated decision.
-      With (a)'s two, a verification that cannot mechanically confirm the criteria it is attached to
-      and a dependency that is circular or names a task that does not exist, these are the ONLY
-      four BLOCKING classes. Style and wording are SUGGESTIONS, never a stop.
-   c. If the critique cannot run (no critique agent is available, it times out, or its response is
-      malformed) do NOT skip it silently and do NOT hard-stop: write the plan anyway, naming the
-      failure beside it.
-   d. Fix BLOCKING findings first; never dry-run or write with one open.
-6. **Dry run.** Tasks in dependency order with `Repo:`, verification, review gate, target path.
-7. **Ask for explicit confirmation** unless already given. Never write without it.
-8. On confirmation, write it to the step 3 location, then re-parse it from the plan's repo:
-   `rein plan <root> --change <c>`; fix any cycle (`unresolvableDeps`).
-9. Stop. Recommend native work, or `/rein-ship <change>` (`/rein:rein-ship` namespaced) if
+5. **Check the draft before it is written**, every invocation: save it to a scratch file (`mktemp`)
+   and run `rein plan --gate --plan <file> --root <plan root>`. Exit 1 is a BLOCKING finding; show
+   `IMPORTANT` ones and any `warnings` to the owner. The command cannot decide two classes; judge
+   them yourself while drafting: a criterion no command can check, and
+   a criterion that contradicts a stated decision. With
+   a verification that cannot mechanically confirm the criteria it is attached to and
+   a dependency that is circular or names a task that does not exist, these four are the only
+   BLOCKING classes; style and wording are suggestions. Fix BLOCKING findings before writing. If the
+   check cannot run, write the plan anyway and name the failure beside it.
+6. Show the plan (tasks in dependency order with `Repo:` and target path) and write it once the owner
+   has authorized it; a request that already asked for the plan to be written is that authorization.
+   Then re-parse it from the plan's repo: `rein plan <root> --change <c>`; fix any cycle
+   (`unresolvableDeps`).
+7. Stop. Recommend native work, or `/rein-ship <change>` (`/rein:rein-ship` namespaced) if
    coordination pays.
+
+When the work will run natively in this session and nobody needs a durable plan (no Ship, no
+handoff, no recovery), the host's own planning is enough: do not write `tasks.md` for it.
 
 ## What makes a task good
 

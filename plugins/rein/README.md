@@ -35,6 +35,11 @@ plugins/rein/
 
 ## Constraints that shaped this
 
+**Minimum Effective Structure.** Maximize agent autonomy, minimize imposed process, preserve
+verifiable guarantees. Skills state goals, criteria and invariants; deterministic code keeps the
+guarantees (gates, tree-bound evidence, review binding, isolation, brakes). A check that passed on
+the exact tree is reused, not repeated.
+
 **Orca is the runtime.** Rein decides (what is ready, what passed, who reviews); Orca runs
 (worktrees, worker terminals, gates, quota). `orca_client.py` is the only place that spawns
 `orca`, so everything else is testable against recorded JSON. Design:
@@ -57,7 +62,7 @@ calls, not arbitrary hook code or absolute executable paths; it is not a sandbox
 
 ## Upgrading
 
-See [Moving from 2.5.2 to 3.0](../../docs/migration-3.0.md).
+See [Moving from 2.5.2 to 3.0](../../docs/migration-3.0.md) and [Adopting 3.3](../../docs/migration-3.3.md).
 
 ## Local development
 
