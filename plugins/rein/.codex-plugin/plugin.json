@@ -1,7 +1,7 @@
 {
   "name": "rein",
   "description": "Shared engineering workflows for Claude Code and Codex, with deterministic gates and Orca execution.",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "author": {
     "name": "Luis Farfan"
   },

@@ -1175,6 +1175,66 @@ class DoneAuditTests(DoneCase):
         self.assertNotIn("REIN's gate passed on this exact tree", spec)
         self.assertIn("Mechanical checks: run `", spec)
 
+    def _spec_of_the_round(self):
+        orca = _AuditOrca()  # the brief is what is judged here, not a verdict
+        _, run, _ = self.done(orca=orca, env=TERMINAL)
+        [task] = orca.called("orchestration", "task-create")
+        return task[task.index("--spec") + 1], run
+
+    def _stacked(self, config):
+        """A quick started from a branch (`--base feature/x`, `--here`): its record's base is that branch's tip,
+        while `rein gate`, given no --base, judges from the older merge base with the integration branch."""
+        self.make_repo(config=config)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")  # as a clone has it
+        self.git("checkout", "-q", "-b", "feature/x")
+        self.write("db/schema.sql", "v2\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "feature")
+        tip = subprocess.run(["git", "-C", self.ws, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        _state.write_record(self.ws, json.dumps(quick.new_record(
+            "proxima-api", self.ws, "feature/x", tip, "claude", "sonnet", "arregla el login", "", 1.0)))
+        self.write("src/auth/login.ts", "v2\n")
+
+    def test_an_area_only_the_auditors_base_reaches_never_says_the_gate_stands(self):
+        self._stacked(dict(CONFIG, gate={"areas": {"db/**": "make migrations"}}))
+        spec, run = self._spec_of_the_round()
+        self.assertEqual(run.slots(), ["lint", "typecheck", "test"])  # `done` judged only its own change
+        self.assertNotIn("REIN's gate passed on this exact tree", spec)
+        self.assertIn("Mechanical checks: run `", spec)
+
+    def test_another_base_that_asks_for_nothing_more_still_reuses(self):
+        self._stacked(CONFIG)
+        self.assertIn("REIN's gate passed on this exact tree", self._spec_of_the_round()[0])
+
+    def test_no_base_the_auditor_can_compute_never_says_the_gate_stands(self):
+        self.risky()
+        self.git("update-ref", "-d", "refs/remotes/origin/develop")  # `rein gate` exits 126 here
+        self.assertNotIn("REIN's gate passed on this exact tree", self._spec_of_the_round()[0])
+
+    def test_a_verification_the_change_deleted_from_the_plan_never_says_the_gate_stands(self):
+        self._deleted_verification("")
+
+    def test_the_plan_is_read_by_the_repo_name_the_auditors_gate_is_given(self):
+        # Orca's display name (`--repo proxima-api`) is not this checkout's directory name (quick-fix).
+        self._deleted_verification("  - Repo: proxima-api\n")
+
+    def _deleted_verification(self, fields):
+        # The bases agree; `rein gate` still owes the line as the base's plan has it.
+        self.make_repo(record=False)
+        plan = "# Change\n- [ ] T001 login\n" + fields + "%s"
+        self.write("tasks.md", plan % "  - Verification [full]: `make e2e`\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "plan")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        base = subprocess.run(["git", "-C", self.ws, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        _state.write_record(self.ws, json.dumps(quick.new_record(
+            "proxima-api", self.ws, "develop", base, "claude", "sonnet", "arregla el login", "", 1.0)))
+        self.write("tasks.md", plan % "")
+        self.write("src/auth/login.ts", "v2\n")
+        spec, run = self._spec_of_the_round()
+        self.assertNotIn("make e2e", [c[1] for c in run.calls])
+        self.assertNotIn("REIN's gate passed on this exact tree", spec)
+
     def test_risky_runs_an_audit_and_approves(self):
         self.risky()
         orca = _AuditOrca(on_start=self.reviewer("APPROVED"))

@@ -47,6 +47,7 @@ import quota
 import ship
 import ship_decide
 import ship_state as _ship_state
+import status as _status
 import verify
 from orca_client import OrcaClient, OrcaError
 from version import VERSION as REIN_VERSION
@@ -863,6 +864,21 @@ def done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, clock: C
     return code
 
 
+def _gate_owes_nothing(workspace: str, change: str, repo: str, tree: str) -> bool:
+    """`rein gate --repo <repo>`, run on `workspace` with no `--base`, would require no check that `tree` has
+    not passed.
+
+    `done` judges from the base its record keeps; that gate computes its own, and reads the policy and the plan
+    there: it can require an area, or a `Verification` the change deleted, that `done` never ran, or have no
+    base at all. `rein status` computes those same requirements, so it is the one that says."""
+    try:
+        found = _status.collect(workspace, change, repo=repo)  # the plan's tasks by the name that gate is given
+    except Exception:  # what cannot be told proves nothing: the auditor runs its gate
+        return False
+    return (bool(found["base"]["sha"]) and found["tree"]["state"] == tree
+            and found["verification"]["state"] == "passed")
+
+
 def _done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=verify.run_one,
                 clock: Callable[[], float] = time.time, env: dict = os.environ,
                 say: Callable[[str], None] = print, accept_outside: bool = False,
@@ -1050,11 +1066,12 @@ def _done_quick(*, target: str = "", cwd: str = ".", client: OrcaClient, run=ver
         limits = quota.checked_limits({})  # unusable observations cannot authorize an audit
     try:
         options = {"task_base": handoff_base} if handoff_base else {}
-        # Only where `done`'s run is exactly the auditor's gate: no handoff (the auditor then runs the full
-        # gate, not a task tier that ignores the certifier's `covers`), nothing left to a certifier, a test
-        # command (without one `rein gate` is SETUP while `done` is green) and no render demand.
+        # Only where `done`'s run is all the auditor's gate would ask for: no handoff (the auditor then runs a
+        # task tier that ignores the certifier's `covers`), nothing left to a certifier, no render demand, and
+        # `rein status` finds nothing missing.
         if (report.get("treeState") and not handoff_base and not planned.get("covered")
-                and str(commands.get("test") or "").strip() and ship.renders_nothing(workspace)):
+                and ship.renders_nothing(workspace)
+                and _gate_owes_nothing(workspace, change, repo, report["treeState"])):
             options["gated_tree"] = report["treeState"]
         status = _audit(workspace, record, changed, limits, client, clock, say, accept_outside,
                         brake_percent=cfg.brake_percent, models=policy.models,

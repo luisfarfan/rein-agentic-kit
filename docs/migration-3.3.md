@@ -10,7 +10,7 @@ ship state, a review episode or a gate log written by 3.2 is read by 3.3 unchang
 | --- | --- | --- |
 | Ship/Quick auditor, tree unchanged since REIN's pre-audit gate | Runs the same gate again | Told the evidence stands; runs single tests only to confirm a finding |
 | Same, tree changed / driver resumed / gate red / render waived | Runs the gate | Runs the gate (unchanged) |
-| Quick with a handoff, a `gate.certifier` or no `commands.test` | Runs the gate | Runs the gate (unchanged): `done`'s run is not the auditor's gate there |
+| Quick with a handoff, a `gate.certifier`, or a check `rein status` still finds missing (an area only the integration base reaches, a `Verification` the change deleted, no test command, no base) | Runs the gate | Runs the gate (unchanged): `done`'s run is not the auditor's gate there. 3.3.0 missed the area, deleted-`Verification` and no-base cases; 3.3.1 fixes them |
 | Native auditor | Runs every check, "nothing is reused" | Reads `rein status`; runs `rein gate` only for what does not stand |
 | Five-axis judgement | Delegated to `agent-skills:code-reviewer`, else inline | The auditor does it; may delegate a specialised investigation |
 | Discover | ≤ 8 calls / 3 minutes, no delegation | Proportional; read-only subagents allowed; backstop ~15 min / ~20 calls or the user's limit |
@@ -30,7 +30,7 @@ Engineering vendors REIN at `skills/tools/rein/` from a pinned commit (today `ba
 with hashes in `policy/rein-upstream.json`, and carries its own entry rule in
 `packs/proxima/rules/00-rein-entry.md`. Adoption is one change in Engineering, no repo configs:
 
-1. Import `plugins/rein/` from the 3.3.0 release commit (tag `rein--v3.3.0`) exactly as
+1. Import `plugins/rein/` from the 3.3.1 release commit (tag `rein--v3.3.1`; not 3.3.0, see the Quick row above) exactly as
    `docs/rein-adoption.md` describes: `git archive` of that commit, symlinks materialized, every file's
    SHA-256 in `policy/rein-upstream.json` (`commit`, `tag`).
 2. Update the entry rule to drop the fixed model assignment and state single certification. Proposed
@@ -46,7 +46,7 @@ with hashes in `policy/rein-upstream.json`, and carries its own entry rule in
    > vez: la evidencia que `rein status` da por vigente para este árbol se reutiliza; `gate.certifier`
    > es dueño de lo que cubre; corre sólo lo que falte.
 
-3. Update the user plugin to 3.3.0 on each machine (`rein-maintain`: `rein self update`, then the
+3. Update the user plugin to 3.3.1 on each machine (`rein-maintain`: `rein self update`, then the
    marketplace plugin) so the skills and the CLI agree; Codex links follow the vendored package.
 4. Canary: one Quick with a risky path in a repo with `gate.certifier` (API) and one without (a repo that
    runs the full gate locally). Pass criteria: the auditor's brief says the gate stands, the auditor's

@@ -129,7 +129,9 @@ rein quick done [<path or quick-<slug>>] [--accept-outside] [--accept-path <abs 
                  # (the list `rein gate` runs: lint, typecheck, build, the full test, gate.alwaysRun,
                  # matched gate.areas), stopping at the first failure, with gate.env, and logs it as that
                  # gate's evidence: after a green `done`, `rein status <workspace>` stands for that tree
-                 # (a check passed on that exact tree is reused). A risky path then gets an audit.
+                 # (a check passed on that exact tree is reused), unless the base REIN computes asks for
+                 # more than the task's own start did (a Quick started from a branch): status names what is
+                 # missing. A risky path then gets an audit.
                  # Never commits or pushes.
                  # --accept-outside: the owner has checked uncertain activity in another checkout.
                  # --accept-path / --accept-commit (repeatable): the owner's registered exit for a REAL

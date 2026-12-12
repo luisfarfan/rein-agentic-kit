@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.3.1
+
+Adopt this instead of 3.3.0. No CLI command, flag, exit code, config key or record format changes.
+
+### Fixed
+
+- **Quick told its auditor the gate stood when the auditor's gate asked for more.** `rein quick done` judges
+  from the base its record keeps; `rein gate` computes its own and reads the policy and the plan there. In a
+  Quick started from a branch (`--base feature/x`, `--here`) a `gate.areas` check of the earlier commits,
+  even a red one, was never run and the brief said not to; the same for a `Verification [full]` the change
+  deleted from the plan, and for a checkout whose base cannot be computed (that gate is exit 126). `done` now
+  says the evidence stands only when `rein status`, which computes the gate's own requirements, finds none
+  missing. Ship was not affected: its gate and its auditor's are the same command.
+
 ## 3.3.0
 
 Minimum Effective Structure: *maximize agent autonomy, minimize imposed process, preserve verifiable
