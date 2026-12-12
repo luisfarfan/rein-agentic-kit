@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 3.3.1
+
+Adopt this instead of 3.3.0. No CLI command, flag, exit code, config key or record format changes.
 
 ### Fixed
 

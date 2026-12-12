@@ -4,4 +4,4 @@
 episode) read it from here; `tests/test_version_lock.py` pins it against the packaging files.
 """
 
-VERSION = "3.3.0"
+VERSION = "3.3.1"
