@@ -286,17 +286,20 @@ def read_only_git(root: str):
             shutil.rmtree(scratch, ignore_errors=True)
 
 
-def collect(roots, change: str = "", base: str = "") -> dict:
+def collect(roots, change: str = "", base: str = "", repo: str = "") -> dict:
     """Every root judged, the first one the plan's. A plan that names a repo no root was given for is not
-    judged for it: the result is not standing and names the repos."""
+    judged for it: the result is not standing and names the repos.
+
+    `repo` is the first root's name in the plan, as `rein gate --repo` takes it (default: its checkout's)."""
     roots = [os.path.abspath(r) for r in ([roots] if isinstance(roots, str) else roots)]
     with read_only_git(roots[0]):
         plan_doc = {}
         results = []
         for i, root in enumerate(roots):
-            results.append(_collect(root, change, base, primary=i == 0, plan_doc=plan_doc))
+            results.append(_collect(root, change, base, primary=i == 0, plan_doc=plan_doc,
+                                    repo=repo if i == 0 else ""))
     top = results[0]
-    names = {_gate_env.repo_name_of(r) for r in roots}
+    names = {r["repo"] for r in results}
     asked = sorted({t["repo"] for t in plan_doc.get("tasks") or [] if t.get("repo")} - names)
     code = max((r["exit"] for r in results), key=lambda c: {EXIT_STANDS: 0, EXIT_MISSING: 1, EXIT_UNDETERMINABLE: 2}[c])
     if asked and code == EXIT_STANDS:
@@ -309,11 +312,11 @@ def collect(roots, change: str = "", base: str = "") -> dict:
     return top
 
 
-def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dict) -> dict:
+def _collect(root: str, change: str, base_arg: str, primary: bool, plan_doc: dict, repo: str = "") -> dict:
     snap = _gate_cache.snapshot(root)
     tree = snap["state"] if snap else ""
     cfg = _detect.resolve(root, facts=False)
-    repo = _gate_env.repo_name_of(root)
+    repo = repo or _gate_env.repo_name_of(root)
     base_given, base_start, no_change = False, False, ""
     try:
         found = _gate.change_base(root, base_arg)

@@ -1212,9 +1212,16 @@ class DoneAuditTests(DoneCase):
         self.assertNotIn("REIN's gate passed on this exact tree", self._spec_of_the_round()[0])
 
     def test_a_verification_the_change_deleted_from_the_plan_never_says_the_gate_stands(self):
+        self._deleted_verification("")
+
+    def test_the_plan_is_read_by_the_repo_name_the_auditors_gate_is_given(self):
+        # Orca's display name (`--repo proxima-api`) is not this checkout's directory name (quick-fix).
+        self._deleted_verification("  - Repo: proxima-api\n")
+
+    def _deleted_verification(self, fields):
         # The bases agree; `rein gate` still owes the line as the base's plan has it.
         self.make_repo(record=False)
-        plan = "# Change\n- [ ] T001 login\n%s"
+        plan = "# Change\n- [ ] T001 login\n" + fields + "%s"
         self.write("tasks.md", plan % "  - Verification [full]: `make e2e`\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "plan")
